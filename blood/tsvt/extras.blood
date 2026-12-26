@@ -1,0 +1,381 @@
+/// Protocols that most programs never use: Kitty graphics, clipboard, drag and drop and extra
+/// cursors, the Glyph Protocol, and program status. Their state is allocated on first use.
+namespace tsvt
+
+priv const CURSORS_LIMIT: u64 = 4096
+
+priv struct Extras {
+    graphics: KgfxState
+    cursors: Vec<ExtraCursor>
+    /// The same for the screen that is not shown.
+    graphics_other: KgfxState
+    cursor_text: ExtraCursorColor = .Unset
+    cursor_color: ExtraCursorColor = .Unset
+    glyphs: GlyphGlossary
+    clipboard: KclipState
+    drops: KdndState
+}
+
+priv fn extras_need(mut t: Terminal) {
+    if t.extras.len() != 0 { return }
+    t.extras.push(Extras {
+        graphics: KgfxState.new(t.config.graphics_bytes)
+        cursors: []
+        graphics_other: KgfxState.new(t.config.graphics_bytes)
+        glyphs: GlyphGlossary.new()
+        clipboard: KclipState.new()
+        drops: KdndState.new()
+    })
+}
+
+priv fn extras_switch_screen(mut t: Terminal) {
+    if t.extras.len() == 0 { return }
+    std.mem.swap(mut t.extras[0].graphics, mut t.extras[0].graphics_other)
+}
+
+/// RIS. Drag and drop keeps its registration, like the pointer shape.
+priv fn extras_reset(mut t: Terminal) {
+    if t.extras.len() == 0 { return }
+    let drops = std.mem.replace(mut t.extras[0].drops, KdndState.new())
+    kdnd_reset(mut drops)
+    let newest = graphics_newest(t)
+    t.extras = []
+    extras_need(mut t)
+    t.extras[0].drops = move drops
+    graphics_count_on(mut t, newest)
+    t.glyph_revision += 1
+}
+
+/// The highest `generation` and `revision` of both screens.
+priv fn graphics_newest(t: Terminal) -> (u64, u64) {
+    if t.extras.len() == 0 { return (0, 0) }
+    (
+        std.num.max(t.extras[0].graphics.generation, t.extras[0].graphics_other.generation),
+        std.num.max(t.extras[0].graphics.revision, t.extras[0].graphics_other.revision)
+    )
+}
+
+/// Continues the counting after `newest` when the images are gone. A renderer keeps its pictures by these
+/// numbers, so no number may come a second time.
+priv fn graphics_count_on(mut t: Terminal, newest: (u64, u64)) {
+    let (generation, revision) = newest
+    t.extras[0].graphics.generation = generation
+    t.extras[0].graphics_other.generation = generation
+    t.extras[0].graphics.revision = revision + 1
+    t.extras[0].graphics_other.revision = revision + 1
+}
+
+@inline
+priv fn has_graphics(t: Terminal) -> bool { t.extras.len() != 0 && kgfx_placement_count(t.extras[0].graphics) != 0 }
+
+priv fn graphics_grid(t: Terminal) -> KgfxGrid {
+    let (width, height) = cell_size(t)
+    KgfxGrid {
+        columns: t.cols.to_u32()
+        rows: t.rows.to_u32()
+        cell_width: width.to_u32()
+        cell_height: height.to_u32()
+        active_top: t.screen.scrolled
+    }
+}
+
+/// Drops the placements whose rows are not stored any more.
+priv fn graphics_prune(mut t: Terminal) {
+    kgfx_prune_before(mut t.extras[0].graphics, t.first_row(), graphics_grid(t))
+}
+
+/// Runs a graphics command, given without its leading `G`.
+priv fn graphics_run(mut t: Terminal, body: [u8]) {
+    if t.config.graphics_bytes == 0 { return }
+    extras_need(mut t)
+    graphics_prune(mut t)
+    let grid = graphics_grid(t)
+    let context = KgfxContext {
+        cursor_column: t.screen.x.to_u32()
+        cursor_row: t.screen.scrolled + t.screen.y
+        columns: t.cols.to_u32()
+        rows: t.rows.to_u32()
+        cell_width: grid.cell_width
+        cell_height: grid.cell_height
+        active_top: t.screen.scrolled
+        alternate_screen: t.alternate
+    }
+    let outcome = kgfx_execute(mut t.extras[0].graphics, body, context)
+    // The height comes from the program. Once the margins scrolled by a whole screen, more rows
+    // change nothing.
+    let limit = t.rows + (if cursor_in_scroll_area(t) { t.bottom - t.screen.y } else { 0 })
+    for _ in 0..std.num.min(outcome.cursor.down.to_u64(), limit) { line_feed(mut t) }
+    if outcome.cursor.set_column {
+        t.screen.x = outcome.cursor.column.to_u64()
+        t.screen.pending_wrap = false
+    }
+    t.replies.push_bytes(outcome.reply.view_of())
+}
+
+/// The margins scroll by `delta` rows (up is negative) and the screen moves by `shift` rows.
+@cold
+priv fn graphics_scroll(mut t: Terminal, delta: i64, shift: u64) {
+    let grid = graphics_grid(t)
+    let region_ = KgfxGridRegion { top: t.top, bottom: t.bottom, left: t.left.to_u32(), right: t.right.to_u32() }
+    kgfx_scroll_margins(mut t.extras[0].graphics, grid, region_, delta, shift, keeps_history(t))
+}
+
+@cold
+priv fn graphics_clear_screen(mut t: Terminal) {
+    graphics_prune(mut t)
+    kgfx_clear_screen(mut t.extras[0].graphics, graphics_grid(t))
+}
+
+/// `CSI > ... SP q`: Kitty extra cursors.
+priv fn cursors_command(mut t: Terminal, count: u64, colons: u32) {
+    let after: [bool; 24] = [false; 24]
+    for i in 0..count { after[i] = (colons >> i.to_u32()) & 1 != 0 }
+    let commands = mcur_parse(t.parser.params[0..count], after[0..count])
+    extras_need(mut t)
+    for command in commands {
+        match command {
+            .QuerySupport => mcur_format_support(mut t.replies)
+            .QueryCursors => mcur_format_cursors(t.extras[0].cursors, mut t.replies)
+            .QueryColors => mcur_format_colors(t.extras[0].cursor_text, t.extras[0].cursor_color, mut t.replies)
+            .SetColor { target, color } => {
+                match target {
+                    .Text => t.extras[0].cursor_text = color
+                    .Cursor => t.extras[0].cursor_color = color
+                }
+            }
+            .Set { shape, coordinates } => {
+                match coordinates {
+                    .Main => cursors_set(mut t, shape, [[t.screen.y + 1, t.screen.x + 1, t.screen.y + 1, t.screen.x + 1]])
+                    .Cells(cells) => {
+                        let rects: Vec<[u64; 4]> = []
+                        for cell in cells {
+                            let (y, x) = cell
+                            if y != 0 && x != 0 { rects.push([y.to_u64(), x.to_u64(), y.to_u64(), x.to_u64()]) }
+                        }
+                        cursors_set(mut t, shape, rects)
+                    }
+                    .Rects(given) => {
+                        let rects: Vec<[u64; 4]> = []
+                        for r in given {
+                            rects.push([std.num.max(r[0], 1).to_u64(), std.num.max(r[1], 1).to_u64(), r[2].to_u64(), r[3].to_u64()])
+                        }
+                        if rects.len() == 0 { rects.push([1, 1, t.rows, t.cols]) }
+                        cursors_set(mut t, shape, rects)
+                    }
+                }
+            }
+        }
+    }
+    replies_check(mut t)
+}
+
+/// Drops the extra cursors that a screen of this size has no cell for.
+priv fn cursors_fit(mut cursors: Vec<ExtraCursor>, cols: u64, rows: u64) {
+    cursors.retain({ c => c.x.to_u64() < cols && c.y.to_u64() < rows })
+}
+
+/// Shows, reshapes or removes the extra cursors in one-based `[top, left, bottom, right]` areas.
+priv fn cursors_set(mut t: Terminal, shape: Option<ExtraCursorShape>, areas: [[u64; 4]]) {
+    let old = std.mem.replace(mut t.extras[0].cursors, [])
+    let taken = std.buf.filled<u64>((t.cols * t.rows + 63) >> 6, 0)
+    for cursor in old {
+        let x = cursor.x.to_u64()
+        let y = cursor.y.to_u64()
+        let kept = cursor
+        if areas_contain(areas, x + 1, y + 1) { kept.shape = shape ?? continue }
+        let bit = y * t.cols + x
+        taken.set(bit >> 6, taken.get(bit >> 6) | (1u64 << (bit & 63)))
+        t.extras[0].cursors.push(kept)
+    }
+    let .Some(new_shape) = shape else { return }
+    for area in areas {
+        for y in area[0]..std.num.min(area[2], t.rows) + 1 {
+            for x in area[1]..std.num.min(area[3], t.cols) + 1 {
+                let bit = (y - 1) * t.cols + x - 1
+                if (taken.get(bit >> 6) >> (bit & 63)) & 1 != 0 { continue }
+                if t.extras[0].cursors.len() >= CURSORS_LIMIT { return }
+                taken.set(bit >> 6, taken.get(bit >> 6) | (1u64 << (bit & 63)))
+                t.extras[0].cursors.push(ExtraCursor { x: (x - 1).to_u16(), y: (y - 1).to_u16(), shape: new_shape })
+            }
+        }
+    }
+}
+
+priv fn areas_contain(areas: [[u64; 4]], x: u64, y: u64) -> bool {
+    for area in areas {
+        if y >= area[0] && x >= area[1] && y <= area[2] && x <= area[3] { return true }
+    }
+    false
+}
+
+@inline
+priv fn cursors_clear(mut t: Terminal) {
+    if t.extras.len() != 0 { t.extras[0].cursors = [] }
+}
+
+/// Extra cursors on the shown screen, counted from zero, or `None` past the last one.
+pub fn Terminal.extra_cursor(t: Terminal, index: u64) -> Option<ExtraCursor> {
+    if t.extras.len() == 0 || index >= t.extras[0].cursors.len() { return .None }
+    .Some(t.extras[0].cursors[index])
+}
+
+/// Colors of the extra cursors: first of the text under them, then of the cursors themselves.
+pub fn Terminal.extra_cursor_colors(t: Terminal) -> (ExtraCursorColor, ExtraCursorColor) {
+    if t.extras.len() == 0 { return (.Unset, .Unset) }
+    (t.extras[0].cursor_text, t.extras[0].cursor_color)
+}
+
+/// The glyphs that the program registered (Glyph Protocol), or `None` when it never used them. As in
+/// Ghostty, the width that comes with a glyph does not change how many cells its character takes.
+pub fn Terminal.glyphs(t: Terminal) -> Option<view GlyphGlossary> from { t } {
+    if t.extras.len() == 0 { return .None }
+    .Some(t.extras[0].glyphs)
+}
+
+/// A number that changes when the registered glyphs may have changed, also after a registration that failed.
+pub fn Terminal.glyphs_revision(t: Terminal) -> u64 { t.glyph_revision }
+
+/// OSC 52. `kind` names the selection.
+priv fn clipboard_contents(mut t: Terminal, kind: u8, data: [u8], end: StringEnd) {
+    if data.eq(b"?") {
+        if t.host.clipboard_read { event_push(mut t, .ClipboardQuery { kind, end }) }
+        return
+    }
+    let text = std.bytes.Bytes.new()
+    if b64_decode(data, mut text) is .None { return }
+    event_push(mut t, .ClipboardText { kind, text: move text })
+}
+
+/// Answers `Event.ClipboardQuery` with `text` as it is on the clipboard; the reply carries it in base64.
+/// An empty text refuses.
+pub fn Terminal.answer_clipboard(mut t: Terminal, kind: u8, end: StringEnd, text: [u8]) {
+    t.replies.push_str("\x1b]52;")
+    t.replies.push_byte(kind)
+    t.replies.push_byte(';')
+    b64_encode(text, mut t.replies)
+    end.write(mut t.replies)
+    replies_check(mut t)
+}
+
+/// OSC 5522.
+priv fn clipboard_run(mut t: Terminal, raw: [u8], end: StringEnd) {
+    extras_need(mut t)
+    let context = KclipCtx { read_supported: t.host.clipboard_read && t.config.events, write_supported: t.host.clipboard_write && t.config.events }
+    let outcome = kclip_handle(mut t.extras[0].clipboard, raw, end, context)
+    t.replies.push_bytes(outcome.reply.view_of())
+    match move outcome.next {
+        .Idle => {}
+        .Write(write) => event_push(mut t, .ClipboardWrite(move write))
+        .Read(read) => event_push(mut t, .ClipboardRead(move read))
+    }
+}
+
+/// Answers `Event.ClipboardWrite`.
+pub fn Terminal.finish_clipboard_write(mut t: Terminal, write: ClipboardWrite, result: ClipboardWriteResult) {
+    extras_need(mut t)
+    let reply = kclip_write_finish(mut t.extras[0].clipboard, write, result)
+    t.replies.push_bytes(reply.view_of())
+    replies_check(mut t)
+}
+
+/// Answers `Event.ClipboardRead`.
+pub fn Terminal.finish_clipboard_read(mut t: Terminal, move read: ClipboardRead, result: ClipboardReadResult) {
+    extras_need(mut t)
+    let reply = kclip_read_finish(mut t.extras[0].clipboard, move read, result)
+    t.replies.push_bytes(reply.view_of())
+    replies_check(mut t)
+}
+
+/// OSC 72.
+priv fn drops_run(mut t: Terminal, raw: [u8], end: StringEnd) {
+    if !t.host.drag_and_drop { return }
+    extras_need(mut t)
+    let outcome = kdnd_handle(mut t.extras[0].drops, raw, end)
+    t.replies.push_bytes(outcome.reply.view_of())
+    for event in outcome.events { event_push(mut t, .DragAndDrop(event)) }
+}
+
+priv fn takes_drags(t: Terminal) -> bool { t.host.drag_and_drop && t.extras.len() != 0 }
+
+/// Tells the program that something is dragged over the terminal and which MIME types it has. False
+/// when the program takes no drops, as without `Host.drag_and_drop`; handle the drop without the
+/// terminal then.
+///
+/// Types with other characters than visible ASCII are left out: their names come from another
+/// application and go to the program.
+pub fn Terminal.drag_move(mut t: Terminal, event: DragMove, mimes: [str]) -> bool {
+    if !takes_drags(t) { return false }
+    let known: Vec<str> = []
+    for mime in mimes {
+        if mime_plain(mime) { known.push(mime.clone()) }
+    }
+    drag_told(mut t, kdnd_drag_move(mut t.extras[0].drops, event, known, mut t.replies))
+}
+
+/// Tells the program about a drop and keeps the first sixteen items until the program took them.
+/// `Event.DragAndDrop` reports the end. False when the program takes no drops.
+pub fn Terminal.drag_drop(mut t: Terminal, event: DragMove, move items: Vec<DropItem>) -> bool {
+    if !takes_drags(t) { return false }
+    items.retain({ item => mime_plain(item.mime) })
+    drag_told(mut t, kdnd_drag_drop(mut t.extras[0].drops, event, move items, mut t.replies))
+}
+
+/// Every drop is reported to end, also the one that another drag ends: `discarded` is `Some(true)` then,
+/// and `None` when the program takes no drops.
+priv fn drag_told(mut t: Terminal, discarded: Option<bool>) -> bool {
+    if discarded == .Some(true) { event_push(mut t, .DragAndDrop(.ConcludedCancel)) }
+    replies_check(mut t)
+    discarded is .Some(_)
+}
+
+/// Tells the program that the drag left the terminal. False when the program takes no drops.
+pub fn Terminal.drag_leave(mut t: Terminal) -> bool {
+    if !takes_drags(t) { return false }
+    let taken = kdnd_drag_leave(mut t.extras[0].drops, mut t.replies)
+    replies_check(mut t)
+    taken
+}
+
+/// What the program would do with a drop where the drag is now, or `None` while it did not say.
+pub fn Terminal.drag_accepted(t: Terminal) -> Option<DropOperation> {
+    if !takes_drags(t) { return .None }
+    kdnd_client_accepted(t.extras[0].drops)
+}
+
+priv fn mime_plain(mime: str) -> bool {
+    let bytes = std.bytes.of_str(mime)
+    if bytes.len() == 0 || bytes.len() > 255 { return false }
+    for b in bytes {
+        if b <= ' ' || b > '~' { return false }
+    }
+    true
+}
+
+/// OSC 7501.
+priv fn program_run(mut t: Terminal, raw: [u8], end: StringEnd) {
+    if !t.host.program_status { return }
+    let parsed = program_status_parse(raw, end) ?? return
+    match move parsed {
+        .Query(terminator) => program_status_query_reply(terminator, mut t.replies)
+        .Report(report) => event_push(mut t, .Program(move report))
+    }
+}
+
+/// OSC 7577.
+priv fn program_resume_run(mut t: Terminal, raw: [u8]) {
+    if !t.host.program_resume { return }
+    if program_resume_parse(raw) is .Some(resume) { event_push(mut t, .Resume(move resume)) }
+}
+
+/// A complete APC string.
+priv fn apc_apply(mut t: Terminal, payload: [u8]) {
+    let (kind, start) = apc_identify(payload)
+    match kind {
+        .Kitty => graphics_run(mut t, payload[start..payload.len()])
+        .Glyph => {
+            extras_need(mut t)
+            if glyph_execute(mut t.extras[0].glyphs, payload[start..payload.len()], mut t.replies) { t.glyph_revision += 1 }
+        }
+        .Unknown => {}
+    }
+}

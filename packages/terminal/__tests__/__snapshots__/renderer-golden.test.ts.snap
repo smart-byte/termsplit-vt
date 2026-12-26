@@ -1,0 +1,590 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`CanvasRenderer goldens > renders cursor-block as expected draw-call stream 1`] = `
+[
+  {
+    "args": [
+      0,
+      0,
+      88,
+      80,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      0,
+      0,
+      72,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      0,
+      0,
+      72,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      0,
+      16,
+      72,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      0,
+      16,
+      72,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      0,
+      32,
+      72,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      0,
+      32,
+      72,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      0,
+      48,
+      72,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      0,
+      48,
+      72,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      0,
+      64,
+      72,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      0,
+      64,
+      72,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      45,
+      48,
+      9,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      72,
+      0,
+      16,
+      80,
+    ],
+    "method": "fillRect",
+  },
+]
+`;
+
+exports[`CanvasRenderer goldens > renders hyperlink as expected draw-call stream 1`] = `
+[
+  {
+    "args": [
+      0,
+      0,
+      61,
+      48,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      0,
+      0,
+      45,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      0,
+      0,
+      45,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      "h",
+      0,
+      13,
+    ],
+    "method": "fillText",
+  },
+  {
+    "args": [
+      "t",
+      9,
+      13,
+    ],
+    "method": "fillText",
+  },
+  {
+    "args": [
+      "t",
+      18,
+      13,
+    ],
+    "method": "fillText",
+  },
+  {
+    "args": [
+      "p",
+      27,
+      13,
+    ],
+    "method": "fillText",
+  },
+  {
+    "args": [
+      "s",
+      36,
+      13,
+    ],
+    "method": "fillText",
+  },
+  {
+    "args": [
+      0,
+      16,
+      45,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      0,
+      16,
+      45,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      0,
+      32,
+      45,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      0,
+      32,
+      45,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      45,
+      0,
+      16,
+      48,
+    ],
+    "method": "fillRect",
+  },
+]
+`;
+
+exports[`CanvasRenderer goldens > renders simple-text as expected draw-call stream 1`] = `
+[
+  {
+    "args": [
+      0,
+      0,
+      61,
+      80,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      0,
+      0,
+      45,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      0,
+      0,
+      45,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      "H",
+      0,
+      13,
+    ],
+    "method": "fillText",
+  },
+  {
+    "args": [
+      "e",
+      9,
+      13,
+    ],
+    "method": "fillText",
+  },
+  {
+    "args": [
+      "l",
+      18,
+      13,
+    ],
+    "method": "fillText",
+  },
+  {
+    "args": [
+      "l",
+      27,
+      13,
+    ],
+    "method": "fillText",
+  },
+  {
+    "args": [
+      "o",
+      36,
+      13,
+    ],
+    "method": "fillText",
+  },
+  {
+    "args": [
+      0,
+      16,
+      45,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      0,
+      16,
+      45,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      "w",
+      0,
+      29,
+    ],
+    "method": "fillText",
+  },
+  {
+    "args": [
+      "o",
+      9,
+      29,
+    ],
+    "method": "fillText",
+  },
+  {
+    "args": [
+      "r",
+      18,
+      29,
+    ],
+    "method": "fillText",
+  },
+  {
+    "args": [
+      "l",
+      27,
+      29,
+    ],
+    "method": "fillText",
+  },
+  {
+    "args": [
+      "d",
+      36,
+      29,
+    ],
+    "method": "fillText",
+  },
+  {
+    "args": [
+      0,
+      32,
+      45,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      0,
+      32,
+      45,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      "f",
+      0,
+      45,
+    ],
+    "method": "fillText",
+  },
+  {
+    "args": [
+      "o",
+      9,
+      45,
+    ],
+    "method": "fillText",
+  },
+  {
+    "args": [
+      "o",
+      18,
+      45,
+    ],
+    "method": "fillText",
+  },
+  {
+    "args": [
+      "b",
+      36,
+      45,
+    ],
+    "method": "fillText",
+  },
+  {
+    "args": [
+      0,
+      48,
+      45,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      0,
+      48,
+      45,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      "a",
+      0,
+      61,
+    ],
+    "method": "fillText",
+  },
+  {
+    "args": [
+      "r",
+      9,
+      61,
+    ],
+    "method": "fillText",
+  },
+  {
+    "args": [
+      0,
+      64,
+      45,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      0,
+      64,
+      45,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      45,
+      0,
+      16,
+      80,
+    ],
+    "method": "fillRect",
+  },
+]
+`;
+
+exports[`CanvasRenderer goldens > renders wide-chars as expected draw-call stream 1`] = `
+[
+  {
+    "args": [
+      0,
+      0,
+      61,
+      48,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      0,
+      0,
+      45,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      0,
+      0,
+      45,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      "😀",
+      0,
+      13,
+    ],
+    "method": "fillText",
+  },
+  {
+    "args": [
+      "😍",
+      18,
+      13,
+    ],
+    "method": "fillText",
+  },
+  {
+    "args": [
+      0,
+      16,
+      45,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      0,
+      16,
+      45,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      "中",
+      0,
+      29,
+    ],
+    "method": "fillText",
+  },
+  {
+    "args": [
+      "文",
+      18,
+      29,
+    ],
+    "method": "fillText",
+  },
+  {
+    "args": [
+      0,
+      32,
+      45,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      0,
+      32,
+      45,
+      16,
+    ],
+    "method": "fillRect",
+  },
+  {
+    "args": [
+      45,
+      0,
+      16,
+      48,
+    ],
+    "method": "fillRect",
+  },
+]
+`;

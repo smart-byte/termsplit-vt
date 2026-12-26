@@ -1,0 +1,72 @@
+# Changelog
+
+All notable changes to `@termsplit/terminal` are documented in this file.
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-31
+
+First public release, under the MIT License.
+
+### Added
+
+- Four entry points:
+  - `@termsplit/terminal`: `Terminal`, `WebGPURenderer`, `CanvasRenderer`,
+    `RenderCoordinator`, `IStateSource`, the addons `FitAddon`, `SearchAddon` and
+    `LinkAddon`, search, links and text extraction. No WebAssembly.
+  - `@termsplit/terminal/wasm`: the VT engine in the page: `createWasmTerminal`,
+    `init`, `getEngine`, `VtEngine`, `VtTerminal`, `WasmStateSource`,
+    `WasmKeyEncoder` and `createStateSource`.
+  - `@termsplit/terminal/frames`: the streamed frame protocol: `FrameStateSource`,
+    `ModeBits`, the binary and JSON frame decoders, the resource decoders and the
+    wire types.
+  - `@termsplit/terminal/surface`: `TerminalSurface` shows any number of terminals of
+    `@termsplit/terminal/wasm` on one canvas, each as a view with its own place, order, clipping
+    and font size. `TerminalSurfacePort` does the same for terminals in a worker. A canvas for each
+    terminal stays the default; `docs/WEBGPU.md` says when one canvas pays and what it can't do.
+- WebGPU renderer with one shared device, a bounded glyph atlas and a per-frame
+  rasterization budget across panes, batched submission through
+  `RenderCoordinator`, device-loss recovery and a Canvas 2D fallback.
+  `prepareTerminalCanvasRead()` makes presentation canvases readable.
+- The renderer draws box drawing characters, blocks, Braille, sextants and the octants of Unicode 16
+  itself. Blocks end on device pixels, so neighbors join without a gap at every pixel ratio.
+- Thousands of text colors at a time share the glyphs of the atlas.
+- The renderer gets the rows of a terminal in the page from the engine as cells for the GPU, without
+  an object for each cell.
+- VT engine with Unicode 18.0.0 widths, grapheme clusters under mode 2027, OSC 4, 8, 10, 11
+  and 12 colors and hyperlinks, the Kitty keyboard protocol, bracketed paste
+  (mode 2004) and synchronized output (mode 2026), whose pictures appear in a `Terminal` when
+  they are complete, or after a second. The engine parses OSC 52 and Kitty graphics, but the page
+  does not expose them yet: no clipboard events and no image placements. OSC 133 prompt
+  marks work: `jumpToPrompt` finds them on both backends.
+- Frame protocol with incremental diffs, scroll snapshots, binary payloads,
+  live palette changes and a conformance fixture for the bit layout.
+- `screenReaderMode` option: the visible rows as text for screen readers, with
+  polite announcements of new output. Off by default.
+- `terminal.buffer` reads the text as xterm.js does. `getChars()`, `translateToString()` and the
+  rows for screen readers return whole characters, with their combining marks or joined emoji.
+- One-finger touch scrolling through the wheel path; a tap focuses the terminal and a drag does not.
+- Ctrl+Shift+C and Ctrl+Insert copy the selection in Chromium, Firefox and WebKit while a selection
+  exists, and Shift+Insert pastes where the browser does so. Shift+PageUp and Shift+PageDown scroll.
+- Dead keys, Alt, shortcuts and the keypad, with Num Lock on or off, follow the keyboard layout.
+- On Apple's systems Ctrl+V goes to the program, and Cmd with a character stays with the browser
+  until a program switches on the Kitty keyboard protocol.
+- A key that the handler of `attachCustomKeyEventHandler` refuses sends nothing.
+- Keys follow the modes of the program: DECCKM, DECKPAM, DECBKM, 1035, 1036, xterm's
+  modifyOtherKeys and the Kitty keyboard protocol. `VtTerminal.getKeyOptions()` returns them
+  for `KeyEncoder.setOptions()`.
+- `options.theme` can change at any time. Programs that ask for a color get the new one, and those
+  that asked for it (mode 2031) hear of a change between dark and light. `VtTerminal.setColors()`
+  does the same for a terminal without the widget.
+- Programs can ask for sizes in pixels, and in-band size reports (mode 2048) follow the grid and the
+  font. `VtTerminal.setCellSize()` sets the size of a cell for a terminal without the widget.
+- A right click goes to a program that tracks the mouse and opens no menu; Shift opens it.
+- Alt with a letter sends ESC before the letter while mode 1036 is on, which is the
+  default in a new terminal. The text of an IME composition and its candidate window appear at the
+  cursor.
+- Pasted control characters that a program could act on are replaced with spaces,
+  in bracketed and unbracketed paste. Unbracketed paste sends line feeds as carriage returns.
+- `scrollToLine()`, `select()` and `selectLines()` count rows from the oldest scrollback row, as
+  xterm.js does.
+- Strict TypeScript declarations, checked under the `Bundler`, `Node16` and
+  `NodeNext` module resolutions with `skipLibCheck: false`, for ESM and CJS.

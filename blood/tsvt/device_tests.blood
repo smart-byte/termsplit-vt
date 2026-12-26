@@ -1,0 +1,77 @@
+namespace tsvt
+
+test "primary attributes default and feature lists" {
+    let out = std.bytes.Bytes.new()
+    device_primary(62, [22], mut out)
+    assert out.to_str()? == "\x1b[?62;22c"
+    let features = std.bytes.Bytes.new()
+    device_primary(64, [1, 6, 22], mut features)
+    assert features.to_str()? == "\x1b[?64;1;6;22c"
+    let none = std.bytes.Bytes.new()
+    device_primary(1, [], mut none)
+    assert none.to_str()? == "\x1b[?1c"
+    let clipboard = std.bytes.Bytes.new()
+    device_primary(62, [22, 52], mut clipboard)
+    assert clipboard.to_str()? == "\x1b[?62;22;52c"
+}
+
+test "primary attributes keep feature order and numeric boundaries" {
+    let out = std.bytes.Bytes.new()
+    device_primary(0, [65535, 0, 65535], mut out)
+    assert out.to_str()? == "\x1b[?0;65535;0;65535c"
+}
+
+test "secondary attributes write the three numbers" {
+    let out = std.bytes.Bytes.new()
+    device_secondary(1, 0, 0, mut out)
+    assert out.to_str()? == "\x1b[>1;0;0c"
+    let max = std.bytes.Bytes.new()
+    device_secondary(65535, 65535, 65535, mut max)
+    assert max.to_str()? == "\x1b[>65535;65535;65535c"
+}
+
+test "tertiary attributes write the unit ID in uppercase hex" {
+    let zero = std.bytes.Bytes.new()
+    device_tertiary(0, mut zero)
+    assert zero.to_str()? == "\x1bP!|00000000\x1b\\"
+    let value = std.bytes.Bytes.new()
+    device_tertiary(0xaabbccdd, mut value)
+    assert value.to_str()? == "\x1bP!|AABBCCDD\x1b\\"
+    let max = std.bytes.Bytes.new()
+    device_tertiary(0xffffffff, mut max)
+    assert max.to_str()? == "\x1bP!|FFFFFFFF\x1b\\"
+}
+
+test "device status reports" {
+    for (request, reply) in [
+        ("5", "\x1b[0n"),
+        ("6", "\x1b[3;5R"),
+        ("?6", "\x1b[?3;5;1R"),
+        ("?15", "\x1b[?13n"),
+        ("?25", "\x1b[?21n"),
+        ("?26", "\x1b[?27;0n"),
+        ("?55", "\x1b[?50n"),
+        ("?56", "\x1b[?57;0n"),
+        ("?62", "\x1b[0*{"),
+        ("?63", "\x1bP0!~0000\x1b\\"),
+        ("?63;65535", "\x1bP65535!~0000\x1b\\"),
+        ("?75", "\x1b[?70n"),
+        ("?85", "\x1b[?83n"),
+        ("?998", "\x1b[?999;1n"),
+        // The host has not said whether its colors are light or dark.
+        ("?996", ""),
+        ("", ""), ("?", ""), ("?5", ""), ("15", ""), ("63", ""), ("996", ""), ("5;0", ""), ("?6;1", ""), ("?26;0", ""), ("?63;1;2", ""),
+    ] {
+        let t = test_terminal(80, 24, "\x1b[3;5H\x1b[${request}n")
+        assert test_replies(mut t) == reply
+    }
+}
+
+test "the report on the keyboard has more numbers at later levels" {
+    for (level, reply) in [(1u16, "\x1b[?27;0n"), (62u16, "\x1b[?27;0n"), (63u16, "\x1b[?27;0;0n"), (64u16, "\x1b[?27;0;0;0n"), (65u16, "\x1b[?27;0;0;0n")] {
+        let t = test_terminal(80, 24, "")
+        t.host.conformance_level = level
+        test_feed(mut t, "\x1b[?26n")
+        assert test_replies(mut t) == reply
+    }
+}

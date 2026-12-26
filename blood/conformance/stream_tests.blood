@@ -1,0 +1,564 @@
+/// Translated from Ghostty terminal/stream.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "stream: print" {
+    let t = terminal(80, 24)
+    feed(mut t, "x")
+    assert codepoints(t, active_at(t, 0, 0)) == [120]
+}
+
+test "stream: simd: print invalid utf-8" {
+    let t = terminal(80, 24)
+    feed_bytes(mut t, b"\xff")
+    assert codepoints(t, active_at(t, 0, 0)) == [0xFFFD]
+}
+
+test "stream: simd: complete incomplete utf-8" {
+    let t = terminal(80, 24)
+    feed_bytes(mut t, b"\xe0")
+    assert parser_text(t).is_empty()
+    feed_bytes(mut t, b"\xa0")
+    assert parser_text(t).is_empty()
+    feed_bytes(mut t, b"\x80")
+    assert parser_text(t) == [0x800]
+}
+
+test "stream: ground state C0 controls are executed, not printed" {
+    for c in 0..0x20 {
+        if c == 0x1B { continue }
+        let moves = c == 8 || c == 9 || c == 10 || c == 11 || c == 12 || c == 13
+        let input = std.bytes.Bytes.new()
+        input.push_str(parser_prefix())
+        input.push_byte(c.to_u8())
+        input.push_byte(66)
+
+        let one = terminal(80, 24)
+        parser_feed_each(mut one, input.view_of())
+        let text = parser_text(one)
+        assert text.len() == 2 && text.contains(65) && text.contains(66)
+
+        let all = terminal(80, 24)
+        feed_bytes(mut all, input.view_of())
+        let text = parser_text(all)
+        assert text.len() == 2 && text.contains(65) && text.contains(66)
+
+        // A cursor control rewrites cells of the run, so the run counts the letters only for the others.
+        if !moves {
+            let run = std.bytes.Bytes.new()
+            for _ in 0..32 { run.push_byte(65) }
+            run.push_byte(c.to_u8())
+            for _ in 0..32 { run.push_byte(65) }
+            let long = terminal(80, 24)
+            feed_bytes(mut long, run.view_of())
+            assert parser_text(long).len() == 64
+        }
+    }
+}
+
+test "stream: ground state UTF-8-decoded C1 controls are ignored" {
+    for c in 0x80..0xA0 {
+        let input = std.bytes.Bytes.new()
+        input.push_byte(65)
+        input.push_scalar(c.to_u32())
+        input.push_byte(66)
+
+        let one = terminal(80, 24)
+        parser_feed_each(mut one, input.view_of())
+        assert parser_text(one) == [65, 66]
+
+        let all = terminal(80, 24)
+        feed_bytes(mut all, input.view_of())
+        assert parser_text(all) == [65, 66]
+
+        let run = std.bytes.Bytes.new()
+        for _ in 0..32 { run.push_byte(65) }
+        run.push_scalar(c.to_u32())
+        for _ in 0..32 { run.push_byte(65) }
+        let long = terminal(80, 24)
+        feed_bytes(mut long, run.view_of())
+        assert parser_text(long).len() == 64
+    }
+
+    let nbsp = terminal(80, 24)
+    feed(mut nbsp, "\u{a0}")
+    assert parser_text(nbsp) == [0xA0]
+
+    let umlaut = terminal(80, 24)
+    feed(mut umlaut, "Ü")
+    assert parser_text(umlaut) == [0xDC]
+
+    let raw = terminal(80, 24)
+    feed_bytes(mut raw, b"\x9b")
+    assert parser_text(raw) == [0xFFFD]
+}
+
+test "stream: cursor right (CUF)" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[C")
+    assert t.cursor().x == 1
+    feed(mut t, "\x1b[5C")
+    assert t.cursor().x == 6
+    feed(mut t, "\x1b[5;4C")
+    assert t.cursor().x == 6
+    feed(mut t, "\x1b[?3C")
+    assert t.cursor().x == 6
+}
+
+test "stream: XTQMODKEYS query modifyOtherKeys (CSI ? 4 m)" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[?4m")
+    assert replies(mut t) == "\x1b[>4;1m"
+    feed(mut t, "\x1b[?0m\x1b[?1m\x1b[?2m")
+    assert replies(mut t) == ""
+    feed(mut t, "\x1b[?4;2m")
+    assert replies(mut t) == ""
+}
+
+test "stream: dec set mode (SM) and reset mode (RM)" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[?6h")
+    assert t.has_mode(tsvt.MODE_ORIGIN)
+    feed(mut t, "\x1b[?6l")
+    assert !t.has_mode(tsvt.MODE_ORIGIN)
+    feed(mut t, "\x1b[6 h")
+    assert !t.has_mode(tsvt.MODE_ORIGIN)
+}
+
+test "stream: ansi set mode (SM) and reset mode (RM)" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[4h")
+    assert t.has_mode(tsvt.MODE_INSERT)
+    feed(mut t, "\x1b[4l")
+    assert !t.has_mode(tsvt.MODE_INSERT)
+    feed(mut t, "\x1b[>5h")
+    assert !t.has_mode(tsvt.MODE_INSERT)
+}
+
+test "stream: DECSTR dispatch" {
+    for (input, soft) in [("\x1b[!p", true), ("\x1b[1!p", false), ("\x1b[?!p", false), ("\x1b[$$p", false)] {
+        let t = terminal(80, 24)
+        feed(mut t, "\x1b[?6h")
+        feed(mut t, input)
+        assert t.has_mode(tsvt.MODE_ORIGIN) == !soft
+    }
+}
+
+test "stream: device status dispatch" {
+    for (input, reply) in [("\x1b[5n", "\x1b[0n"), ("\x1b[?26n", "\x1b[?27;0n"), ("\x1b[?63;123n", "\x1bP123!~0000\x1b\\"), ("\x1b[?63n", "\x1bP0!~0000\x1b\\"), ("\x1b[?26;1n", ""), ("\x1b[?63;1;2n", ""), ("\x1b[n", ""), ("\x1b[?64n", "")] {
+        let t = terminal(80, 24)
+        feed(mut t, input)
+        assert replies(mut t) == reply
+    }
+}
+
+test "stream: DECRQCRA dispatch" {
+    // tsvt answers no DECRQCRA request (DIFFERENCES.md, What Ghostty's library has and TermSplit VT does not: Protocols), so no case gets a reply.
+    let cases = ["\x1b[7;1;2;3;4;5*y", "\x1b[7*y", "\x1b[*y", "\x1b[1;1;2;3*y", "\x1b[1;1;1;1;1;1;1*y", "\x1b[1;1;1;1;1;1y", "\x1b[1;1;1;1;1;1\"y"]
+    for c in cases {
+        let t = terminal(80, 24)
+        feed(mut t, c)
+        assert replies(mut t) == ""
+    }
+}
+
+test "stream: DECRQM dispatch" {
+    for (input, expect) in [("\x1b[4$$p", "\x1b[4;2$$y"), ("\x1b[?4$$p", "\x1b[?4;2$$y"), ("\x1b[9999$$p", "\x1b[9999;0$$y"), ("\x1b[?9999$$p", "\x1b[?9999;0$$y"), ("\x1b[4p", ""), ("\x1b[?4p", ""), ("\x1b[4!p", ""), ("\x1b[4 p", ""), ("\x1b[>4$$p", ""), ("\x1b[?4!p", ""), ("\x1b[$$p", ""), ("\x1b[?$$p", ""), ("\x1b[4;20$$p", ""), ("\x1b[?4;7$$p", ""), ("\x1b[4:20$$p", "")] {
+        for split in 0..input.len() + 1 {
+            let t = terminal(80, 24)
+            feed(mut t, input[0..split])
+            feed(mut t, input[split..input.len()])
+            assert replies(mut t) == expect
+        }
+    }
+}
+
+test "stream: ansi set mode (SM) and reset mode (RM) with unknown value" {
+    let t = terminal(80, 24)
+    let before = std.bytes.Bytes.new()
+    t.snapshot(mut before)
+    feed(mut t, "\x1b[6h")
+    let after = std.bytes.Bytes.new()
+    t.snapshot(mut after)
+    assert before.view_of() == after.view_of()
+    feed(mut t, "\x1b[6l")
+    let last = std.bytes.Bytes.new()
+    t.snapshot(mut last)
+    assert before.view_of() == last.view_of()
+}
+
+test "stream: restore mode" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[5;10H")
+    feed(mut t, "\x1b[?42r")
+    assert t.cursor().x == 9 && t.cursor().y == 4
+}
+
+test "stream: pop kitty keyboard with no params defaults to 1" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[>1u\x1b[>2u\x1b[<u")
+    feed(mut t, "\x1b[?u")
+    assert replies(mut t) == "\x1b[?1u"
+}
+
+test "stream: DECSCA" {
+    for (input, protected) in [("\x1b[\"q", false), ("\x1b[0\"q", false), ("\x1b[2\"q", false), ("\x1b[1\"q", true)] {
+        let t = terminal(80, 24)
+        feed(mut t, input)
+        feed(mut t, "A")
+        assert ((t.cell(0, 0) & tsvt.CELL_PROTECTED) != 0) == protected
+    }
+}
+
+test "stream: DECED, DECSED" {
+    for (input, left) in [("\x1b[?J", "ac"), ("\x1b[?0J", "ac"), ("\x1b[J", "a"), ("\x1b[0J", "a"), ("\x1b[?1J", "acd"), ("\x1b[1J", "cd"), ("\x1b[?2J", "ac"), ("\x1b[2J", ""), ("\x1b[>0J", "abcd")] {
+        let t = parser_protected_row()
+        feed(mut t, input)
+        assert parser_str(t) == left
+    }
+    for input in ["\x1b[3J", "\x1b[?3J"] {
+        let t = parser_protected_row()
+        feed(mut t, input)
+        assert t.scrollback_rows() == 0
+        assert parser_str(t) == "abcd"
+    }
+}
+
+test "stream: DECEL, DECSEL" {
+    for (input, left) in [("\x1b[?K", "ac"), ("\x1b[?0K", "ac"), ("\x1b[K", "a"), ("\x1b[0K", "a"), ("\x1b[?1K", "acd"), ("\x1b[1K", "cd"), ("\x1b[?2K", "ac"), ("\x1b[2K", ""), ("\x1b[<1K", "abcd")] {
+        let t = parser_protected_row()
+        feed(mut t, input)
+        assert parser_str(t) == left
+    }
+}
+
+test "stream: DECSCUSR" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[ q")
+    assert t.cursor().shape == .Block && !t.cursor().blinking
+    feed(mut t, "\x1b[1 q")
+    assert t.cursor().shape == .Block && t.cursor().blinking
+    feed(mut t, "\x1b[?0 q")
+    assert t.cursor().shape == .Block && t.cursor().blinking
+}
+
+test "stream: DECSCUSR without space" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[5 q")
+    feed(mut t, "\x1b[q")
+    assert t.cursor().shape == .Bar && t.cursor().blinking
+    feed(mut t, "\x1b[1q")
+    assert t.cursor().shape == .Bar && t.cursor().blinking
+}
+
+test "stream: XTSHIFTESCAPE" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[>2s")
+    assert t.mouse_shift_capture() == .None
+    feed(mut t, "\x1b[>s")
+    assert t.mouse_shift_capture() == .Some(false)
+    feed(mut t, "\x1b[>0s")
+    assert t.mouse_shift_capture() == .Some(false)
+    feed(mut t, "\x1b[>1s")
+    assert t.mouse_shift_capture() == .Some(true)
+    feed(mut t, "\x1b[1 s")
+    assert t.mouse_shift_capture() == .Some(true)
+}
+
+test "stream: change window title with invalid utf-8" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]2;abc\x1b\\")
+    assert t.title() == b"abc"
+    let bad = terminal(80, 24)
+    feed_bytes(mut bad, b"\x1b]2;abc\xc0\x1b\\")
+    assert bad.title() == b""
+}
+
+test "stream: osc 52 large payload in chunks" {
+    let payload = std.bytes.Bytes.new()
+    for i in 0..150000 { payload.push_byte(65 + (i % 26).to_u8()) }
+    let input = std.bytes.Bytes.new()
+    input.push_str("\x1b]52;c;")
+    input.push_bytes(payload.view_of())
+    input.push_str("\x1b\\")
+    let view = input.view_of()
+    let t = terminal(80, 24)
+    let kept: Vec<tsvt.Event> = []
+    let at: u64 = 0
+    while at < view.len() {
+        let end = if at + 4093 < view.len() { at + 4093 } else { view.len() }
+        parser_feed_keep(mut t, view[at..end], mut kept)
+        at = end
+    }
+    // The payload is base64 text: 150,000 letters with sextets i % 26 decode to 112,500 bytes.
+    let want = std.bytes.Bytes.new()
+    for g in 0..37500 {
+        let a = (4 * g) % 26
+        let b = (4 * g + 1) % 26
+        let c = (4 * g + 2) % 26
+        let d = (4 * g + 3) % 26
+        want.push_byte(((a << 2) | (b >> 4)).to_u8())
+        want.push_byte((((b & 15) << 4) | (c >> 2)).to_u8())
+        want.push_byte((((c & 3) << 6) | d).to_u8())
+    }
+    assert kept.len() == 1 && kept[0] is .ClipboardText { kind, text } && kind == 99 && text.view_of() == want.view_of()
+}
+
+test "stream: osc bulk path matches per-byte path" {
+    for case in [
+        "\x1b]52;c;aGVsbG8=\x1b\\", "\x1b]52;c;aGVsbG8=\x07", "\x1b]52;;aGVsbG8=\x07",
+        "\x1b]52;c;aGVs\x01bG8=\x07", "\x1b]52;c;aGVsbG8=\x18", "\x1b]52;c;aGVsbG8=\x1a",
+        "\x1b]0;a title\x07x", "\x1b]2;another title\x1b\\\x1b]0;t2\x07",
+        "\x1b]5522;type=write;aGVsbG8=\x1b\\", "\x1b]999;junk\x07",
+        std.text.join(["\x1b]52;c;", times("y", 3000), "\x1b\\"], ""),
+        std.text.join(["\x1b]0;", times("x", 3000), "\x07"], ""),
+    ] {
+        check_parser_same_under_splits(std.bytes.of_str(case))
+    }
+    // A C1 byte inside the title is data.
+    check_parser_same_under_splits(b"\x1b]0;ab\x9ccd\x07")
+}
+
+test "stream: printable ASCII with C0 controls matches per-byte path" {
+    let overlays = parser_c0_overlays()
+    let input = parser_c0_input(overlays)
+    let bytes = input.view_of()
+    let every: Vec<u64> = []
+    for i in 1..bytes.len() { every.push(i) }
+    let reference = parser_state(bytes, every)
+    assert parser_state(bytes, []).view_of() == reference.view_of()
+    for (pos, _) in overlays {
+        for d in 0..3 {
+            if pos + d >= 1 { assert parser_state(bytes, [pos + d - 1]).view_of() == reference.view_of() }
+        }
+    }
+}
+
+test "stream: insert characters" {
+    let t = terminal(80, 24)
+    feed(mut t, "abcdef\x1b[1;2H\x1b[42@")
+    assert codepoints(t, active_at(t, 1, 0)).is_empty()
+    assert codepoints(t, active_at(t, 43, 0)) == [98]
+    let kept = terminal(80, 24)
+    feed(mut kept, "abcdef\x1b[1;2H\x1b[?42@")
+    assert codepoints(kept, active_at(kept, 1, 0)) == [98]
+}
+
+test "stream: insert characters explicit zero clamps to 1" {
+    let t = terminal(80, 24)
+    feed(mut t, "abcdef\x1b[1;2H\x1b[0@")
+    assert codepoints(t, active_at(t, 1, 0)).is_empty()
+    assert codepoints(t, active_at(t, 2, 0)) == [98]
+}
+
+test "stream: DECIC and DECDC" {
+    let t = parser_abc_row()
+    feed(mut t, "\x1b['}")
+    assert codepoints(t, active_at(t, 2, 0)) == [98]
+    let three = parser_abc_row()
+    feed(mut three, "\x1b[3'}")
+    assert codepoints(three, active_at(three, 4, 0)) == [98]
+    let one = parser_abc_row()
+    feed(mut one, "\x1b[0'~")
+    assert codepoints(one, active_at(one, 1, 0)) == [99]
+    let five = parser_abc_row()
+    feed(mut five, "\x1b[5'~")
+    assert codepoints(five, active_at(five, 1, 0)).is_empty()
+    assert codepoints(five, active_at(five, 0, 0)) == [97]
+    let none = parser_abc_row()
+    feed(mut none, "\x1b[3}\x1b[3~")
+    assert codepoints(none, active_at(none, 1, 0)) == [98]
+}
+
+test "stream: DECBI and DECFI" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[1;2H")
+    feed(mut t, "\x1b6")
+    assert t.cursor().x == 0
+    feed(mut t, "\x1b9")
+    assert t.cursor().x == 1
+    feed(mut t, "\x1b9")
+    assert t.cursor().x == 2
+}
+
+test "stream: SCOSC" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[5;5H\x1b[s\x1b[1;1H")
+    feed(mut t, "\x1b[u")
+    assert t.cursor().x == 4 && t.cursor().y == 4
+}
+
+test "stream: SCORC" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[5;5H\x1b7\x1b[1;1H")
+    feed(mut t, "\x1b[u")
+    assert t.cursor().x == 4 && t.cursor().y == 4
+}
+
+test "stream: too many csi params" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1C")
+    assert t.cursor().x == 0
+}
+
+test "stream: csi param too long" {
+    let t = terminal(80, 24)
+    feed(mut t, std.text.join(["\x1b[", times("1", 259), "C"], ""))
+    feed(mut t, "A")
+    assert codepoints(t, active_at(t, 79, 0)) == [65]
+}
+
+test "stream: send report with CSI t" {
+    for (input, prefix) in [("\x1b[14t", "\x1b[4;"), ("\x1b[16t", "\x1b[6;"), ("\x1b[18t", "\x1b[8;"), ("\x1b[19t", "\x1b[9;")] {
+        let t = terminal(80, 24)
+        t.host.cell_width = 9
+        t.host.cell_height = 18
+        feed(mut t, input)
+        assert replies(mut t).starts_with(prefix)
+    }
+    let title = terminal(80, 24)
+    feed(mut title, "\x1b[21t")
+    assert replies(mut title) == ""
+}
+
+test "stream: CSI 8 t resize window" {
+    for (input, size) in [("\x1b[8;40;120t", "resize 120 40\n"), ("\x1b[8;;100t", "resize 100 0\n"), ("\x1b[8;30t", "resize 0 30\n"), ("\x1b[8t", "resize 0 0\n"), ("\x1b[8;30;100;1t", "")] {
+        let t = terminal(80, 24)
+        feed(mut t, input)
+        assert parser_events_text(events(mut t)) == size
+    }
+}
+
+test "stream: CSI t push title" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[22;0t")
+    assert replies(mut t) == "" && events(mut t).is_empty()
+}
+
+test "stream: CSI t push title with explicit window" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[22;2t")
+    assert replies(mut t) == "" && events(mut t).is_empty()
+}
+
+test "stream: CSI t push title with explicit icon" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[22;1t")
+    assert replies(mut t) == "" && events(mut t).is_empty()
+}
+
+test "stream: CSI t push title with index" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[22;0;5t")
+    assert replies(mut t) == "" && events(mut t).is_empty()
+}
+
+test "stream: CSI t pop title" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[23;0t")
+    assert replies(mut t) == "" && events(mut t).is_empty()
+}
+
+test "stream: CSI t pop title with explicit window" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[23;2t")
+    assert replies(mut t) == "" && events(mut t).is_empty()
+}
+
+test "stream: CSI t pop title with explicit icon" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[23;1t")
+    assert replies(mut t) == "" && events(mut t).is_empty()
+}
+
+test "stream: CSI t pop title with index" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[23;0;5t")
+    assert replies(mut t) == "" && events(mut t).is_empty()
+}
+
+test "stream: stream CSI W clear tab stops" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[9G\x1b[2W\r\t")
+    assert t.cursor().x == 16
+    let all = terminal(80, 24)
+    feed(mut all, "\x1b[5W\t")
+    assert all.cursor().x == 79
+}
+
+test "stream: stream CSI W tab set" {
+    let cases: [(str, u64)] = [("\x1b[W", 4), ("\x1b[0W", 4), ("\x1b[>W", 8), ("\x1b[99W", 8)]
+    for (input, stop) in cases {
+        let t = terminal(80, 24)
+        feed(mut t, "\x1b[5G")
+        feed(mut t, input)
+        feed(mut t, "\r\t")
+        assert t.cursor().x == stop
+    }
+}
+
+test "stream: stream CSI ? W reset tab stops" {
+    let cases: [(str, u64)] = [("\x1b[?2W", 79), ("\x1b[?5W", 8), ("\x1b[?1;2;3W", 79)]
+    for (input, next) in cases {
+        let t = terminal(80, 24)
+        feed(mut t, "\x1b[5W")
+        feed(mut t, input)
+        feed(mut t, "\t")
+        assert t.cursor().x == next
+    }
+}
+
+test "stream: SGR with 17+ parameters for underline color" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[4:3;38;2;51;51;51;48;2;170;170;170;58;2;255;97;136;0m")
+    feed(mut t, "A")
+    assert style_at(t, active_at(t, 0, 0)) == tsvt.Style {}
+}
+
+test "stream: tab clear with no param clears the current stop" {
+    let cases: [(str, u64)] = [("\x1b[g", 16), ("\x1b[0g", 16), ("\x1b[3g", 79)]
+    for (input, next) in cases {
+        let t = terminal(80, 24)
+        feed(mut t, "\x1b[9G")
+        feed(mut t, input)
+        feed(mut t, "\r\t")
+        assert t.cursor().x == next
+    }
+}
+
+test "stream: tab clear with overflowing param" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[388888888888888888888888888888888888g\x1b[0m\r\t")
+    assert t.cursor().x == 8
+}
+
+test "stream: apc aborted by CAN" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b_Gabcdefghijklmnopqrstuvwxyz0123456789\x18def")
+    assert parser_str(t) == "def"
+}
+
+test "stream: nextSliceUntil every osc exit" {
+    check_parser_osc_exits(false)
+}
+
+test "stream: nextSliceUntil every osc exit through the scalar path" {
+    check_parser_osc_exits(true)
+}
+
+test "stream: nextSliceUntil osc end without a dispatch" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]9999;ab\x07x")
+    assert parser_str(t) == "x"
+    assert t.title() == b""
+}
+
+test "stream: nextSliceUntil osc st_esc leaves the next byte for the next call" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]2;ab\x1b\\x")
+    assert t.title() == b"ab"
+    assert parser_str(t) == "x"
+    let bold = terminal(80, 24)
+    feed(mut bold, "\x1b]2;ab\x1b[1mx")
+    assert bold.title() == b"ab"
+    assert parser_str(bold) == "x"
+}

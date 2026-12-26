@@ -1,0 +1,788 @@
+/// Translated from Ghostty input/key_encode.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "input/key_encode: KittySequence: backspace" {
+    let plain = input_event(.Backspace)
+    assert input_is(input_encoded(plain, b"", input_report_all()), b"\x1b[127u")
+    let release = input_event(.Backspace)
+    release.action = .Release
+    let release_flags = tsvt.KeyOptions { flags: tsvt.KeyFlags { report_events: true, report_all: true } }
+    assert input_is(input_encoded(release, b"", release_flags), b"\x1b[127;1:3u")
+    let shifted = input_event(.Backspace)
+    shifted.modifiers.shift = true
+    assert input_is(input_encoded(shifted, b"", input_report_all()), b"\x1b[127;2u")
+}
+
+/// Ghostty's KittySequence takes key 127 with final `u` from the struct. A press of
+/// Unidentified with the unshifted codepoint 127 reaches the same entry. Release events
+/// never carry text in the encoder, so only presses are translated.
+test "input/key_encode: KittySequence: text" {
+    let unshifted = input_event(.Unidentified)
+    unshifted.unshifted_codepoint = 127
+    let text_flags = tsvt.KeyOptions { flags: tsvt.KeyFlags { disambiguate: true, report_all: true, report_associated: true } }
+    assert input_is(input_encoded(unshifted, b"A", text_flags), b"\x1b[127;;65u")
+    let shifted = input_event(.Unidentified)
+    shifted.unshifted_codepoint = 127
+    shifted.modifiers.shift = true
+    assert input_is(input_encoded(shifted, b"A", text_flags), b"\x1b[127;2;65u")
+}
+
+test "input/key_encode: KittySequence: text with control characters" {
+    let unshifted = input_event(.Unidentified)
+    unshifted.unshifted_codepoint = 127
+    let text_flags = tsvt.KeyOptions { flags: tsvt.KeyFlags { disambiguate: true, report_all: true, report_associated: true } }
+    assert input_is(input_encoded(unshifted, b"\n", text_flags), b"\x1b[127u")
+    assert input_is(input_encoded(unshifted, b"A\n", text_flags), b"\x1b[127;;65u")
+}
+
+test "input/key_encode: KittySequence: special no mods" {
+    assert input_is(input_encoded(input_event(.ArrowUp), b"", input_report_all()), b"\x1b[A")
+}
+
+test "input/key_encode: KittySequence: special mods only" {
+    let up = input_event(.ArrowUp)
+    up.modifiers.shift = true
+    assert input_is(input_encoded(up, b"", input_report_all()), b"\x1b[1;2A")
+}
+
+test "input/key_encode: KittySequence: special mods and event" {
+    let up = input_event(.ArrowUp)
+    up.action = .Release
+    up.modifiers.shift = true
+    let flags = tsvt.KeyOptions { flags: tsvt.KeyFlags { report_events: true, report_all: true } }
+    assert input_is(input_encoded(up, b"", flags), b"\x1b[1;2:3A")
+}
+
+test "input/key_encode: kitty: plain text" {
+    assert input_is(input_encoded(input_event(.KeyA), b"abcd", input_disambiguate()), b"abcd")
+}
+
+test "input/key_encode: kitty: repeat with just disambiguate" {
+    let repeat = input_event(.KeyA)
+    repeat.action = .Repeat
+    assert input_is(input_encoded(repeat, b"a", input_disambiguate()), b"a")
+}
+
+test "input/key_encode: kitty: enter, backspace, tab" {
+    assert input_is(input_encoded(input_event(.Enter), b"", input_disambiguate()), b"\r")
+    // DECBKM reset
+    assert input_is(input_encoded(input_event(.Backspace), b"", input_disambiguate()), b"\x7f")
+    // DECBKM set: Kitty does not support DECBKM, so there is no change.
+    let decbkm = input_disambiguate()
+    decbkm.backarrow_key_mode = true
+    assert input_is(input_encoded(input_event(.Backspace), b"", decbkm), b"\x7f")
+    assert input_is(input_encoded(input_event(.Tab), b"", input_disambiguate()), b"\t")
+
+    // No release events without report_all, even with report_events.
+    let events = tsvt.KeyOptions { flags: tsvt.KeyFlags { disambiguate: true, report_events: true } }
+    let release_enter = input_event(.Enter)
+    release_enter.action = .Release
+    assert input_is(input_encoded(release_enter, b"", events), b"")
+    let release_backspace = input_event(.Backspace)
+    release_backspace.action = .Release
+    assert input_is(input_encoded(release_backspace, b"", events), b"")
+    let release_tab = input_event(.Tab)
+    release_tab.action = .Release
+    assert input_is(input_encoded(release_tab, b"", events), b"")
+
+    // Release events with report_all.
+    let all = tsvt.KeyOptions { flags: tsvt.KeyFlags { disambiguate: true, report_events: true, report_all: true } }
+    assert input_is(input_encoded(release_enter, b"", all), b"\x1b[13;1:3u")
+    assert input_is(input_encoded(release_backspace, b"", all), b"\x1b[127;1:3u")
+    assert input_is(input_encoded(release_tab, b"", all), b"\x1b[9;1:3u")
+}
+
+test "input/key_encode: kitty: shift+backspace emits CSI u" {
+    let shifted = input_event(.Backspace)
+    shifted.modifiers.shift = true
+    assert input_is(input_encoded(shifted, b"", input_disambiguate()), b"\x1b[127;2u")
+}
+
+test "input/key_encode: kitty: alt+backspace emits CSI u" {
+    // macOS may mark Option as consumed while translating the key. With no
+    // attached control text, all modifiers must remain effective.
+    let alt = input_event(.Backspace)
+    alt.modifiers.alt = true
+    alt.consumed.alt = true
+    assert input_is(input_encoded(alt, b"", input_disambiguate()), b"\x1b[127;3u")
+}
+
+test "input/key_encode: kitty: shift+enter emits CSI u" {
+    let shifted = input_event(.Enter)
+    shifted.modifiers.shift = true
+    assert input_is(input_encoded(shifted, b"", input_disambiguate()), b"\x1b[13;2u")
+}
+
+test "input/key_encode: kitty: shift+tab emits CSI u" {
+    let shifted = input_event(.Tab)
+    shifted.modifiers.shift = true
+    assert input_is(input_encoded(shifted, b"", input_disambiguate()), b"\x1b[9;2u")
+}
+
+test "input/key_encode: kitty: enter with all flags" {
+    assert input_is(input_encoded(input_event(.Enter), b"", input_flags_all()), b"\x1b[13u")
+}
+
+test "input/key_encode: kitty: ctrl with all flags" {
+    let ctrl = input_event(.ControlLeft)
+    ctrl.modifiers.ctrl = true
+    assert input_is(input_encoded(ctrl, b"", input_flags_all()), b"\x1b[57442;5u")
+}
+
+test "input/key_encode: kitty: ctrl release with ctrl mod set" {
+    let ctrl = input_event(.ControlLeft)
+    ctrl.action = .Release
+    ctrl.modifiers.ctrl = true
+    assert input_is(input_encoded(ctrl, b"", input_flags_all()), b"\x1b[57442;5:3u")
+}
+
+test "input/key_encode: kitty: delete" {
+    assert input_is(input_encoded(input_event(.Delete), b"\x7f", input_disambiguate()), b"\x1b[3~")
+}
+
+test "input/key_encode: kitty: composing with no modifier" {
+    let composing = input_event(.KeyA)
+    composing.modifiers.shift = true
+    composing.composing = true
+    assert input_is(input_encoded(composing, b"", input_disambiguate()), b"")
+}
+
+test "input/key_encode: kitty: composing with modifier" {
+    let composing = input_event(.ShiftLeft)
+    composing.modifiers.shift = true
+    composing.composing = true
+    let flags = tsvt.KeyOptions { flags: tsvt.KeyFlags { disambiguate: true, report_all: true } }
+    assert input_is(input_encoded(composing, b"", flags), b"\x1b[57441;2u")
+}
+
+/// Ghostty expects the composed text itself. The engine reports it as key 0 with the
+/// codepoints when both report_all and report_associated are set.
+test "input/key_encode: kitty: composed text with report all" {
+    assert input_is(input_encoded(input_event(.Unidentified), b"\xc3\xbb", input_flags_all()), b"\x1b[0;;251u")
+}
+
+test "input/key_encode: kitty: text fallback on release" {
+    // A key without a Kitty entry writes its text on a press, never on a release,
+    // whether or not report_all is set.
+    for report_all in [false, true] {
+        let release = input_event(.Unidentified)
+        release.action = .Release
+        release.modifiers.shift = true
+        let flags = tsvt.KeyOptions { flags: tsvt.KeyFlags { disambiguate: true, report_events: true, report_alternates: true, report_all, report_associated: true } }
+        assert input_is(input_encoded(release, b"!", flags), b"")
+    }
+}
+
+test "input/key_encode: kitty: text fallback on repeat" {
+    let repeat = input_event(.Unidentified)
+    repeat.action = .Repeat
+    repeat.modifiers.shift = true
+    let flags = tsvt.KeyOptions { flags: tsvt.KeyFlags { disambiguate: true, report_events: true, report_alternates: true, report_associated: true } }
+    assert input_is(input_encoded(repeat, b"!", flags), b"!")
+}
+
+test "input/key_encode: kitty: shift+a on US keyboard" {
+    let a = input_event(.KeyA)
+    a.modifiers.shift = true
+    a.unshifted_codepoint = 97
+    let flags = tsvt.KeyOptions { flags: tsvt.KeyFlags { disambiguate: true, report_alternates: true } }
+    assert input_is(input_encoded(a, b"A", flags), b"\x1b[97:65;2u")
+}
+
+/// Not a valid encoding: the unshifted codepoint 65 does not match the base key, so it
+/// yields an alternate.
+test "input/key_encode: kitty: matching unshifted codepoint" {
+    let a = input_event(.KeyA)
+    a.modifiers.shift = true
+    a.unshifted_codepoint = 65
+    let flags = tsvt.KeyOptions { flags: tsvt.KeyFlags { disambiguate: true, report_alternates: true } }
+    assert input_is(input_encoded(a, b"A", flags), b"\x1b[65::97;2u")
+}
+
+test "input/key_encode: kitty: report alternates with caps" {
+    let j = input_event(.KeyJ)
+    j.modifiers.caps_lock = true
+    j.unshifted_codepoint = 106
+    let flags = tsvt.KeyOptions { flags: tsvt.KeyFlags { disambiguate: true, report_all: true, report_alternates: true, report_associated: true } }
+    assert input_is(input_encoded(j, b"J", flags), b"\x1b[106;65;74u")
+}
+
+test "input/key_encode: kitty: report alternates colon (shift+';')" {
+    let semicolon = input_event(.Semicolon)
+    semicolon.modifiers.shift = true
+    semicolon.unshifted_codepoint = 59
+    let flags = tsvt.KeyOptions { flags: tsvt.KeyFlags { disambiguate: true, report_all: true, report_alternates: true, report_associated: true } }
+    assert input_is(input_encoded(semicolon, b":", flags), b"\x1b[59:58;2;58u")
+}
+
+test "input/key_encode: kitty: report alternates with ru layout" {
+    let key = input_event(.Semicolon)
+    key.unshifted_codepoint = 1095
+    let flags = tsvt.KeyOptions { flags: tsvt.KeyFlags { disambiguate: true, report_all: true, report_alternates: true, report_associated: true } }
+    assert input_is(input_encoded(key, b"\xd1\x87", flags), b"\x1b[1095::59;;1095u")
+}
+
+test "input/key_encode: kitty: report alternates with ru layout shifted" {
+    let key = input_event(.Semicolon)
+    key.modifiers.shift = true
+    key.unshifted_codepoint = 1095
+    let flags = tsvt.KeyOptions { flags: tsvt.KeyFlags { disambiguate: true, report_all: true, report_alternates: true, report_associated: true } }
+    assert input_is(input_encoded(key, b"\xd0\xa7", flags), b"\x1b[1095:1063:59;2;1063u")
+}
+
+test "input/key_encode: kitty: report alternates with ru layout caps lock" {
+    let key = input_event(.Semicolon)
+    key.modifiers.caps_lock = true
+    key.unshifted_codepoint = 1095
+    let flags = tsvt.KeyOptions { flags: tsvt.KeyFlags { disambiguate: true, report_all: true, report_alternates: true, report_associated: true } }
+    assert input_is(input_encoded(key, b"\xd0\xa7", flags), b"\x1b[1095::59;65;1063u")
+}
+
+test "input/key_encode: kitty: report alternates with hu layout release" {
+    let key = input_event(.BracketLeft)
+    key.action = .Release
+    key.modifiers.ctrl = true
+    key.unshifted_codepoint = 337
+    let flags = tsvt.KeyOptions { flags: tsvt.KeyFlags { disambiguate: true, report_events: true, report_alternates: true, report_all: true, report_associated: true } }
+    assert input_is(input_encoded(key, b"", flags), b"\x1b[337::91;5:3u")
+}
+
+/// macOS generates text for arrow keys; the arrow is still encoded without it.
+test "input/key_encode: kitty: up arrow with utf8" {
+    assert input_is(input_encoded(input_event(.ArrowUp), b"\x1e", input_disambiguate()), b"\x1b[A")
+}
+
+test "input/key_encode: kitty: shift+tab" {
+    let shifted = input_event(.Tab)
+    shifted.modifiers.shift = true
+    let flags = tsvt.KeyOptions { flags: tsvt.KeyFlags { disambiguate: true, report_alternates: true } }
+    assert input_is(input_encoded(shifted, b"", flags), b"\x1b[9;2u")
+}
+
+test "input/key_encode: kitty: left shift" {
+    let flags = tsvt.KeyOptions { flags: tsvt.KeyFlags { disambiguate: true, report_alternates: true } }
+    assert input_is(input_encoded(input_event(.ShiftLeft), b"", flags), b"")
+}
+
+test "input/key_encode: kitty: left shift with report all" {
+    assert input_is(input_encoded(input_event(.ShiftLeft), b"", input_disambiguate_all()), b"\x1b[57441u")
+}
+
+test "input/key_encode: kitty: report associated with alt text on macOS with option" {
+    let w = input_event(.KeyW)
+    w.modifiers.alt = true
+    w.unshifted_codepoint = 119
+    let flags = tsvt.KeyOptions { flags: tsvt.KeyFlags { disambiguate: true, report_all: true, report_alternates: true, report_associated: true }, macos: true, option_as_alt: .False }
+    assert input_is(input_encoded(w, b"\xe2\x88\x91", flags), b"\x1b[119;3;8721u")
+}
+
+test "input/key_encode: kitty: report associated with alt text on macOS with alt" {
+    let flags = tsvt.KeyOptions { flags: tsvt.KeyFlags { disambiguate: true, report_all: true, report_alternates: true, report_associated: true }, macos: true, option_as_alt: .True }
+    let with_alt = input_event(.KeyW)
+    with_alt.modifiers.alt = true
+    with_alt.unshifted_codepoint = 119
+    assert input_is(input_encoded(with_alt, b"\xe2\x88\x91", flags), b"\x1b[119;3u")
+
+    let without_alt = input_event(.KeyW)
+    without_alt.unshifted_codepoint = 119
+    assert input_is(input_encoded(without_alt, b"\xe2\x88\x91", flags), b"\x1b[119;;8721u")
+}
+
+test "input/key_encode: kitty: report associated with modifiers" {
+    let j = input_event(.KeyJ)
+    j.modifiers.ctrl = true
+    j.unshifted_codepoint = 106
+    let flags = tsvt.KeyOptions { flags: tsvt.KeyFlags { disambiguate: true, report_all: true, report_alternates: true, report_associated: true } }
+    assert input_is(input_encoded(j, b"j", flags), b"\x1b[106;5u")
+}
+
+test "input/key_encode: kitty: report associated" {
+    let j = input_event(.KeyJ)
+    j.modifiers.shift = true
+    j.unshifted_codepoint = 106
+    let flags = tsvt.KeyOptions { flags: tsvt.KeyFlags { disambiguate: true, report_all: true, report_alternates: true, report_associated: true } }
+    assert input_is(input_encoded(j, b"J", flags), b"\x1b[106:74;2;74u")
+}
+
+test "input/key_encode: kitty: report associated on release" {
+    let j = input_event(.KeyJ)
+    j.action = .Release
+    j.modifiers.shift = true
+    j.unshifted_codepoint = 106
+    let flags = tsvt.KeyOptions { flags: tsvt.KeyFlags { disambiguate: true, report_all: true, report_alternates: true, report_associated: true, report_events: true } }
+    assert input_is(input_encoded(j, b"J", flags), b"\x1b[106:74;2:3u")
+}
+
+test "input/key_encode: kitty: alternates omit control characters" {
+    let flags = tsvt.KeyOptions { flags: tsvt.KeyFlags { disambiguate: true, report_alternates: true, report_all: true } }
+    assert input_is(input_encoded(input_event(.Delete), b"\x7f", flags), b"\x1b[3~")
+}
+
+test "input/key_encode: kitty: enter with utf8 (dead key state)" {
+    let enter = input_event(.Enter)
+    enter.unshifted_codepoint = 0x0d
+    let flags = tsvt.KeyOptions { flags: tsvt.KeyFlags { disambiguate: true, report_alternates: true, report_all: true } }
+    assert input_is(input_encoded(enter, b"A", flags), b"A")
+}
+
+test "input/key_encode: kitty: keypad number" {
+    let flags = tsvt.KeyOptions { flags: tsvt.KeyFlags { disambiguate: true, report_events: true, report_alternates: true, report_all: true, report_associated: true } }
+    assert input_is(input_encoded(input_event(.Numpad1), b"1", flags), b"\x1b[57400;;49u")
+}
+
+test "input/key_encode: kitty: backspace with utf8 (dead key state)" {
+    let backspace = input_event(.Backspace)
+    backspace.unshifted_codepoint = 0x0d
+    let flags = tsvt.KeyOptions { flags: tsvt.KeyFlags { disambiguate: true, report_events: true, report_alternates: true, report_all: true, report_associated: true } }
+    assert input_is(input_encoded(backspace, b"A", flags), b"")
+}
+
+test "input/key_encode: legacy: backspace with utf8 (dead key state)" {
+    let backspace = input_event(.Backspace)
+    backspace.unshifted_codepoint = 0x0d
+    assert input_is(input_encoded(backspace, b"A", tsvt.KeyOptions {}), b"")
+}
+
+test "input/key_encode: kitty: backspace (DECBKM reset) (report_all: true)" {
+    let flags = tsvt.KeyOptions { flags: tsvt.KeyFlags { disambiguate: true, report_events: true, report_alternates: true, report_all: true, report_associated: true }, backarrow_key_mode: false }
+    assert input_is(input_encoded(input_event(.Backspace), b"", flags), b"\x1b[127u")
+}
+
+/// Kitty does not support DECBKM, so there is no difference.
+test "input/key_encode: kitty: backspace (DECBKM set) (report_all: true)" {
+    let flags = tsvt.KeyOptions { flags: tsvt.KeyFlags { disambiguate: true, report_events: true, report_alternates: true, report_all: true, report_associated: true }, backarrow_key_mode: true }
+    assert input_is(input_encoded(input_event(.Backspace), b"", flags), b"\x1b[127u")
+}
+
+test "input/key_encode: legacy: enter with utf8 (dead key state)" {
+    let enter = input_event(.Enter)
+    enter.unshifted_codepoint = 0x0d
+    assert input_is(input_encoded(enter, b"A", tsvt.KeyOptions {}), b"A")
+}
+
+test "input/key_encode: legacy: esc with utf8 (dead key state)" {
+    let esc = input_event(.Escape)
+    esc.unshifted_codepoint = 0x0d
+    assert input_is(input_encoded(esc, b"A", tsvt.KeyOptions {}), b"A")
+}
+
+test "input/key_encode: legacy: alt+escape with modify other state 2" {
+    let escape = input_event(.Escape)
+    escape.modifiers.alt = true
+    assert input_is(input_encoded(escape, b"", tsvt.KeyOptions {}), b"\x1b\x1b")
+    assert input_is(input_encoded(escape, b"", tsvt.KeyOptions { modify_other_keys_state_2: true }), b"\x1b[27;3;27~")
+}
+
+test "input/key_encode: legacy: ctrl+shift+minus (underscore on US)" {
+    let minus = input_event(.Minus)
+    minus.modifiers.ctrl = true
+    minus.modifiers.shift = true
+    assert input_is(input_encoded(minus, b"_", tsvt.KeyOptions {}), b"\x1f")
+}
+
+test "input/key_encode: legacy: ctrl+alt+c" {
+    let c = input_event(.KeyC)
+    c.modifiers.ctrl = true
+    c.modifiers.alt = true
+    assert input_is(input_encoded(c, b"c", tsvt.KeyOptions {}), b"\x1b\x03")
+}
+
+test "input/key_encode: legacy: alt+c" {
+    let c = input_event(.KeyC)
+    c.modifiers.alt = true
+    let options = tsvt.KeyOptions { alt_esc_prefix: true, option_as_alt: .True, macos: true }
+    assert input_is(input_encoded(c, b"c", options), b"\x1bc")
+}
+
+test "input/key_encode: legacy: alt+e only unshifted" {
+    let e = input_event(.KeyE)
+    e.unshifted_codepoint = 'e'
+    e.modifiers.alt = true
+    let options = tsvt.KeyOptions { alt_esc_prefix: true, option_as_alt: .True, macos: true }
+    assert input_is(input_encoded(e, b"", options), b"\x1be")
+}
+
+test "input/key_encode: legacy: alt+unicode" {
+    let options = tsvt.KeyOptions { alt_esc_prefix: true, option_as_alt: .True, macos: true }
+    let e_acute = input_event(.Unidentified)
+    e_acute.unshifted_codepoint = 233
+    e_acute.modifiers.alt = true
+    assert input_is(input_encoded(e_acute, b"\xc3\xa9", options), b"\x1b\xc3\xa9")
+    let o_double = input_event(.Unidentified)
+    o_double.unshifted_codepoint = 337
+    o_double.modifiers.alt = true
+    assert input_is(input_encoded(o_double, b"\xc5\x91", options), b"\x1b\xc5\x91")
+    let world = input_event(.Unidentified)
+    world.unshifted_codepoint = 30028
+    world.modifiers.alt = true
+    assert input_is(input_encoded(world, b"\xe7\x95\x8c", options), b"\x1b\xe7\x95\x8c")
+    let grin = input_event(.Unidentified)
+    grin.unshifted_codepoint = 128512
+    grin.modifiers.alt = true
+    assert input_is(input_encoded(grin, b"\xf0\x9f\x98\x80", options), b"\x1b\xf0\x9f\x98\x80")
+}
+
+test "input/key_encode: legacy: alt+unicode only unshifted" {
+    let event = input_event(.Unidentified)
+    event.unshifted_codepoint = 30028
+    event.modifiers.alt = true
+    let options = tsvt.KeyOptions { alt_esc_prefix: true, option_as_alt: .True, macos: true }
+    assert input_is(input_encoded(event, b"", options), b"\x1b\xe7\x95\x8c")
+}
+
+test "input/key_encode: legacy: alt+unicode without unshifted" {
+    let event = input_event(.Unidentified)
+    event.modifiers.alt = true
+    let options = tsvt.KeyOptions { alt_esc_prefix: true, option_as_alt: .True, macos: true }
+    assert input_is(input_encoded(event, b"\xf0\x9f\x98\x80", options), b"\x1b\xf0\x9f\x98\x80")
+}
+
+test "input/key_encode: legacy: alt+x macos" {
+    let c = input_event(.KeyC)
+    c.unshifted_codepoint = 'c'
+    c.modifiers.alt = true
+    let options = tsvt.KeyOptions { alt_esc_prefix: true, option_as_alt: .True, macos: true }
+    assert input_is(input_encoded(c, b"\xe2\x89\x88", options), b"\x1bc")
+}
+
+test "input/key_encode: legacy: shift+alt+. macos" {
+    let period = input_event(.Period)
+    period.unshifted_codepoint = '.'
+    period.modifiers.alt = true
+    period.modifiers.shift = true
+    let options = tsvt.KeyOptions { alt_esc_prefix: true, option_as_alt: .True, macos: true }
+    assert input_is(input_encoded(period, b">", options), b"\x1b>")
+}
+
+test "input/key_encode: legacy: alt+ф" {
+    let f = input_event(.KeyF)
+    f.modifiers.alt = true
+    let options = tsvt.KeyOptions { alt_esc_prefix: true, option_as_alt: .True, macos: true }
+    assert input_is(input_encoded(f, b"\xd1\x84", options), b"\x1b\xd1\x84")
+}
+
+test "input/key_encode: legacy: ctrl+c" {
+    let c = input_event(.KeyC)
+    c.modifiers.ctrl = true
+    assert input_is(input_encoded(c, b"c", tsvt.KeyOptions {}), b"\x03")
+}
+
+test "input/key_encode: legacy: ctrl+space" {
+    let space = input_event(.Space)
+    space.modifiers.ctrl = true
+    assert input_is(input_encoded(space, b" ", tsvt.KeyOptions {}), b"\x00")
+}
+
+test "input/key_encode: legacy: ctrl+shift+backspace" {
+    let backspace = input_event(.Backspace)
+    backspace.modifiers.ctrl = true
+    backspace.modifiers.shift = true
+    assert input_is(input_encoded(backspace, b"", tsvt.KeyOptions {}), b"\x08")
+}
+
+test "input/key_encode: legacy: ctrl+alt+shift+backspace" {
+    let backspace = input_event(.Backspace)
+    backspace.modifiers.ctrl = true
+    backspace.modifiers.alt = true
+    backspace.modifiers.shift = true
+    assert input_is(input_encoded(backspace, b"", tsvt.KeyOptions {}), b"\x1b\x08")
+    assert input_is(input_encoded(backspace, b"", tsvt.KeyOptions { modify_other_keys_state_2: true }), b"\x1b[27;8;127~")
+}
+
+test "input/key_encode: legacy: backspace (DECBKM reset)" {
+    assert input_is(input_encoded(input_event(.Backspace), b"", tsvt.KeyOptions { backarrow_key_mode: false }), b"\x7f")
+}
+
+test "input/key_encode: legacy: backspace (DECBKM reset, with ctrl)" {
+    let backspace = input_event(.Backspace)
+    backspace.modifiers.ctrl = true
+    assert input_is(input_encoded(backspace, b"", tsvt.KeyOptions { backarrow_key_mode: false }), b"\x08")
+}
+
+test "input/key_encode: legacy: backspace (DECBKM set)" {
+    assert input_is(input_encoded(input_event(.Backspace), b"", tsvt.KeyOptions { backarrow_key_mode: true }), b"\x08")
+}
+
+test "input/key_encode: legacy: backspace (DECBKM set, with ctrl)" {
+    let backspace = input_event(.Backspace)
+    backspace.modifiers.ctrl = true
+    assert input_is(input_encoded(backspace, b"", tsvt.KeyOptions { backarrow_key_mode: true }), b"\x7f")
+}
+
+test "input/key_encode: legacy: ctrl+shift+char with modify other state 2" {
+    let h = input_event(.KeyH)
+    h.modifiers.ctrl = true
+    h.modifiers.shift = true
+    assert input_is(input_encoded(h, b"H", tsvt.KeyOptions { modify_other_keys_state_2: true }), b"\x1b[27;6;72~")
+}
+
+test "input/key_encode: legacy: ctrl+char with modify other state 2" {
+    let p = input_event(.KeyP)
+    p.modifiers.ctrl = true
+    assert input_is(input_encoded(p, b"p", tsvt.KeyOptions { modify_other_keys_state_2: true }), b"\x1b[27;5;112~")
+}
+
+test "input/key_encode: legacy: ctrl+char without modify other state 2" {
+    let p = input_event(.KeyP)
+    p.modifiers.ctrl = true
+    assert input_is(input_encoded(p, b"p", tsvt.KeyOptions {}), b"\x10")
+}
+
+test "input/key_encode: legacy: ctrl+shift+char with modify other state 2 and consumed mods" {
+    let h = input_event(.KeyH)
+    h.modifiers.ctrl = true
+    h.modifiers.shift = true
+    h.consumed.shift = true
+    assert input_is(input_encoded(h, b"H", tsvt.KeyOptions { modify_other_keys_state_2: true }), b"\x1b[27;6;72~")
+}
+
+test "input/key_encode: legacy: alt+digit with modify other state 2" {
+    let eight = input_event(.Digit8)
+    eight.modifiers.alt = true
+    let options = tsvt.KeyOptions { modify_other_keys_state_2: true, option_as_alt: .True, macos: true }
+    assert input_is(input_encoded(eight, b"8", options), b"\x1b[27;3;56~")
+}
+
+test "input/key_encode: legacy: alt+digit with modify other state 2 and macos-option-as-alt = false" {
+    let eight = input_event(.Digit8)
+    eight.modifiers.alt = true
+    eight.consumed.alt = true
+    let options = tsvt.KeyOptions { modify_other_keys_state_2: true, option_as_alt: .False, macos: true }
+    assert input_is(input_encoded(eight, b"[", options), b"[")
+}
+
+test "input/key_encode: legacy: fixterm awkward letters" {
+    let i = input_event(.KeyI)
+    i.modifiers.ctrl = true
+    assert input_is(input_encoded(i, b"i", tsvt.KeyOptions {}), b"\x1b[105;5u")
+    let m = input_event(.KeyM)
+    m.modifiers.ctrl = true
+    assert input_is(input_encoded(m, b"m", tsvt.KeyOptions {}), b"\x1b[109;5u")
+    let bracket = input_event(.BracketLeft)
+    bracket.modifiers.ctrl = true
+    assert input_is(input_encoded(bracket, b"[", tsvt.KeyOptions {}), b"\x1b[91;5u")
+    let two = input_event(.Digit2)
+    two.modifiers.ctrl = true
+    two.modifiers.shift = true
+    two.unshifted_codepoint = '2'
+    assert input_is(input_encoded(two, b"@", tsvt.KeyOptions {}), b"\x1b[64;5u")
+}
+
+/// Kitty's behavior applied to CSI u: ctrl+shift+letter is the unshifted letter with shift present.
+test "input/key_encode: legacy: ctrl+shift+letter ascii" {
+    let m = input_event(.KeyM)
+    m.modifiers.ctrl = true
+    m.modifiers.shift = true
+    m.unshifted_codepoint = 'm'
+    assert input_is(input_encoded(m, b"M", tsvt.KeyOptions {}), b"\x1b[109;6u")
+}
+
+test "input/key_encode: legacy: shift+function key should use all mods" {
+    let up = input_event(.ArrowUp)
+    up.modifiers.shift = true
+    up.consumed.shift = true
+    assert input_is(input_encoded(up, b"", tsvt.KeyOptions {}), b"\x1b[1;2A")
+}
+
+test "input/key_encode: legacy: keypad enter" {
+    assert input_is(input_encoded(input_event(.NumpadEnter), b"", tsvt.KeyOptions {}), b"\r")
+}
+
+test "input/key_encode: legacy: keypad 1" {
+    assert input_is(input_encoded(input_event(.Numpad1), b"1", tsvt.KeyOptions {}), b"1")
+}
+
+test "input/key_encode: legacy: keypad 1 with modify other state 2" {
+    let numpad = input_event(.Numpad1)
+    numpad.modifiers.ctrl = true
+    assert input_is(input_encoded(numpad, b"1", tsvt.KeyOptions { modify_other_keys_state_2: true }), b"1")
+    assert input_is(input_encoded(numpad, b"1", tsvt.KeyOptions { keypad_key_application: true, modify_other_keys_state_2: true }), b"\x1bO5q")
+}
+
+test "input/key_encode: legacy: keypad 1 with application keypad" {
+    assert input_is(input_encoded(input_event(.Numpad1), b"1", tsvt.KeyOptions { keypad_key_application: true }), b"\x1bOq")
+}
+
+test "input/key_encode: legacy: keypad 1 with application keypad and numlock" {
+    let numpad = input_event(.Numpad1)
+    numpad.modifiers.num_lock = true
+    assert input_is(input_encoded(numpad, b"1", tsvt.KeyOptions { keypad_key_application: true }), b"\x1bOq")
+}
+
+test "input/key_encode: legacy: keypad 1 with application keypad and numlock ignore" {
+    let numpad = input_event(.Numpad1)
+    assert input_is(input_encoded(numpad, b"1", tsvt.KeyOptions { keypad_key_application: true, ignore_keypad_with_numlock: true }), b"1")
+}
+
+test "input/key_encode: legacy: f1" {
+    let f1 = input_event(tsvt.Key.F1)
+    f1.modifiers.ctrl = true
+    assert input_is(input_encoded(f1, b"", tsvt.KeyOptions {}), b"\x1b[1;5P")
+    let f2 = input_event(tsvt.Key.F2)
+    f2.modifiers.ctrl = true
+    assert input_is(input_encoded(f2, b"", tsvt.KeyOptions {}), b"\x1b[1;5Q")
+    let f3 = input_event(tsvt.Key.F3)
+    f3.modifiers.ctrl = true
+    assert input_is(input_encoded(f3, b"", tsvt.KeyOptions {}), b"\x1b[13;5~")
+    let f4 = input_event(tsvt.Key.F4)
+    f4.modifiers.ctrl = true
+    assert input_is(input_encoded(f4, b"", tsvt.KeyOptions {}), b"\x1b[1;5S")
+    let f5 = input_event(tsvt.Key.F5)
+    f5.modifiers.ctrl = true
+    assert input_is(input_encoded(f5, b"", tsvt.KeyOptions {}), b"\x1b[15;5~")
+}
+
+test "input/key_encode: legacy: f13 through f25" {
+    for (key, code) in [(tsvt.Key.F13, 25u64), (tsvt.Key.F14, 26u64), (tsvt.Key.F15, 28u64), (tsvt.Key.F16, 29u64), (tsvt.Key.F17, 31u64), (tsvt.Key.F18, 32u64), (tsvt.Key.F19, 33u64), (tsvt.Key.F20, 34u64), (tsvt.Key.F21, 42u64), (tsvt.Key.F22, 43u64), (tsvt.Key.F23, 44u64), (tsvt.Key.F24, 45u64), (tsvt.Key.F25, 46u64)] {
+        assert input_is(input_encoded(input_event(key), b"", tsvt.KeyOptions {}), std.bytes.of_str("\x1b[${code}~").view_of())
+        let f = input_event(key)
+        f.modifiers.ctrl = true
+        assert input_is(input_encoded(f, b"", tsvt.KeyOptions { modify_other_keys_state_2: true }), std.bytes.of_str("\x1b[${code};5~").view_of())
+    }
+}
+
+test "input/key_encode: legacy: help and context menu" {
+    for (key, code) in [(tsvt.Key.Help, 28u64), (tsvt.Key.ContextMenu, 29u64)] {
+        assert input_is(input_encoded(input_event(key), b"", tsvt.KeyOptions {}), std.bytes.of_str("\x1b[${code}~").view_of())
+        let k = input_event(key)
+        k.modifiers.ctrl = true
+        assert input_is(input_encoded(k, b"", tsvt.KeyOptions { modify_other_keys_state_2: true }), std.bytes.of_str("\x1b[${code};5~").view_of())
+    }
+}
+
+test "input/key_encode: legacy: left_shift+tab" {
+    let tab = input_event(.Tab)
+    tab.modifiers.shift = true
+    assert input_is(input_encoded(tab, b"", tsvt.KeyOptions {}), b"\x1b[Z")
+}
+
+test "input/key_encode: legacy: right_shift+tab" {
+    let tab = input_event(.Tab)
+    tab.modifiers.shift = true
+    tab.modifiers.right_shift = true
+    assert input_is(input_encoded(tab, b"", tsvt.KeyOptions {}), b"\x1b[Z")
+}
+
+test "input/key_encode: legacy: hu layout ctrl+ő sends proper codepoint" {
+    let bracket = input_event(.BracketLeft)
+    bracket.modifiers.ctrl = true
+    bracket.unshifted_codepoint = 337
+    assert input_is(input_encoded(bracket, b"\xc5\x91", tsvt.KeyOptions {}), b"\x1b[337;5u")
+}
+
+test "input/key_encode: legacy: super-only on macOS with text" {
+    let b = input_event(.KeyB)
+    b.modifiers.super_key = true
+    assert input_is(input_encoded(b, b"b", tsvt.KeyOptions { macos: true }), b"")
+}
+
+test "input/key_encode: legacy: super and other mods on macOS with text" {
+    let b = input_event(.KeyB)
+    b.modifiers.super_key = true
+    b.modifiers.shift = true
+    assert input_is(input_encoded(b, b"B", tsvt.KeyOptions { macos: true }), b"")
+}
+
+test "input/key_encode: legacy: backspace with DEL utf8 (DECBKM reset)" {
+    let backspace = input_event(.Backspace)
+    backspace.unshifted_codepoint = 0x08
+    assert input_is(input_encoded(backspace, b"\x7f", tsvt.KeyOptions { backarrow_key_mode: false }), b"\x7f")
+}
+
+test "input/key_encode: legacy: backspace with DEL utf8 (DECBKM set)" {
+    let backspace = input_event(.Backspace)
+    backspace.unshifted_codepoint = 0x08
+    assert input_is(input_encoded(backspace, b"\x7f", tsvt.KeyOptions { backarrow_key_mode: true }), b"\x08")
+}
+
+/// Ghostty's `ctrlSeq` is private; its byte is checked through `key_encode`. Where Alt is
+/// held, the encoder adds the Escape that Alt prefixes.
+test "input/key_encode: ctrlseq: normal ctrl c" {
+    let c = input_event(.Unidentified)
+    c.modifiers.ctrl = true
+    c.unshifted_codepoint = 'c'
+    assert input_is(input_encoded(c, b"c", tsvt.KeyOptions {}), b"\x03")
+}
+
+test "input/key_encode: ctrlseq: normal ctrl c, right control" {
+    let c = input_event(.Unidentified)
+    c.modifiers.ctrl = true
+    c.modifiers.right_ctrl = true
+    c.unshifted_codepoint = 'c'
+    assert input_is(input_encoded(c, b"c", tsvt.KeyOptions {}), b"\x03")
+}
+
+test "input/key_encode: ctrlseq: alt should be allowed" {
+    let c = input_event(.Unidentified)
+    c.modifiers.alt = true
+    c.modifiers.ctrl = true
+    c.unshifted_codepoint = 'c'
+    assert input_is(input_encoded(c, b"c", tsvt.KeyOptions {}), b"\x1b\x03")
+}
+
+test "input/key_encode: ctrlseq: no ctrl does nothing" {
+    let c = input_event(.Unidentified)
+    c.unshifted_codepoint = 'c'
+    assert input_is(input_encoded(c, b"c", tsvt.KeyOptions {}), b"c")
+}
+
+test "input/key_encode: ctrlseq: shifted non-character" {
+    let underscore = input_event(.Unidentified)
+    underscore.modifiers.ctrl = true
+    underscore.modifiers.shift = true
+    underscore.unshifted_codepoint = '-'
+    assert input_is(input_encoded(underscore, b"_", tsvt.KeyOptions {}), b"\x1f")
+}
+
+test "input/key_encode: ctrlseq: caps ascii letter" {
+    let c = input_event(.Unidentified)
+    c.modifiers.ctrl = true
+    c.modifiers.caps_lock = true
+    c.unshifted_codepoint = 'c'
+    assert input_is(input_encoded(c, b"C", tsvt.KeyOptions {}), b"\x03")
+}
+
+test "input/key_encode: ctrlseq: shift does not generate ctrl seq" {
+    let shifted = input_event(.Unidentified)
+    shifted.modifiers.shift = true
+    shifted.unshifted_codepoint = 'c'
+    assert input_is(input_encoded(shifted, b"C", tsvt.KeyOptions {}), b"C")
+    let shifted_ctrl = input_event(.Unidentified)
+    shifted_ctrl.modifiers.shift = true
+    shifted_ctrl.modifiers.ctrl = true
+    shifted_ctrl.unshifted_codepoint = 'c'
+    // Not a control byte: the key goes out with its modifiers.
+    assert input_is(input_encoded(shifted_ctrl, b"C", tsvt.KeyOptions {}), b"\x1b[99;6u")
+}
+
+test "input/key_encode: ctrlseq: russian ctrl c" {
+    let c = input_event(.KeyC)
+    c.modifiers.ctrl = true
+    c.unshifted_codepoint = 0x0441
+    assert input_is(input_encoded(c, b"\xd1\x81", tsvt.KeyOptions {}), b"\x03")
+}
+
+test "input/key_encode: ctrlseq: russian shifted ctrl c" {
+    let c = input_event(.KeyC)
+    c.modifiers.ctrl = true
+    c.modifiers.shift = true
+    c.unshifted_codepoint = 0x0441
+    // Not a control byte: the key goes out with its modifiers.
+    assert input_is(input_encoded(c, b"\xd1\x81", tsvt.KeyOptions {}), b"\x1b[1089;6u")
+}
+
+test "input/key_encode: ctrlseq: russian alt ctrl c" {
+    let c = input_event(.KeyC)
+    c.modifiers.ctrl = true
+    c.modifiers.alt = true
+    c.unshifted_codepoint = 0x0441
+    assert input_is(input_encoded(c, b"\xd1\x81", tsvt.KeyOptions {}), b"\x1b\x03")
+}
+
+test "input/key_encode: ctrlseq: right ctrl c" {
+    let c = input_event(.KeyC)
+    c.modifiers.ctrl = true
+    c.modifiers.right_ctrl = true
+    c.unshifted_codepoint = 'c'
+    assert input_is(input_encoded(c, b"\xd1\x81", tsvt.KeyOptions {}), b"\x03")
+}

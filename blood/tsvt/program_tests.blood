@@ -1,0 +1,159 @@
+namespace tsvt
+
+priv fn ps_test_report(body: [u8]) -> Option<ProgramStatusReport> {
+    match program_status_parse(body, .St) {
+        .Some(.Report(r)) => .Some(r),
+        _ => .None,
+    }
+}
+
+test "a lone question mark is the query and answers with the same terminator" {
+    assert program_status_parse(b"?", .St) == .Some(.Query(.St))
+    assert program_status_parse(b"?", .Bel) == .Some(.Query(.Bel))
+    assert program_status_parse(b"?:states=idle", .St) == .None
+    let out = std.bytes.Bytes.new()
+    program_status_query_reply(.Bel, mut out)
+    assert out.to_str()? == "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x07"
+}
+
+priv fn ps_test_app(body: [u8]) -> Option<str> {
+    match ps_test_report(body) {
+        .Some(r) => r.app,
+        .None => .None,
+    }
+}
+
+test "a minimal report has only its state" {
+    let r = ps_test_report(b"state=idle")
+    assert r == .Some(ProgramStatusReport {
+        state: .Idle,
+        id: .None,
+        kind: .None,
+        progress: .None,
+        app: .None,
+        title: .None,
+        msg: .None,
+    })
+}
+
+test "every key is read" {
+    let r = ps_test_report(b"state=blocked:kind=permission:progress=42:id=tf/plan:app=terraform:title=UGxhbg==:msg=QXBwbHkgMyB0byBhZGQsIDEgdG8gY2hhbmdlLCAwIHRvIGRlc3Ryb3k/")
+    assert r == .Some(ProgramStatusReport {
+        state: .Blocked,
+        id: .Some("tf/plan"),
+        kind: .Some(.Permission),
+        progress: .Some(42),
+        app: .Some("terraform"),
+        title: .Some("Plan"),
+        msg: .Some("Apply 3 to add, 1 to change, 0 to destroy?"),
+    })
+}
+
+test "base64 padding is optional but must be right when present" {
+    assert ps_test_report(b"state=done:msg=UGxhbg") is .Some(_)
+    assert ps_test_report(b"state=done:msg=QQ==") is .Some(_)
+    assert ps_test_report(b"state=done:msg=QQ=") == .None
+    assert ps_test_report(b"state=done:msg=QQ===") == .None
+}
+
+test "whitespace around keys and values is removed" {
+    let r = ps_test_report(b" state = working :\tapp=cargo\t")
+    assert r is .Some(_)
+}
+
+test "the last value of a key wins, and an invalid last value is absent" {
+    assert ps_test_report(b"state=idle:app=a:state=done:app=b") is .Some(_)
+    assert ps_test_app(b"state=idle:app=ok:app=a/b") == .None
+    assert ps_test_app(b"state=idle:app=a/b:app=ok") == .Some("ok")
+    assert ps_test_report(b"state=idle:state=sleeping") == .None
+}
+
+test "progress outside 0 to 100 is absent" {
+    assert ps_test_report(b"state=working:progress=100") is .Some(_)
+    assert ps_test_report(b"state=working:progress=101") is .Some(_)
+    assert ps_test_report(b"state=working:progress=-1") is .Some(_)
+    assert ps_test_report(b"state=working:progress=4.5") is .Some(_)
+    assert ps_test_report(b"state=working:progress=") is .Some(_)
+}
+
+test "kind and progress only go with the states that carry them" {
+    let w = ps_test_report(b"state=working:kind=auth:progress=10")
+    assert w == .Some(ProgramStatusReport {
+        state: .Working,
+        id: .None,
+        kind: .None,
+        progress: .Some(10),
+        app: .None,
+        title: .None,
+        msg: .None,
+    })
+    let d = ps_test_report(b"state=done:kind=auth:progress=10")
+    assert d == .Some(ProgramStatusReport {
+        state: .Done,
+        id: .None,
+        kind: .None,
+        progress: .None,
+        app: .None,
+        title: .None,
+        msg: .None,
+    })
+}
+
+test "ids are names joined by single slashes" {
+    assert ps_test_report(b"state=clear:id=a") is .Some(_)
+    assert ps_test_report(b"state=clear:id=build/test") is .Some(_)
+    assert ps_test_report(b"state=clear:id=a/b/c/d/e/f/g/h") is .Some(_)
+    assert ps_test_report(b"state=clear:id=a/b/c/d/e/f/g/h/i") == .None
+    assert ps_test_report(b"state=clear:id=a//b") == .None
+    assert ps_test_report(b"state=clear:id=a/") == .None
+    assert ps_test_report(b"state=clear:id=job#1") == .None
+}
+
+test "text must decode to UTF-8 without control characters" {
+    assert ps_test_report(b"state=done:msg=YQpi") == .None
+    assert ps_test_report(b"state=done:msg=wps=") == .None
+    assert ps_test_report(b"state=done:msg=/w==") == .None
+    let r = ps_test_report(b"state=done:msg=5a6J5YWo")
+    assert r is .Some(_)
+}
+
+test "empty text is absent" {
+    assert ps_test_report(b"state=done:msg=:title=") is .Some(_)
+    // Unlike the clipboard, this protocol refuses bits that no encoder sets.
+    assert ps_test_report(b"state=done:title=YQ==") is .Some(_)
+    assert ps_test_report(b"state=done:title=YR==") is .None
+    assert ps_test_report(b"state=done:title=YR") is .None
+}
+
+test "a bare clear is what a full reset stands for" {
+    assert ps_test_report(b"state=clear") == .Some(ProgramStatusReport {
+        state: .Clear,
+        id: .None,
+        kind: .None,
+        progress: .None,
+        app: .None,
+        title: .None,
+        msg: .None,
+    })
+}
+
+test "a report that breaks a rule is discarded whole" {
+    assert program_status_parse(b"", .St) == .None
+    assert program_status_parse(b"app=cargo", .St) == .None
+    assert program_status_parse(b"state=sleeping", .St) == .None
+    assert program_status_parse(b"state=IDLE", .St) == .None
+    assert program_status_parse(b"state=idle:app=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", .St) == .None
+    assert program_status_parse(b"state=idle:aaaaaaaaaaaaaaaaa=1", .St) == .None
+}
+
+test "a value beyond its limit discards the report even with a character that is not allowed" {
+    let long = test_repeat("a", 3000)
+    for (key, limit) in [("app", 32u64), ("title", 256u64), ("msg", 2732u64)] {
+        let body = std.bytes.Bytes.new()
+        body.push_str("state=idle:$key=@")
+        body.push_bytes(std.bytes.of_str(long)[0..limit - 1])
+        assert program_status_parse(body.view_of(), .St) is .Some(_)
+        body.push_byte('a')
+        assert program_status_parse(body.view_of(), .St) is .None
+    }
+}

@@ -1,0 +1,175 @@
+namespace tsvt
+
+priv fn kgfx_test_transmission(body: [u8]) -> KgfxTransmission {
+    match kgfx_parse_command(body) {
+        .Ok(cmd) => match cmd.control {
+            .Transmit(t) => t
+            .Query(t) => t
+            .TransmitAndDisplay(t, _) => t
+            _ => KgfxTransmission {}
+        }
+        .Err(_) => KgfxTransmission {}
+    }
+}
+
+priv fn kgfx_test_display(body: [u8]) -> KgfxDisplay {
+    match kgfx_parse_command(body) {
+        .Ok(cmd) => match cmd.control {
+            .Display(d) => d
+            .TransmitAndDisplay(_, d) => d
+            _ => KgfxDisplay {}
+        }
+        .Err(_) => KgfxDisplay {}
+    }
+}
+
+test "transmit reads size and format" {
+    let t: KgfxTransmission = kgfx_test_transmission(b"a=t,f=24,s=10,v=20;AAAA")
+    assert t.format == ImageFormat.Rgb
+    assert t.width == 10u32
+    assert t.height == 20u32
+    assert !t.transient
+}
+
+test "transient usage bit" {
+    let t: KgfxTransmission = kgfx_test_transmission(b"a=t,f=24,s=10,v=20,N=1;AAAA")
+    assert t.transient
+}
+
+test "base64 padding is lenient" {
+    match kgfx_parse_command(b"a=t;YQ") {
+        .Ok(cmd) => assert cmd.data.len() == 1 && cmd.data[0] == 97u8
+        .Err(_) => assert false
+    }
+    match kgfx_parse_command(b"a=t;YR==") {
+        .Ok(cmd) => assert cmd.data.len() == 1 && cmd.data[0] == 97u8
+        .Err(_) => assert false
+    }
+    assert kgfx_parse_command(b"a=t;YQ=").is_err()
+    assert kgfx_parse_command(b"a=t;Y?==").is_err()
+}
+
+test "base64 of every length decodes, also with line breaks at every place" {
+    let bytes: Vec<u8> = []
+    for i in 0..100u64 {
+        let plain = std.bytes.Bytes.new()
+        b64_encode(bytes.view_of(), mut plain)
+        for cut in 0..plain.len() + 1 {
+            let body = std.bytes.Bytes.new()
+            body.push_str("a=t;")
+            body.push_bytes(plain.view_range(0, cut))
+            body.push_str(" \t\r\n")
+            body.push_bytes(plain.view_range(cut, plain.len()))
+            match kgfx_parse_command(body.view_of()) {
+                .Ok(command) => assert command.data == bytes
+                .Err(_) => assert false
+            }
+        }
+        bytes.push(((i * 151 + 7) & 0xFF).to_u8())
+    }
+}
+
+test "a wrong character anywhere in a long payload is refused" {
+    for at in 0..40u64 {
+        for wrong in [0x00u8, 0x0B, '-', '_', '@', '[', '`', '{', ':', 0x7F, 0x80, 0xFF, '='] {
+            let body = std.bytes.Bytes.new()
+            body.push_str("a=t;")
+            for i in 0..40u64 { body.push_byte(if i == at { wrong } else { 'A' }) }
+            // One padding character at the very end is right only when three characters precede it.
+            let fine = wrong == '=' && at == 39
+            assert kgfx_parse_command(body.view_of()).is_ok() == fine
+        }
+    }
+}
+
+test "u32 and i32 bounds" {
+    assert kgfx_parse_command(b"a=p,i=-1").is_err()
+    assert kgfx_parse_command(b"a=p,i=4294967296").is_err()
+    assert kgfx_test_display(b"a=p,i=1,z=-2000000000").z == -2000000000i32
+    assert kgfx_test_display(b"a=p,i=1,H=-1").horizontal_offset == -1i32
+    assert kgfx_test_display(b"a=p,i=1,V=-1").vertical_offset == -1i32
+}
+
+test "overlong key swallows the fields up to the next separator" {
+    let t: KgfxTransmission = kgfx_test_transmission(b"a=t,f=24,s=10,xxxxxxxxxxxxxxxxxxxx=5,v=20;AAAA")
+    assert t.format == ImageFormat.Rgb
+    assert t.width == 10u32
+    assert t.height == 0u32
+}
+
+test "a range to delete takes its bounds as they are" {
+    for body in ["a=d,d=R", "a=d,d=R,x=5", "a=d,d=R,x=6,y=5"] {
+        assert kgfx_parse_command(std.bytes.of_str(body)).is_ok()
+    }
+    match kgfx_parse_command(b"a=d,d=r,x=2,y=5") {
+        .Ok(cmd) => match cmd.control {
+            .Delete(KgfxDelete.Range { free, first, last }) => {
+                assert !free
+                assert first == 2u32
+                assert last == 5u32
+            }
+            _ => assert false
+        }
+        .Err(_) => assert false
+    }
+}
+
+test "quiet level and identifiers" {
+    match kgfx_parse_command(b"a=q,i=31,q=2,f=24,s=1,v=1;AAAA") {
+        .Ok(cmd) => {
+            assert cmd.quiet == KgfxQuiet.Failures
+            assert cmd.image_id == 31u32
+            assert cmd.data.len() == 3 && cmd.data[2] == 0u8
+        }
+        .Err(_) => assert false
+    }
+}
+
+test "unknown action and missing data separator" {
+    assert kgfx_parse_command(b"a=z;AAAA").is_err()
+    assert kgfx_parse_command(b"a=t,s=1,").is_err()
+}
+
+test "format and medium mapping" {
+    assert kgfx_test_transmission(b"f=100;AAAA").format == ImageFormat.Png
+    assert kgfx_test_transmission(b"f=24,f=100;AAAA").format == ImageFormat.Png
+    let unknown: KgfxTransmission = kgfx_test_transmission(b"f=7;AAAA")
+    assert unknown.format_unknown
+    assert kgfx_test_transmission(b"t=f;AAAA").medium == KgfxMedium.File
+    assert kgfx_test_transmission(b"o=z;AAAA").compressed
+    assert kgfx_parse_command(b"t=x;AAAA").is_err()
+    assert kgfx_parse_command(b"o=y;AAAA").is_err()
+}
+
+test "more chunks only for direct transmission" {
+    assert kgfx_test_transmission(b"m=1;AAAA").more_chunks
+    assert !kgfx_test_transmission(b"t=f,m=1;AAAA").more_chunks
+}
+
+test "cursor movement flag" {
+    assert kgfx_test_display(b"a=p,i=1").move_cursor
+    assert !kgfx_test_display(b"a=p,i=1,C=1").move_cursor
+    // Only the value 1 stands for "stay".
+    assert kgfx_test_display(b"a=p,i=1,C=0").move_cursor
+    assert kgfx_test_display(b"a=p,i=1,C=2").move_cursor
+    assert kgfx_test_display(b"a=p,i=1,U=1").virtual_placement
+}
+
+test "payload at the 65 MiB limit parses and one base64 quad more is rejected" {
+    let head: [u8] = b"a=q,i=1;"
+    let ok_body: Vec<u8> = Vec.with_capacity<u8>(head.len() + KGFX_COMMAND_MAX_BYTES + 4u64)
+    for i in 0..head.len() {
+        ok_body.push(head[i])
+    }
+    for i in 0..KGFX_COMMAND_MAX_BYTES {
+        ok_body.push('A')
+    }
+    assert kgfx_parse_command(ok_body.view_of()).is_ok()
+    for i in 0..4u64 {
+        ok_body.push('A')
+    }
+    match kgfx_parse_command(ok_body.view_of()) {
+        .Ok(_) => assert false
+        .Err(e) => assert e == KgfxCommandError.TooLarge
+    }
+}

@@ -1,0 +1,560 @@
+namespace tsvt
+
+priv fn input_test_event(key: Key) -> KeyEvent {
+    KeyEvent { action: .Press, key, modifiers: KeyMods {}, consumed: KeyMods {}, composing: false, unshifted_codepoint: 0 }
+}
+
+priv fn input_test_encode(e: KeyEvent, text: [u8], o: KeyOptions) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    assert key_encode(e, text, o, mut out).is_ok()
+    out
+}
+
+priv fn input_test_kitty(disambiguate: bool, report_events: bool, report_alternates: bool, report_all: bool, report_associated: bool) -> KeyOptions {
+    KeyOptions {
+        flags: KeyFlags { disambiguate, report_events, report_alternates, report_all, report_associated }
+    }
+}
+
+priv fn input_test_kitty_all() -> KeyOptions {
+    input_test_kitty(true, true, true, true, true)
+}
+
+priv fn input_test_mouse_size() -> MouseSize {
+    MouseSize {
+        screen_width: 1000
+        screen_height: 1000
+        cell_width: 1
+        cell_height: 1
+        padding_top: 0
+        padding_bottom: 0
+        padding_right: 0
+        padding_left: 0
+    }
+}
+
+priv fn input_test_mouse_options(mode: MouseEventMode, format: MouseFormat) -> MouseOptions {
+    MouseOptions { event_mode: mode, format, size: input_test_mouse_size() }
+}
+
+priv fn input_test_mouse_event(action: MouseAction, button: Option<MouseButton>, x: f32, y: f32) -> MouseEvent {
+    MouseEvent { action, button, modifiers: MouseModifiers {}, position: MousePosition { x, y } }
+}
+
+test "focus reports are exact" {
+    let gained = std.bytes.Bytes.new()
+    focus_encode(true, mut gained)
+    assert std.bytes.eq(gained.view_of(), b"\x1b[I")
+    let lost = std.bytes.Bytes.new()
+    focus_encode(false, mut lost)
+    assert std.bytes.eq(lost.view_of(), b"\x1b[O")
+}
+
+test "bracketed and unbracketed paste are exact" {
+    let bracketed = std.bytes.Bytes.new()
+    paste_encode(b"hello\nworld", true, mut bracketed)
+    assert std.bytes.eq(bracketed.view_of(), b"\x1b[200~hello\nworld\x1b[201~")
+    let unbracketed = std.bytes.Bytes.new()
+    paste_encode(b"hello\r\nworld", false, mut unbracketed)
+    assert std.bytes.eq(unbracketed.view_of(), b"hello\r\rworld")
+}
+
+test "paste replaces every stripped control byte with a space" {
+    let out = std.bytes.Bytes.new()
+    paste_encode(b"\x00\x08\x05\x04\x1b\x7f\x03\x1c\x15\x1a\x11\x13\x17\x16\x12\x0f", true, mut out)
+    assert std.bytes.eq(out.view_of(), b"\x1b[200~                \x1b[201~")
+}
+
+test "a long paste is taken whole" {
+    let text = test_repeat("x", 100_000)
+    let out = std.bytes.Bytes.new()
+    paste_encode(std.bytes.of_str(text), true, mut out)
+    assert out.len() == 100_000 + 12
+}
+
+test "key codes round trip through their wire ordinals" {
+    assert Key.as_u16(.Unidentified) == 0
+    assert Key.as_u16(.Paste) == 175
+    assert Key.from_u16(175) == .Some(.Paste)
+    assert Key.from_u16(176) == .None
+    assert Key.from_u16(0) == .Some(.Unidentified)
+}
+
+test "action codes and modifier bits are closed" {
+    assert KeyAction.from_u8(0) == .Some(.Release)
+    assert KeyAction.from_u8(2) == .Some(.Repeat)
+    assert KeyAction.from_u8(3) == .None
+    let all = KeyMods {
+        shift: true
+        ctrl: true
+        alt: true
+        super_key: true
+        caps_lock: true
+        num_lock: true
+        right_shift: true
+        right_ctrl: true
+        right_alt: true
+        right_super: true
+    }
+    assert KeyMods.bits(all) == 0x03ff
+    assert KeyMods.from_bits(0x03ff) == .Some(all)
+    assert KeyMods.from_bits(0x0400) == .None
+    assert KeyFlags.from_bits(0x1f) is .Some(all_flags) && KeyFlags.bits(all_flags) == 0x1f
+    assert KeyFlags.from_bits(0x20) == .None
+}
+
+test "kitty plain, special and modifier sequences are exact" {
+    let plain = input_test_encode(input_test_event(.KeyA), b"abcd", input_test_kitty(true, false, false, false, false))
+    assert std.bytes.eq(plain.view_of(), b"abcd")
+    let backspace = input_test_event(.Backspace)
+    backspace.modifiers.shift = true
+    let shifted = input_test_encode(backspace, b"", input_test_kitty(true, false, false, false, false))
+    assert std.bytes.eq(shifted.view_of(), b"\x1b[127;2u")
+    let arrow = input_test_encode(input_test_event(.ArrowUp), b"", input_test_kitty(true, false, false, true, false))
+    assert std.bytes.eq(arrow.view_of(), b"\x1b[A")
+}
+
+test "kitty alternates, associated text and release are exact" {
+    let event = input_test_event(.KeyJ)
+    event.modifiers.shift = true
+    event.unshifted_codepoint = 106
+    let pressed = input_test_encode(event, b"J", input_test_kitty_all())
+    assert std.bytes.eq(pressed.view_of(), b"\x1b[106:74;2;74u")
+    event.action = .Release
+    let released = input_test_encode(event, b"J", input_test_kitty_all())
+    assert std.bytes.eq(released.view_of(), b"\x1b[106:74;2:3u")
+}
+
+test "kitty reports composed text as key 0 when both text flags are on" {
+    let text = "你\n\u{9b}好"
+    let event = input_test_event(.Unidentified)
+    let options = input_test_kitty_all()
+    assert std.bytes.eq(input_test_encode(event, std.bytes.of_str(text), options).view_of(), b"\x1b[0;;20320:22909u")
+    options.flags.report_associated = false
+    assert std.bytes.eq(input_test_encode(event, std.bytes.of_str(text), options).view_of(), std.bytes.of_str(text))
+    options.flags.report_all = false
+    options.flags.report_associated = true
+    assert std.bytes.eq(input_test_encode(event, std.bytes.of_str(text), options).view_of(), std.bytes.of_str(text))
+}
+
+test "kitty never reports key 0 without text" {
+    let event = input_test_event(.Unidentified)
+    for text in ["\n\x1b", "\u{9b}"] {
+        assert input_test_encode(event, std.bytes.of_str(text), input_test_kitty_all()).is_empty()
+    }
+    assert input_test_encode(event, b"\xff", input_test_kitty_all()).is_empty()
+    event.modifiers.ctrl = true
+    assert input_test_encode(event, b"z", input_test_kitty_all()).is_empty()
+}
+
+test "kitty composing and dead key paths are explicit" {
+    let composing = input_test_event(.KeyA)
+    composing.composing = true
+    composing.modifiers.shift = true
+    assert input_test_encode(composing, b"", input_test_kitty(true, false, false, false, false)).is_empty()
+    let enter = input_test_event(.Enter)
+    enter.unshifted_codepoint = 13
+    let enter_out = input_test_encode(enter, b"A", input_test_kitty_all())
+    assert std.bytes.eq(enter_out.view_of(), b"A")
+    let backspace = input_test_event(.Backspace)
+    backspace.unshifted_codepoint = 13
+    assert input_test_encode(backspace, b"A", input_test_kitty_all()).is_empty()
+    let lock = KeyEvent { composing: true, ..input_test_event(.CapsLock) }
+    assert input_test_encode(lock, b"a", input_test_kitty(true, false, false, false, false)).is_empty()
+    assert input_test_encode(lock, b"a", input_test_kitty(true, false, false, true, false)).view_of() == b"\x1b[57358u"
+}
+
+test "kitty alt backspace, release suppression and text fallback are exact" {
+    let backspace = input_test_event(.Backspace)
+    backspace.modifiers.alt = true
+    backspace.consumed.alt = true
+    let alt = input_test_encode(backspace, b"", input_test_kitty(true, false, false, false, false))
+    assert std.bytes.eq(alt.view_of(), b"\x1b[127;3u")
+    let release = input_test_event(.Unidentified)
+    release.action = .Release
+    release.modifiers.shift = true
+    assert input_test_encode(release, b"!", input_test_kitty(true, true, true, false, true)).is_empty()
+    assert input_test_encode(release, b"!", input_test_kitty(true, true, true, true, true)).is_empty()
+    let repeat = input_test_event(.Unidentified)
+    repeat.action = .Repeat
+    repeat.modifiers.shift = true
+    let options = input_test_kitty_all()
+    options.flags.report_all = false
+    let repeated = input_test_encode(repeat, b"!", options)
+    assert std.bytes.eq(repeated.view_of(), b"!")
+}
+
+test "kitty bounds fail closed and cover large associated text" {
+    let out = std.bytes.Bytes.new()
+    assert key_encode(input_test_event(.KeyA), b"", KeyOptions {}, mut out).is_ok()
+    assert out.len() == 0
+    let oversized: [u8; 4097] = [0x61; 4097]
+    let rejected = std.bytes.Bytes.new()
+    assert (key_encode(input_test_event(.KeyA), oversized, input_test_kitty(true, false, false, false, false), mut rejected)) is .Err(.InputTooLong)
+    assert rejected.len() == 0
+    let large: [u8; 4096] = [0x7e; 4096]
+    let event = input_test_event(.KeyA)
+    event.action = .Repeat
+    event.unshifted_codepoint = 0x1f_ffff
+    event.modifiers.shift = true
+    event.modifiers.caps_lock = true
+    event.modifiers.num_lock = true
+    let encoded = input_test_encode(event, large, input_test_kitty_all())
+    assert encoded.len() == 16404
+    assert encoded.len() <= 16417
+}
+
+test "kitty internal sequence release text is exact" {
+    let out = std.bytes.Bytes.new()
+    input_kitty_sequence(127, 'u', 0, .Release, .None, .None, true, b"A", mut out)
+    assert std.bytes.eq(out.view_of(), b"\x1b[127;1:3;65u")
+}
+
+test "legacy function, cursor, keypad and backarrow modes are exact" {
+    let event = input_test_event(.ArrowUp)
+    assert std.bytes.eq(input_test_encode(event, b"", KeyOptions {}).view_of(), b"\x1b[A")
+    let app = KeyOptions { cursor_key_application: true }
+    assert std.bytes.eq(input_test_encode(event, b"", app).view_of(), b"\x1bOA")
+    event.modifiers.shift = true
+    assert std.bytes.eq(input_test_encode(event, b"", KeyOptions {}).view_of(), b"\x1b[1;2A")
+    let keypad = input_test_event(.Numpad1)
+    let keypad_app = KeyOptions { keypad_key_application: true }
+    assert std.bytes.eq(input_test_encode(keypad, b"1", keypad_app).view_of(), b"\x1bOq")
+    let backspace = input_test_event(.Backspace)
+    let backarrow = KeyOptions { backarrow_key_mode: true }
+    assert std.bytes.eq(input_test_encode(backspace, b"", backarrow).view_of(), b"\x08")
+}
+
+test "legacy control, modifyOtherKeys and fixterms sequences are exact" {
+    let control = input_test_event(.KeyC)
+    control.modifiers.ctrl = true
+    control.modifiers.alt = true
+    assert std.bytes.eq(input_test_encode(control, b"c", KeyOptions {}).view_of(), b"\x1b\x03")
+    let modified = input_test_event(.KeyH)
+    modified.modifiers.ctrl = true
+    modified.modifiers.shift = true
+    let mok = KeyOptions { modify_other_keys_state_2: true }
+    assert std.bytes.eq(input_test_encode(modified, b"H", mok).view_of(), b"\x1b[27;6;72~")
+    let fixterms = input_test_event(.KeyM)
+    fixterms.modifiers.ctrl = true
+    assert std.bytes.eq(input_test_encode(fixterms, b"m", KeyOptions {}).view_of(), b"\x1b[109;5u")
+}
+
+test "legacy alt puts ESC in front of the whole character" {
+    let alt = KeyEvent { modifiers: KeyMods { alt: true }, ..input_test_event(.KeyE) }
+    let prefix = KeyOptions { alt_esc_prefix: true }
+    let mac = KeyOptions { macos: true, option_as_alt: .True, ..prefix }
+    for (base, text, want, want_mac) in [
+        (0xe9u32, "\u{e9}", "\x1b\u{e9}", "\x1b\u{e9}"),
+        (0x444u32, "\u{444}", "\x1b\u{444}", "\x1b\u{444}"),
+        (0u32, "\u{1f600}", "\x1b\u{1f600}", "\x1b\u{1f600}"),
+        (0x754cu32, "", "\x1b\u{754c}", "\x1b\u{754c}"),
+        (0x61u32, "\u{e5}", "\x1b\u{e5}", "\x1ba"),
+        (0x2fu32, "?", "\x1b?", "\x1b?"),
+        (0xd800u32, "\u{e5}", "\x1b\u{e5}", "\u{e5}"),
+        (0xd800u32, "", "", ""),
+        (0u32, "", "", ""),
+    ] {
+        alt.unshifted_codepoint = base
+        let bytes = std.bytes.of_str(text)
+        assert input_test_encode(alt, bytes, prefix).view_of() == std.bytes.of_str(want)
+        assert input_test_encode(alt, bytes, mac).view_of() == std.bytes.of_str(want_mac)
+        assert input_test_encode(alt, bytes, KeyOptions {}).view_of() == bytes
+        assert input_test_encode(alt, bytes, KeyOptions { macos: true, ..prefix }).view_of() == bytes
+    }
+}
+
+test "legacy modifyOtherKeys state 2 comes before control bytes" {
+    let state_2 = KeyOptions { modify_other_keys_state_2: true }
+    let mac = KeyOptions { macos: true, ..state_2 }
+    let e = KeyEvent { unshifted_codepoint: 'c', ..input_test_event(.KeyC) }
+    for (held, text, want, want_mac) in [
+        (KeyMods { ctrl: true }, "c", "\x1b[27;5;99~", "\x1b[27;5;99~"),
+        (KeyMods { ctrl: true }, " ", "\x1b[27;5;32~", "\x1b[27;5;32~"),
+        (KeyMods { ctrl: true }, "\u{3}", "\x1b[27;5;3~", "\x1b[27;5;3~"),
+        (KeyMods { ctrl: true }, "", "\u{3}", "\u{3}"),
+        (KeyMods { ctrl: true, alt: true }, "c", "\x1b[27;7;99~", "\x1b[27;5;99~"),
+        (KeyMods { alt: true }, "c", "\x1b[27;3;99~", "c"),
+        (KeyMods { shift: true }, "C", "\x1b[27;2;67~", "\x1b[27;2;67~"),
+        (KeyMods { shift: true }, " ", "\x1b[27;2;32~", "\x1b[27;2;32~"),
+        (KeyMods { shift: true }, "@", "\x1b[27;2;64~", "\x1b[27;2;64~"),
+        (KeyMods { shift: true }, "!", "!", "!"),
+        (KeyMods { shift: true }, "Ä", "Ä", "Ä"),
+        (KeyMods {}, "c", "c", "c"),
+    ] {
+        e.modifiers = held
+        assert input_test_encode(e, std.bytes.of_str(text), state_2).view_of() == std.bytes.of_str(want)
+        assert input_test_encode(e, std.bytes.of_str(text), mac).view_of() == std.bytes.of_str(want_mac)
+    }
+    let escape = KeyEvent { modifiers: KeyMods { alt: true }, ..input_test_event(.Escape) }
+    assert input_test_encode(escape, b"", state_2).view_of() == b"\x1b[27;3;27~"
+    assert input_test_encode(escape, b"", KeyOptions {}).view_of() == b"\x1b\x1b"
+    let tab = KeyEvent { modifiers: KeyMods { shift: true }, ..input_test_event(.Tab) }
+    assert input_test_encode(tab, b"", state_2).view_of() == b"\x1b[27;2;9~"
+    assert input_test_encode(tab, b"", KeyOptions {}).view_of() == b"\x1b[Z"
+}
+
+test "legacy backspace follows Ctrl, Alt and the backarrow mode" {
+    let state_2 = KeyOptions { modify_other_keys_state_2: true }
+    let e = input_test_event(.Backspace)
+    for bits in 0u16..16 {
+        e.modifiers = KeyMods.from_bits(bits) ?? KeyMods {}
+        let byte = if e.modifiers.ctrl { "\x08" } else { "\x7f" }
+        let swapped = if e.modifiers.ctrl { "\x7f" } else { "\x08" }
+        let escape = if e.modifiers.alt { "\x1b" } else { "" }
+        let alone = bits == 0 || e.modifiers == KeyMods { ctrl: true }
+        assert input_test_encode(e, b"", KeyOptions {}).view_of() == std.bytes.of_str("${escape}${byte}")
+        assert input_test_encode(e, b"", KeyOptions { backarrow_key_mode: true }).view_of() == std.bytes.of_str(if alone { swapped } else { "${escape}${byte}" })
+        let code = 1 + bits.to_u64() % 2 + (if e.modifiers.alt { 2 } else { 0 }) + (if e.modifiers.ctrl { 4 } else { 0 }) + (if e.modifiers.super_key { 8 } else { 0 })
+        assert input_test_encode(e, b"", state_2).view_of() == std.bytes.of_str(if alone { byte.clone() } else { "\x1b[27;${code};127~" })
+    }
+}
+
+test "legacy numbers the keys from F13 on, Help and Menu" {
+    for (key, number) in [
+        (Key.F13, 25u64), (Key.F14, 26u64), (Key.F15, 28u64), (Key.F16, 29u64), (Key.F17, 31u64), (Key.F18, 32u64), (Key.F19, 33u64), (Key.F20, 34u64),
+        (Key.F21, 42u64), (Key.F22, 43u64), (Key.F23, 44u64), (Key.F24, 45u64), (Key.F25, 46u64), (Key.Help, 28u64), (Key.ContextMenu, 29u64),
+    ] {
+        let e = input_test_event(key)
+        assert input_test_encode(e, b"", KeyOptions {}).view_of() == std.bytes.of_str("\x1b[${number}~")
+        e.modifiers = KeyMods { ctrl: true, shift: true }
+        assert input_test_encode(e, b"", KeyOptions {}).view_of() == std.bytes.of_str("\x1b[${number};6~")
+    }
+}
+
+test "legacy keypad keys send a character unless in application mode" {
+    let application = KeyOptions { keypad_key_application: true }
+    let ignored = KeyOptions { ignore_keypad_with_numlock: true, ..application }
+    for (key, plain, final_byte) in [
+        (Key.Numpad0, "0", "p"), (Key.Numpad1, "1", "q"), (Key.Numpad2, "2", "r"), (Key.Numpad3, "3", "s"), (Key.Numpad4, "4", "t"), (Key.Numpad5, "5", "u"),
+        (Key.Numpad6, "6", "v"), (Key.Numpad7, "7", "w"), (Key.Numpad8, "8", "x"), (Key.Numpad9, "9", "y"), (Key.NumpadDecimal, ".", "n"), (Key.NumpadDivide, "/", "o"),
+        (Key.NumpadMultiply, "*", "j"), (Key.NumpadSubtract, "-", "m"), (Key.NumpadAdd, "+", "k"), (Key.NumpadEnter, "\r", "M"),
+    ] {
+        let e = input_test_event(key)
+        for text in ["", plain.clone()] {
+            e.modifiers = KeyMods {}
+            assert input_test_encode(e, std.bytes.of_str(text), KeyOptions {}).view_of() == std.bytes.of_str(plain)
+            assert input_test_encode(e, std.bytes.of_str(text), ignored).view_of() == std.bytes.of_str(plain)
+            assert input_test_encode(e, std.bytes.of_str(text), application).view_of() == std.bytes.of_str("\x1bO${final_byte}")
+            e.modifiers = KeyMods { ctrl: true }
+            assert input_test_encode(e, std.bytes.of_str(text), KeyOptions {}).view_of() == std.bytes.of_str(plain)
+            assert input_test_encode(e, std.bytes.of_str(text), application).view_of() == std.bytes.of_str("\x1bO5${final_byte}")
+        }
+    }
+}
+
+test "legacy keypad keys type what the layout has on them" {
+    let e = input_test_event(.NumpadDecimal)
+    let o = KeyOptions {}
+    assert input_test_encode(e, b",", o).view_of().eq(b",")
+    assert input_test_encode(e, b"\xd9\xab", o).view_of().eq(b"\xd9\xab")
+    assert input_test_encode(e, b"\r", o).view_of().eq(b".")
+    o.keypad_key_application = true
+    assert input_test_encode(e, b",", o).view_of().eq(b"\x1bOn")
+}
+
+test "legacy action, composing and bounds are explicit" {
+    let suppressed = input_test_event(.KeyA)
+    suppressed.action = .Release
+    assert input_test_encode(suppressed, b"a", KeyOptions {}).is_empty()
+    suppressed.action = .Press
+    suppressed.composing = true
+    assert input_test_encode(suppressed, b"a", KeyOptions {}).is_empty()
+    // Text that was composed before the key was pressed: Enter commits it, Backspace only edited it.
+    assert input_test_encode(input_test_event(.Backspace), b"A", KeyOptions {}).is_empty()
+    assert input_test_encode(input_test_event(.Enter), b"A", KeyOptions {}).view_of() == b"A"
+    let maximum: [u8; 4096] = [0x78; 4096]
+    assert input_test_encode(input_test_event(.Unidentified), maximum, KeyOptions {}).len() == 4096
+    let oversized: [u8; 4097] = [0x78; 4097]
+    let rejected = std.bytes.Bytes.new()
+    assert (key_encode(input_test_event(.Unidentified), oversized, KeyOptions {}, mut rejected)) is .Err(.InputTooLong)
+}
+
+test "mouse report filters and x10 bytes are exact" {
+    let press = input_test_mouse_event(.Press, .Some(.Left), 0.0, 0.0)
+    let state = MouseState { last_cell: .Tracked(.None) }
+    let none = std.bytes.Bytes.new()
+    assert mouse_encode(press, input_test_mouse_options(.None, .X10), mut state, mut none).is_ok()
+    assert none.is_empty()
+    let modified = press
+    modified.modifiers = MouseModifiers { shift: true, alt: true, ctrl: true }
+    let x10 = std.bytes.Bytes.new()
+    assert mouse_encode(modified, input_test_mouse_options(.X10, .X10), mut state, mut x10).is_ok()
+    assert std.bytes.eq(x10.view_of(), b"\x1b[M \x21\x21")
+    let release = std.bytes.Bytes.new()
+    assert mouse_encode(input_test_mouse_event(.Release, .Some(.Left), 0.0, 0.0), input_test_mouse_options(.X10, .X10), mut state, mut release).is_ok()
+    assert release.is_empty()
+}
+
+test "mouse leave is reported only in sgr pixel format" {
+    let leave = input_test_mouse_event(.Leave, .None, 7.0, 9.0)
+    let state = MouseState { last_cell: .Tracked(.None) }
+    let pixels = std.bytes.Bytes.new()
+    assert mouse_encode(leave, input_test_mouse_options(.Any, .SgrPixels), mut state, mut pixels).is_ok()
+    assert std.bytes.eq(pixels.view_of(), b"\x1b[<288;0;0M")
+    let sgr = std.bytes.Bytes.new()
+    assert mouse_encode(leave, input_test_mouse_options(.Any, .Sgr), mut state, mut sgr).is_ok()
+    assert sgr.is_empty()
+    let none = std.bytes.Bytes.new()
+    assert mouse_encode(leave, input_test_mouse_options(.None, .SgrPixels), mut state, mut none).is_ok()
+    assert none.is_empty()
+}
+
+test "mouse sgr, urxvt and utf8 formats are exact" {
+    let state = MouseState { last_cell: .Tracked(.None) }
+    let release = std.bytes.Bytes.new()
+    assert mouse_encode(input_test_mouse_event(.Release, .Some(.Right), 4.0, 5.0), input_test_mouse_options(.Any, .Sgr), mut state, mut release).is_ok()
+    assert std.bytes.eq(release.view_of(), b"\x1b[<2;5;6m")
+    let motion = std.bytes.Bytes.new()
+    assert mouse_encode(input_test_mouse_event(.Motion, .None, 1.0, 2.0), input_test_mouse_options(.Any, .Sgr), mut state, mut motion).is_ok()
+    assert std.bytes.eq(motion.view_of(), b"\x1b[<35;2;3M")
+    let urxvt = input_test_mouse_event(.Press, .Some(.Left), 2.0, 3.0)
+    urxvt.modifiers = MouseModifiers { shift: true, alt: true, ctrl: true }
+    let ur = std.bytes.Bytes.new()
+    assert mouse_encode(urxvt, input_test_mouse_options(.Any, .Urxvt), mut state, mut ur).is_ok()
+    assert std.bytes.eq(ur.view_of(), b"\x1b[60;3;4M")
+    let utf8 = std.bytes.Bytes.new()
+    assert mouse_encode(input_test_mouse_event(.Press, .Some(.Left), 300.0, 400.0), input_test_mouse_options(.Any, .Utf8), mut state, mut utf8).is_ok()
+    assert std.bytes.eq(utf8.view_of(), b"\x1b[M \xc5\x8d\xc6\xb1")
+}
+
+test "mouse utf8 writes the button as a character too" {
+    let state = MouseState { last_cell: .Untracked }
+    let out = std.bytes.Bytes.new()
+    let press = input_test_mouse_event(.Press, .Some(.Eight), 0.0, 0.0)
+    assert mouse_encode(press, input_test_mouse_options(.Any, .Utf8), mut state, mut out) is .Ok(_)
+    assert out.view_of() == b"\x1b[M\xc2\xa0!!"
+}
+
+test "mouse viewport clamping and dedupe state are explicit" {
+    let options = input_test_mouse_options(.Any, .Sgr)
+    options.size = MouseSize {
+        screen_width: 10
+        screen_height: 10
+        cell_width: 2
+        cell_height: 2
+        padding_top: 0
+        padding_bottom: 0
+        padding_right: 0
+        padding_left: 0
+    }
+    let state = MouseState { last_cell: .Tracked(.None) }
+    let corner = std.bytes.Bytes.new()
+    assert mouse_encode(input_test_mouse_event(.Press, .Some(.Left), 10.0, 10.0), options, mut state, mut corner).is_ok()
+    assert std.bytes.eq(corner.view_of(), b"\x1b[<0;5;5M")
+    let outside = input_test_mouse_event(.Motion, .Some(.Left), -1.0, -1.0)
+    let dropped = std.bytes.Bytes.new()
+    state = MouseState { last_cell: .Tracked(.None) }
+    assert mouse_encode(outside, options, mut state, mut dropped).is_ok()
+    assert dropped.is_empty()
+    options.any_button_pressed = true
+    let first = std.bytes.Bytes.new()
+    assert mouse_encode(outside, options, mut state, mut first).is_ok()
+    assert std.bytes.eq(first.view_of(), b"\x1b[<32;1;1M")
+    let repeated = std.bytes.Bytes.new()
+    assert mouse_encode(outside, options, mut state, mut repeated).is_ok()
+    assert repeated.is_empty()
+    options.format = .SgrPixels
+    let pixels = std.bytes.Bytes.new()
+    assert mouse_encode(outside, options, mut state, mut pixels).is_ok()
+    assert !pixels.is_empty()
+}
+
+test "a motion in the last reported cell is reported once per mode, format and size" {
+    let motion = input_test_mouse_event(.Motion, .Some(.Left), 5.0, 6.0)
+    let state = MouseState { last_cell: .Tracked(.None) }
+    let options = input_test_mouse_options(.Any, .Sgr)
+    let taller = input_test_mouse_size()
+    taller.screen_height = 1001
+    for step in 0..6 {
+        match step {
+            1 => options.any_button_pressed = true
+            2 => options.format = .Urxvt
+            3 => options.event_mode = .Button
+            4 => options.size = taller
+            _ => {}
+        }
+        let out = std.bytes.Bytes.new()
+        assert mouse_encode(motion, options, mut state, mut out).is_ok()
+        assert out.is_empty() == (step == 1 || step == 5)
+        let again = std.bytes.Bytes.new()
+        assert mouse_encode(motion, options, mut state, mut again).is_ok() && again.is_empty()
+    }
+}
+
+test "mouse unsupported and x10 limit commit the cell without bytes" {
+    let options = input_test_mouse_options(.Any, .Sgr)
+    let state = MouseState { last_cell: .Tracked(.None) }
+    let unsupported = std.bytes.Bytes.new()
+    assert mouse_encode(input_test_mouse_event(.Press, .Some(.Ten), 1.0, 1.0), options, mut state, mut unsupported).is_ok()
+    assert unsupported.is_empty()
+    assert state.last_cell == .Tracked(.Some(MouseCell { x: 1, y: 1 }))
+    let limited = MouseState { last_cell: .Tracked(.None) }
+    let none = std.bytes.Bytes.new()
+    assert mouse_encode(input_test_mouse_event(.Press, .Some(.Left), 223.0, 0.0), input_test_mouse_options(.X10, .X10), mut limited, mut none).is_ok()
+    assert none.is_empty()
+    assert limited.last_cell == .Tracked(.Some(MouseCell { x: 223, y: 0 }))
+}
+
+test "mouse pixel format reaches the exact owned ceiling" {
+    let event = input_test_mouse_event(.Motion, .Some(.Nine), -2147483648.0, -2147483648.0)
+    event.modifiers = MouseModifiers { shift: true, alt: true, ctrl: true }
+    let options = input_test_mouse_options(.Any, .SgrPixels)
+    options.any_button_pressed = true
+    let state = MouseState { last_cell: .Untracked }
+    let out = std.bytes.Bytes.new()
+    assert mouse_encode(event, options, mut state, mut out).is_ok()
+    assert std.bytes.eq(out.view_of(), b"\x1b[<189;-2147483648;-2147483648M")
+    assert out.len() <= 31
+}
+
+test "mouse invalid numeric inputs fail before state changes" {
+    let nan = input_test_mouse_event(.Press, .Some(.Left), 0.0 / 0.0, 0.0)
+    let state = MouseState { last_cell: .Tracked(.None) }
+    let out = std.bytes.Bytes.new()
+    assert (mouse_encode(nan, input_test_mouse_options(.Any, .Sgr), mut state, mut out)) is .Err(.InvalidPosition)
+    assert state.last_cell == .Tracked(.None)
+    let options = input_test_mouse_options(.Any, .Sgr)
+    options.size.cell_width = 0
+    let zero = std.bytes.Bytes.new()
+    assert (mouse_encode(input_test_mouse_event(.Press, .None, 0.0, 0.0), options, mut state, mut zero)) is .Err(.InvalidSize)
+    assert zero.is_empty()
+}
+
+test "a Kitty key without its plain character is named by the key or its text" {
+    let ctrl = KeyMods { ctrl: true }
+    let o = input_test_kitty(true, false, false, true, false)
+    for (text, want) in [("c", "\x1b[99;5u"), ("", "\x1b[99;5u"), ("j", "\x1b[106;5u"), ("ц", "\x1b[1094;5u")] {
+        let out = input_test_encode(KeyEvent { modifiers: ctrl, ..input_test_event(.KeyC) }, std.bytes.of_str(text), o)
+        assert std.text.from_utf8_lossy(out.view_of()) == want
+    }
+    let shifted = input_test_encode(KeyEvent { modifiers: KeyMods { shift: true, ctrl: true }, ..input_test_event(.Digit1) }, b"!", o)
+    assert std.text.from_utf8_lossy(shifted.view_of()) == "\x1b[49;6u"
+}
+
+test "composed text that Enter commits is sent once" {
+    let press = input_test_event(.Enter)
+    assert std.bytes.eq(input_test_encode(press, b"A", input_test_kitty_all()).view_of(), b"A")
+    let release = KeyEvent { action: .Release, ..press }
+    assert std.bytes.eq(input_test_encode(release, b"A", input_test_kitty_all()).view_of(), b"\x1b[13;1:3u")
+}
+
+test "the largest mouse grid is measured without rounding" {
+    let o = input_test_mouse_options(.Normal, .Sgr)
+    o.size = MouseSize { screen_width: 33554431, screen_height: 1, cell_width: 512, ..o.size }
+    let out = std.bytes.Bytes.new()
+    let state = MouseState { last_cell: .Untracked }
+    assert mouse_encode(input_test_mouse_event(.Press, .Some(.Left), 0.0, 0.0), o, mut state, mut out) is .Ok(_)
+    assert std.bytes.eq(out.view_of(), b"\x1b[<0;1;1M")
+}
+
+test "a button without a code sends neither its press nor its release" {
+    for format in [MouseFormat.X10, MouseFormat.Sgr] {
+        for action in [MouseAction.Press, MouseAction.Release] {
+            let out = std.bytes.Bytes.new()
+            let state = MouseState { last_cell: .Untracked }
+            let _ = mouse_encode(input_test_mouse_event(action, .Some(.Ten), 0.0, 0.0), input_test_mouse_options(.Normal, format), mut state, mut out)
+            assert out.len() == 0
+        }
+    }
+}

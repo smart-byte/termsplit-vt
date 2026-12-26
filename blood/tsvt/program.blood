@@ -1,0 +1,513 @@
+/// OSC 7501 (program status) and OSC 7577 (program resume) parsers, plus the OSC 7501 query reply.
+namespace tsvt
+
+priv const PS_MAX_KEY_BYTES: u64 = 16
+priv const PS_MAX_APP_BYTES: u64 = 32
+priv const PS_MAX_ID_BYTES: u64 = 128
+priv const PS_MAX_ID_SEGMENT_BYTES: u64 = 32
+priv const PS_MAX_ID_DEPTH: u64 = 8
+priv const PS_MAX_TITLE_ENCODED_BYTES: u64 = 256
+priv const PS_MAX_TITLE_BYTES: u64 = 192
+priv const PS_MAX_MSG_ENCODED_BYTES: u64 = 2732
+priv const PS_MAX_MSG_BYTES: u64 = 2048
+priv const PS_QUERY_REPLY_BODY: str = "?:states=idle,working,done,blocked,error:kinds=permission,question,auth"
+
+priv const PR_MAC_SUFFIX_BYTES: u64 = 69
+
+/// Value of the `state` key. `Clear` removes the addressed record and every record beneath it.
+@derive(Copy, Eq, Show)
+pub enum ProgramState {
+    Idle,
+    Working,
+    Done,
+    Blocked,
+    Error,
+    Clear,
+}
+
+/// Value of the `kind` key on a blocked report.
+@derive(Copy, Eq, Show)
+pub enum ProgramBlockedKind {
+    Permission,
+    Question,
+    Auth,
+}
+
+/// An OSC 7501 report that passed every check.
+///
+/// `kind` is only set when `state` is `Blocked`, and `progress` only for `Working`
+/// and `Blocked`. A report replaces its record completely, so `None` means the
+/// record has no such value.
+@derive(Eq, Show)
+pub struct ProgramStatusReport {
+    pub state: ProgramState,
+    /// Validated slash-separated id path; `None` addresses the root record.
+    pub id: Option<str>,
+    pub kind: Option<ProgramBlockedKind>,
+    /// Integer in `0..=100`.
+    pub progress: Option<u8>,
+    pub app: Option<str>,
+    pub title: Option<str>,
+    pub msg: Option<str>,
+}
+
+/// A parsed OSC 7501 body: the feature query or a status report.
+@derive(Eq, Show)
+pub enum ProgramStatus {
+    /// `?`. Answer with `program_status_query_reply`, using the same terminator.
+    Query(StringEnd),
+    Report(ProgramStatusReport),
+}
+
+/// What an OSC 7577 report asks the host to do for its `pid`.
+@derive(Eq, Show)
+pub enum ProgramResumeAction {
+    /// Register or replace the resume command. The first argument is a command name for `PATH` or an
+    /// absolute path; that and `cwd` may be a path of POSIX or of Windows.
+    Set { argv: Vec<str>, cwd: Option<str> },
+    /// Remove the command registered for `pid`.
+    Clear,
+    /// The report breaks a rule of the protocol. The command registered for `pid` is out of date all
+    /// the same: remove it.
+    Invalid,
+}
+
+/// A parsed OSC 7577 report. Any output can hold one, so the embedder must ignore it, whatever its
+/// `action`, unless `mac` is the SHA-256 of `signed_body`, `:` and the token of this terminal, and
+/// `time` is within a minute of the clock and not before that of the last report of `pid`.
+@derive(Eq, Show)
+pub struct ProgramResume {
+    pub pid: u32,
+    /// Seconds since the Unix epoch.
+    pub time: u64,
+    pub action: ProgramResumeAction,
+    /// Body bytes before `:mac=`.
+    pub signed_body: Vec<u8>,
+    pub mac: [u8; 32],
+}
+
+priv fn ps_is_ws(c: u8) -> bool {
+    c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 0x0b || c == 0x0c
+}
+
+priv fn ps_trim(seg: [u8]) -> [u8] {
+    let a = ps_trim_start(seg)
+    let b = ps_trim_end(seg, a)
+    seg[a..b]
+}
+
+priv fn ps_trim_start(seg: [u8]) -> u64 {
+    let a: u64 = 0
+    while a < seg.len() && ps_is_ws(seg[a]) { a += 1 }
+    a
+}
+
+priv fn ps_trim_end(seg: [u8], start: u64) -> u64 {
+    let b: u64 = seg.len()
+    while b > start && ps_is_ws(seg[b - 1]) { b -= 1 }
+    b
+}
+
+/// Index of the next `sep` at or after `from`, or the length when there is none.
+priv fn ps_seg_end(src: [u8], from: u64, sep: u8) -> u64 {
+    let e = from
+    while e < src.len() && src[e] != sep { e += 1 }
+    e
+}
+
+priv fn ps_eq_index(seg: [u8]) -> Option<u64> {
+    let i: u64 = 0
+    while i < seg.len() {
+        if seg[i] == '=' { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn ps_is_value_byte(c: u8) -> bool {
+    (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+        || c == '_' || c == '.' || c == ',' || c == '+' || c == '/' || c == '=' || c == '-'
+}
+
+priv fn ps_is_value(value: [u8]) -> bool {
+    let i: u64 = 0
+    while i < value.len() {
+        if !ps_is_value_byte(value[i]) { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn ps_is_key(key: [u8]) -> bool {
+    let i: u64 = 0
+    while i < key.len() {
+        if !(key[i] >= 'a' && key[i] <= 'z') { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn ps_is_name_byte(c: u8) -> bool {
+    (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+        || c == '_' || c == '.' || c == '+' || c == '-'
+}
+
+/// `[A-Za-z0-9_.+-]{1,32}`.
+priv fn ps_is_name(s: [u8]) -> bool {
+    if s.len() == 0 || s.len() > PS_MAX_APP_BYTES { return false }
+    let i: u64 = 0
+    while i < s.len() {
+        if !ps_is_name_byte(s[i]) { return false }
+        i += 1
+    }
+    true
+}
+
+/// An id path is at most 128 bytes and at most 8 `/`-separated names, each 1 to 32 name bytes.
+priv fn ps_valid_id(id: [u8]) -> bool {
+    if id.len() == 0 || id.len() > PS_MAX_ID_BYTES { return false }
+    let s: u64 = 0
+    let depth: u64 = 0
+    while s <= id.len() {
+        let e = ps_seg_end(id, s, '/')
+        depth += 1
+        if depth > PS_MAX_ID_DEPTH { return false }
+        let seg = id[s..e]
+        if seg.len() == 0 || seg.len() > PS_MAX_ID_SEGMENT_BYTES || !ps_is_name(seg) { return false }
+        s = e + 1
+    }
+    true
+}
+
+priv fn ps_parse_state(s: str) -> Option<ProgramState> {
+    if s == "idle" { return .Some(.Idle) }
+    if s == "working" { return .Some(.Working) }
+    if s == "done" { return .Some(.Done) }
+    if s == "blocked" { return .Some(.Blocked) }
+    if s == "error" { return .Some(.Error) }
+    if s == "clear" { return .Some(.Clear) }
+    .None
+}
+
+priv fn ps_parse_kind(s: str) -> Option<ProgramBlockedKind> {
+    if s == "permission" { return .Some(.Permission) }
+    if s == "question" { return .Some(.Question) }
+    if s == "auth" { return .Some(.Auth) }
+    .None
+}
+
+/// Decimal `0..=100`; anything else, including an empty value, is `None`.
+priv fn ps_parse_progress(s: str) -> Option<u8> {
+    if s.len() == 0 { return .None }
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if !(c >= '0' && c <= '9') { return .None }
+        n = n * 10 + (c - '0').to_u64()
+        if n > 100 { return .None }
+        i += 1
+    }
+    .Some(n.to_u8())
+}
+
+/// Whether a code point is C0, DEL, or C1, which text from the program may not carry.
+priv fn ps_is_control(c: u32) -> bool {
+    c <= 0x1f || (c >= 0x7f && c <= 0x9f)
+}
+
+/// Accepts the bytes only as valid UTF-8 with no control characters.
+priv fn ps_safe_text(move bytes: std.bytes.Bytes) -> Option<str> {
+    let .Ok(s) = try bytes.into_str() else { return .None }
+    for c in s.chars() {
+        if ps_is_control(c) { return .None }
+    }
+    .Some(s)
+}
+
+/// Base64 text that decodes to at most 2048 bytes of safe UTF-8.
+priv fn ps_decode_text(encoded: [u8]) -> Option<str> {
+    let out = std.bytes.Bytes.new()
+    if b64_decode(encoded, mut out) != .Some(0) { return .None }
+    if out.len() > PS_MAX_MSG_BYTES { return .None }
+    ps_safe_text(move out)
+}
+
+/// Every pair must be well formed before any value is read. An invalid `id` rejects the
+/// report, because it would otherwise land on the root record and a `clear` would wipe every record.
+priv fn ps_pairs_valid(body: [u8]) -> bool {
+    let s: u64 = 0
+    while s <= body.len() {
+        let e = ps_seg_end(body, s, ':')
+        let seg = body[s..e]
+        if ps_eq_index(seg) is .Some(eq) {
+            let key = ps_trim(seg[0..eq])
+            let value = ps_trim(seg[eq + 1..])
+            if key.len() > PS_MAX_KEY_BYTES { return false }
+            let k = std.text.from_utf8_lossy(key)
+            if k == "id" {
+                if !ps_valid_id(value) { return false }
+            } else if k == "app" {
+                if value.len() > PS_MAX_APP_BYTES { return false }
+            } else if k == "title" {
+                if value.len() > PS_MAX_TITLE_ENCODED_BYTES { return false }
+            } else if k == "msg" {
+                if value.len() > PS_MAX_MSG_ENCODED_BYTES { return false }
+            }
+        }
+        s = e + 1
+    }
+    true
+}
+
+priv fn ps_parse_report(body: [u8]) -> Option<ProgramStatusReport> {
+    if !ps_pairs_valid(body) { return .None }
+    let state: Option<ProgramState> = .None
+    let id: Option<str> = .None
+    let kind: Option<ProgramBlockedKind> = .None
+    let progress: Option<u8> = .None
+    let app: Option<str> = .None
+    let has_title = false
+    let title_enc = std.bytes.Bytes.new()
+    let has_msg = false
+    let msg_enc = std.bytes.Bytes.new()
+    let s: u64 = 0
+    while s <= body.len() {
+        let e = ps_seg_end(body, s, ':')
+        let seg = body[s..e]
+        if ps_eq_index(seg) is .Some(eq) {
+            let key = ps_trim(seg[0..eq])
+            let value = ps_trim(seg[eq + 1..])
+            if key.len() > 0 && ps_is_key(key) && ps_is_value(value) {
+                let k = std.text.from_utf8_lossy(key)
+                if k == "state" {
+                    state = ps_parse_state(std.text.from_utf8_lossy(value))
+                } else if k == "id" {
+                    if ps_valid_id(value) { id = .Some(std.text.from_utf8_lossy(value)) }
+                } else if k == "kind" {
+                    kind = ps_parse_kind(std.text.from_utf8_lossy(value))
+                } else if k == "progress" {
+                    progress = ps_parse_progress(std.text.from_utf8_lossy(value))
+                } else if k == "app" {
+                    app = if ps_is_name(value) { .Some(std.text.from_utf8_lossy(value)) } else { .None }
+                } else if k == "title" {
+                    has_title = true
+                    title_enc.clear()
+                    title_enc.push_bytes(value)
+                } else if k == "msg" {
+                    has_msg = true
+                    msg_enc.clear()
+                    msg_enc.push_bytes(value)
+                }
+            }
+        }
+        s = e + 1
+    }
+    let .Some(st) = state else { return .None }
+    let title: Option<str> = .None
+    if has_title && title_enc.len() > 0 {
+        let .Some(t) = ps_decode_text(title_enc.view_of()) else { return .None }
+        if t.len() > PS_MAX_TITLE_BYTES { return .None }
+        title = .Some(t)
+    }
+    let msg: Option<str> = .None
+    if has_msg && msg_enc.len() > 0 {
+        let .Some(m) = ps_decode_text(msg_enc.view_of()) else { return .None }
+        msg = .Some(m)
+    }
+    let kind_for_state: Option<ProgramBlockedKind> = if st is .Blocked { kind } else { .None }
+    let progress_for_state: Option<u8> = if st is .Working || st is .Blocked { progress } else { .None }
+    .Some(ProgramStatusReport {
+        state: st,
+        id: id,
+        kind: kind_for_state,
+        progress: progress_for_state,
+        app: app,
+        title: title,
+        msg: msg,
+    })
+}
+
+/// Parses an OSC 7501 body (everything after `7501;`, terminator excluded).
+/// `None` discards the whole sequence.
+priv fn program_status_parse(body: [u8], end: StringEnd) -> Option<ProgramStatus> {
+    if body.len() == 1 && body[0] == '?' { return .Some(.Query(end)) }
+    let .Some(report) = ps_parse_report(body) else { return .None }
+    .Some(.Report(report))
+}
+
+/// Appends the reply to `OSC 7501 ; ?`, terminated by `end`.
+priv fn program_status_query_reply(end: StringEnd, mut out: std.bytes.Bytes) {
+    out.push_bytes(b"\x1b]7501;")
+    out.push_str(PS_QUERY_REPLY_BODY)
+    end.write(mut out)
+}
+
+priv fn pr_is_supported_key(k: str) -> bool {
+    k == "pid" || k == "time" || k == "argv" || k == "cwd" || k == "clear" || k == "need" || k == "mac"
+}
+
+/// Whether every key that the report needs is one of this parser.
+priv fn pr_needs_met(val: [u8]) -> bool {
+    let s: u64 = 0
+    while s <= val.len() {
+        let e = ps_seg_end(val, s, ',')
+        if !pr_is_supported_key(std.text.from_utf8_lossy(val[s..e])) { return false }
+        s = e + 1
+    }
+    true
+}
+
+/// `[1-9][0-9]*` up to `max`.
+priv fn pr_positive(val: [u8], max: u64) -> Option<u64> {
+    if val.len() == 0 || val[0] == '0' { return .None }
+    let v: u64 = 0
+    for c in val {
+        if !(c >= '0' && c <= '9') { return .None }
+        let d = (c - '0').to_u64()
+        if d > max || v > (max - d) / 10 { return .None }
+        v = v * 10 + d
+    }
+    .Some(v)
+}
+
+priv fn pr_decode(enc: [u8]) -> Option<str> {
+    let out = std.bytes.Bytes.new()
+    if b64_decode(enc, mut out) != .Some(0) { return .None }
+    ps_safe_text(move out)
+}
+
+/// Whether `s` begins with a drive letter and a colon.
+priv fn pr_has_drive(s: str) -> bool {
+    if s.len() < 2 || s.byte(1) != ':' { return false }
+    let c = s.byte(0)
+    (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+}
+
+/// Whether `s` is an absolute path of POSIX or of Windows: `/x`, `C:\x`, `C:/x` or `\\server\share`.
+priv fn pr_is_absolute(s: str) -> bool {
+    if s.len() > 0 && s.byte(0) == '/' { return true }
+    if s.len() < 3 { return false }
+    if pr_has_drive(s) { return s.byte(2) == '\\' || s.byte(2) == '/' }
+    s.byte(0) == '\\' && s.byte(1) == '\\' && s.byte(2) != '\\'
+}
+
+/// Whether `s` is a command to look up on `PATH`.
+priv fn pr_is_bare_command(s: str) -> bool {
+    if s.len() == 0 || s.byte(0) == '-' || pr_has_drive(s) { return false }
+    for b in std.bytes.of_str(s) {
+        if b == '/' || b == '\\' { return false }
+    }
+    true
+}
+
+priv fn pr_parse_argv(val: [u8]) -> Option<Vec<str>> {
+    let args: Vec<str> = []
+    let s: u64 = 0
+    while s <= val.len() {
+        let e = ps_seg_end(val, s, ',')
+        args.push(pr_decode(val[s..e])?)
+        s = e + 1
+    }
+    if !pr_is_absolute(args[0]) && !pr_is_bare_command(args[0]) { return .None }
+    .Some(args)
+}
+
+priv fn pr_parse_cwd(val: [u8]) -> Option<str> {
+    let cwd = pr_decode(val)?
+    if pr_is_absolute(cwd) { .Some(cwd) } else { .None }
+}
+
+priv fn pr_decode_mac(hex: [u8]) -> Option<[u8; 32]> {
+    if hex.len() != 64 { return .None }
+    let mac: [u8; 32] = [0; 32]
+    let i: u64 = 0
+    while i < 32 {
+        mac[i] = pr_nibble(hex[2 * i])? << 4 | pr_nibble(hex[2 * i + 1])?
+        i += 1
+    }
+    .Some(mac)
+}
+
+priv fn pr_nibble(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10) }
+    .None
+}
+
+/// Parses an OSC 7577 body (everything after `7577;`, terminator excluded).
+///
+/// `None` is a report to ignore: it does not end with a `mac`, or it has no `pid` or no `time` that
+/// can be read, so nobody can verify it or say whose command it is about. Every other broken report
+/// is `Invalid`.
+priv fn program_resume_parse(body: [u8]) -> Option<ProgramResume> {
+    if body.len() <= PR_MAC_SUFFIX_BYTES { return .None }
+    let signed = body[0..body.len() - PR_MAC_SUFFIX_BYTES]
+    let suffix = body[signed.len()..]
+    if !ps_ascii_eq(suffix[0..5], ":mac=") { return .None }
+    let mac = pr_decode_mac(suffix[5..])?
+
+    let pid: Option<u64> = .None
+    let time: Option<u64> = .None
+    let argv: Option<Vec<str>> = .None
+    let cwd: Option<str> = .None
+    let clear = false
+    let valid = true
+    let seen: Vec<str> = []
+    let s: u64 = 0
+    while s <= signed.len() {
+        let seg = signed[s..ps_seg_end(signed, s, ':')]
+        s += seg.len() + 1
+        let .Some(eq) = ps_eq_index(seg) else {
+            valid = false
+            continue
+        }
+        let key = seg[0..eq]
+        let val = seg[eq + 1..]
+        if key.len() == 0 || !ps_is_key(key) || !ps_is_value(val) {
+            valid = false
+            continue
+        }
+        let k = std.text.from_utf8_lossy(key)
+        if seen.contains(k) {
+            // Two owners or two times leave nothing to verify the report by.
+            if k == "pid" || k == "time" { return .None }
+            valid = false
+            continue
+        }
+        seen.push(k.clone())
+        if k == "pid" {
+            pid = .Some(pr_positive(val, std.u32.MAX.to_u64())?)
+        } else if k == "time" {
+            time = .Some(pr_positive(val, std.u64.MAX)?)
+        } else if k == "argv" {
+            argv = pr_parse_argv(val)
+            if argv is .None { valid = false }
+        } else if k == "cwd" {
+            cwd = pr_parse_cwd(val)
+            if cwd is .None { valid = false }
+        } else if k == "clear" {
+            clear = val.len() == 1 && val[0] == '1'
+            if !clear { valid = false }
+        } else if k == "need" {
+            if !pr_needs_met(val) { valid = false }
+        } else if k == "mac" {
+            valid = false
+        }
+    }
+    let owner = pid?
+    let sent_at = time?
+    let action = ProgramResumeAction.Invalid
+    if valid && clear && argv is .None {
+        action = .Clear
+    } else if valid && !clear && argv is .Some(args) {
+        action = .Set { argv: args, cwd: cwd }
+    }
+    let kept = std.bytes.Bytes.new()
+    kept.push_bytes(signed)
+    .Some(ProgramResume { pid: owner.to_u32(), time: sent_at, action: action, signed_body: kept.into_vec(), mac: mac })
+}
+
+priv fn ps_ascii_eq(bytes: [u8], s: str) -> bool {
+    std.text.from_utf8_lossy(bytes) == s
+}

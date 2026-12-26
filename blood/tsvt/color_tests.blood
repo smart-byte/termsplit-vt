@@ -1,0 +1,149 @@
+namespace tsvt
+
+priv fn color_expect_rgb(spec: str, r: u8, g: u8, b: u8) {
+    assert color_parse(std.bytes.of_str(spec)) == .Some(Rgb { r: r, g: g, b: b })
+}
+
+priv fn color_expect_rejected(spec: str) {
+    assert color_parse(std.bytes.of_str(spec)) == .None
+}
+
+test "color_parse accepts the Ghostty RGB forms" {
+    color_expect_rgb("rgbi:1.0/0/0", 255, 0, 0)
+    color_expect_rgb("rgb:7f/a0a0/0", 127, 160, 0)
+    color_expect_rgb("rgb:f/ff/fff", 255, 255, 255)
+    color_expect_rgb("#ffffff", 255, 255, 255)
+    color_expect_rgb("#fff", 255, 255, 255)
+    color_expect_rgb("#fffffffff", 255, 255, 255)
+    color_expect_rgb("#ffffffffffff", 255, 255, 255)
+    color_expect_rgb("#ff0010", 255, 0, 16)
+    color_expect_rgb("0A0B0C", 10, 11, 12)
+    color_expect_rgb("FFFFFF", 255, 255, 255)
+    color_expect_rgb("FFF", 255, 255, 255)
+    color_expect_rgb("#345", 51, 68, 85)
+    color_expect_rgb(" #AABBCC   ", 170, 187, 204)
+    color_expect_rgb("black", 0, 0, 0)
+    color_expect_rgb("red", 255, 0, 0)
+    color_expect_rgb("green", 0, 255, 0)
+    color_expect_rgb("blue", 0, 0, 255)
+    color_expect_rgb("white", 255, 255, 255)
+    color_expect_rgb("LawnGreen", 124, 252, 0)
+    color_expect_rgb("medium spring green", 0, 250, 154)
+    color_expect_rgb(" Forest Green ", 34, 139, 34)
+    color_expect_rgb("\tForestGreen\t", 34, 139, 34)
+}
+
+test "color_parse rejects malformed RGB values" {
+    for spec in ["", "  ", "rgb;", "rgb:", ":a/a/a", "a/a/a", "rgb:a/a/a/", "rgb:00000///", "rgb:000/", "rgbi:a/a/a", "rgb:0.5/0.0/1.0", "rgb:not/hex/zz", "#", "#ff", "#ffff", "#fffff", "#gggggg", "#12345", "12345", "nosuchcolor"] {
+        color_expect_rejected(spec)
+    }
+}
+
+test "color_parse takes plain decimal intensities from 0 to 1" {
+    color_expect_rgb("rgbi:.5/+0/1.", 127, 0, 255)
+    color_expect_rgb("rgbi:0.25/00.50/01.000", 63, 127, 255)
+    color_expect_rgb("rgbi:-0/-0.000/+.1", 0, 0, 25)
+    let long = "3".repeat(400)
+    color_expect_rgb("rgbi:0.${long}/1.0000000000000009/-0.0000000000000009", 84, 255, 0)
+    for value in ["", ".", "+", "-", "+.", "-0.5", "-1", "1.0000001", "2", "10", "255", "x", "0.5x", "0..5", "0.5.5", " 0.5", "5e-1", "0x8p-4", "1_0e-1", "0_1", "nan", "inf", "-infinity", "${long}"] {
+        color_expect_rejected("rgbi:${value}/0/0")
+        color_expect_rejected("rgbi:0/0/${value}")
+    }
+}
+
+test "color_parse scales hex components exactly" {
+    color_expect_rgb("rgb:0/00/0000", 0, 0, 0)
+    color_expect_rgb("rgb:8/80/8000", 136, 128, 127)
+    color_expect_rgb("rgb:f/fff/ffff", 255, 255, 255)
+    assert color_parse(b"rgb:1/0/\xff") == .None
+    for spec in ["rgb:/0/0", "rgb:00000/0/0", "rgb: 1/0/0", "rgb:1/0/0\x00", "\nwhite\n"] {
+        color_expect_rejected(spec)
+    }
+}
+
+test "color_encode_rgb8 and color_encode_rgb16 write lowercase hex" {
+    let out8 = std.bytes.Bytes.new()
+    color_encode_rgb8(Rgb { r: 1, g: 35, b: 255 }, mut out8)
+    assert out8.to_str()? == "rgb:01/23/ff"
+    let out16 = std.bytes.Bytes.new()
+    color_encode_rgb16(Rgb { r: 1, g: 35, b: 255 }, mut out16)
+    assert out16.to_str()? == "rgb:0101/2323/ffff"
+}
+
+test "color_encode_rgb8 writes each component as two lowercase digits" {
+    let HEX: str = "0123456789abcdef"
+    let limit: u64 = 256
+    for value in 0..limit {
+        let out = std.bytes.Bytes.new()
+        color_encode_rgb8(Rgb { r: value.to_u8(), g: 0, b: 0 }, mut out)
+        let expected = std.bytes.Bytes.new()
+        expected.push_byte(HEX.byte(value / 16))
+        expected.push_byte(HEX.byte(value % 16))
+        assert out.to_str()?[4..6] == expected.to_str()?
+    }
+}
+
+test "color_default_palette matches the xterm defaults" {
+    let palette = color_default_palette()
+    assert palette[0] == Rgb { r: 0x1d, g: 0x1f, b: 0x21 }
+    assert palette[15] == Rgb { r: 0xea, g: 0xea, b: 0xea }
+    assert palette[16] == Rgb { r: 0, g: 0, b: 0 }
+    assert palette[21] == Rgb { r: 0, g: 0, b: 255 }
+    assert palette[231] == Rgb { r: 255, g: 255, b: 255 }
+    assert palette[232] == Rgb { r: 8, g: 8, b: 8 }
+    assert palette[255] == Rgb { r: 238, g: 238, b: 238 }
+}
+
+test "special OSC colors map ordinals" {
+    assert ColorSpecial.Bold.ordinal() == 0
+    assert ColorSpecial.Italic.ordinal() == 4
+    assert color_special_from_ordinal(4) == .Some(ColorSpecial.Italic)
+    assert color_special_from_ordinal(5) == .None
+}
+
+test "dynamic OSC colors follow the 10 through 19 successor chain" {
+    assert ColorDynamic.Foreground.ordinal() == 10
+    assert ColorDynamic.Foreground.next() == .Some(ColorDynamic.Background)
+    assert ColorDynamic.Cursor.next() == .Some(ColorDynamic.PointerForeground)
+    assert ColorDynamic.TektronixCursor.next() == .Some(ColorDynamic.HighlightForeground)
+    assert ColorDynamic.HighlightForeground.next() == .None
+    assert color_dynamic_from_ordinal(19) == .Some(ColorDynamic.HighlightForeground)
+    assert color_dynamic_from_ordinal(9) == .None
+    assert color_dynamic_from_ordinal(20) == .None
+}
+
+test "every X11 name parses in any ASCII case and matches its table entry" {
+    let limit: u64 = COLOR_X11_NAMES.len()
+    assert limit == 782
+    for i in 0..limit {
+        let name = COLOR_X11_NAMES[i]
+        let packed = COLOR_X11_RGB[i]
+        let expected = Rgb { r: (packed >> 16).to_u8(), g: (packed >> 8).to_u8(), b: packed.to_u8() }
+        assert color_parse(std.bytes.of_str(name)) == .Some(expected)
+        assert color_parse(color_test_upper(name).view_of()) == .Some(expected)
+    }
+}
+
+priv fn color_test_upper(name: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b >= 'a' && b <= 'z' {
+            out.push_byte(b - 32)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out
+}
+
+test "X11 lookup trims only leading and trailing spaces and tabs" {
+    assert color_parse(b" white") == color_parse(b"white")
+    assert color_parse(b"\twhite \t") == color_parse(b"white")
+    assert color_parse(b"white") != .None
+    assert color_parse(b"\n white") == .None
+    assert color_parse(b"medium  spring green") == .None
+    assert color_parse(b"snow\x00") == .None
+    assert color_parse(b"snow\x1b") == .None
+    assert color_parse(b"sn\xc3\xb6w") == .None
+}

@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.18)
+project(app C)
+find_path(TSVT_INCLUDE tsvt.h PATHS ${TSVT_DIR} PATH_SUFFIXES include REQUIRED NO_DEFAULT_PATH)
+find_library(TSVT_LIBRARY tsvt PATHS ${TSVT_DIR} PATH_SUFFIXES lib REQUIRED NO_DEFAULT_PATH)
+add_executable(app app.c)
+target_include_directories(app PRIVATE ${TSVT_INCLUDE})
+target_link_libraries(app PRIVATE ${TSVT_LIBRARY})

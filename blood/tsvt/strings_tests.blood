@@ -1,0 +1,284 @@
+/// Tests of control strings and sequences split over several writes or cut off, and of the
+/// backpressure of `Terminal.write` when events or replies pile up.
+namespace tsvt
+
+/// Number of `TitleChanged` events waiting, all of them taken.
+priv fn str_title_events(mut t: Terminal) -> u64 {
+    let n: u64 = 0
+    while t.next_event() is .Some(e) {
+        if e is .TitleChanged(_) { n += 1 }
+    }
+    n
+}
+
+test "an OSC title split over three writes is applied once" {
+    let t = Terminal.new(Config { cols: 5, rows: 2 })
+    test_feed(mut t, "\x1b]2;he")
+    test_feed(mut t, "llo")
+    test_feed(mut t, "\x07")
+    assert std.text.from_utf8_lossy(t.title()) == "hello"
+    assert str_title_events(mut t) == 1
+}
+
+test "an OSC cut off by the end of the input waits for its terminator" {
+    let t = test_terminal(5, 2, "\x1b]2;abc")
+    assert std.text.from_utf8_lossy(t.title()) == ""
+    test_feed(mut t, "\x07")
+    assert std.text.from_utf8_lossy(t.title()) == "abc"
+}
+
+test "CAN and SUB drop an OSC string and the text after it is printed" {
+    for stop in ["\x18", "\x1a"] {
+        let t = test_terminal(20, 2, "\x1b]2;one\x07\x1b]2;two${stop}after")
+        assert std.text.from_utf8_lossy(t.title()) == "one"
+        assert test_screen(t) == "after"
+    }
+}
+
+test "CAN drops a graphics command, while a DECRQSS request cut by it is answered" {
+    let t = test_terminal(20, 2, "\x1b_Ga=q,i=1,s=1,v=1,f=24;AAAA\x18")
+    assert test_replies(mut t) == ""
+    test_feed(mut t, "\x1bP$$qm\x18")
+    assert test_replies(mut t) == "\x1bP1$$r0m\x1b\\"
+}
+
+test "an 8-bit control inside a graphics command drops it, apart from ST" {
+    for b in 0x80..0xA0u32 {
+        let t = test_terminal(20, 2, "\x1b_Ga=q,i=1,s=1,v=1,f=24;AA")
+        test_write(mut t, [b.to_u8()])
+        test_feed(mut t, "AA\x1b\\")
+        let replies = test_replies(mut t)
+        if b == 0x9C {
+            // Two characters are one byte, which is too little for a pixel.
+            assert replies.contains("i=1;") && !replies.contains("OK")
+        } else {
+            assert !replies.contains("_G")
+        }
+    }
+}
+
+test "an OSC split inside a multi-byte character keeps the whole character" {
+    let t = Terminal.new(Config { cols: 5, rows: 2 })
+    test_feed(mut t, "\x1b]2;")
+    let _ = t.write(b"\xe7")
+    let _ = t.write(b"\x95\x8c\x07")
+    assert std.text.from_utf8_lossy(t.title()) == "界"
+}
+
+test "a DECRQSS request split over writes is answered once" {
+    let t = Terminal.new(Config { cols: 5, rows: 2 })
+    test_feed(mut t, "\x1bP$$q")
+    test_feed(mut t, "m\x1b")
+    test_feed(mut t, "\\")
+    assert test_replies(mut t) == "\x1bP1$$r0m\x1b\\"
+}
+
+test "a CSI split over writes is parsed as one sequence" {
+    let t = Terminal.new(Config { cols: 5, rows: 3 })
+    test_feed(mut t, "\x1b[")
+    test_feed(mut t, "2;3H")
+    test_feed(mut t, "X")
+    assert test_screen(t) == "\n  X"
+}
+
+test "an OSC longer than the capture limit still ends at its terminator" {
+    let payload = std.bytes.Bytes.new()
+    payload.push_str("\x1b]2;")
+    for i in 0..100_000 { payload.push_byte('a') }
+    payload.push_str("\x07ok")
+    let t = Terminal.new(Config { cols: 5, rows: 2 })
+    test_feed(mut t, std.text.from_utf8_lossy(payload.view_of()))
+    assert test_screen(t) == "ok"
+}
+
+test "OSC 52 takes sloppy base64 and leaves the clipboard alone for damaged base64" {
+    let t = test_terminal(5, 2, "\x1b]52;c;aGk\x07\x1b]52;c;aGl=\x07\x1b]52;c;=\x07\x1b]52;c;aGk==\x07\x1b]52;c;a Gk\x07\x1b]52;c;\x07")
+    for want in ["hi", "hi", ""] {
+        if t.next_event() is .Some(.ClipboardText { kind, text }) {
+            assert kind == 'c' && text.view_of() == std.bytes.of_str(want)
+        } else {
+            assert false
+        }
+    }
+    assert t.next_event() is .None
+}
+
+test "write stops after an event with a large payload" {
+    let t = Terminal.new(Config { cols: 5, rows: 2 })
+    // 65,537 bytes of clipboard text in the first command, 65,536 in the second.
+    let large = "\x1b]52;c;${test_repeat("QUFB", 21845)}QUE=\x07"
+    let small = "\x1b]52;c;${test_repeat("QUFB", 21845)}QQ==\x07"
+    assert t.write(std.bytes.of_str("$large$large")) == large.len()
+    let _ = test_replies(mut t)
+    assert t.write(b"a") == 0
+    assert t.next_event() is .Some(.ClipboardText { text, .. }) && text.len() == 65_537
+    assert t.write(std.bytes.of_str("$small$small")) == 2 * small.len()
+    // An event before it does not let the input go on.
+    while t.next_event() is .Some(_) {}
+    assert t.write(std.bytes.of_str("\x07$large")) == 1 + large.len()
+    assert t.next_event() is .Some(.Bell)
+    assert t.write(b"a") == 0
+    assert t.next_event() is .Some(_)
+    t.host.clipboard_write = true
+    let write = "\x1b]5522;type=write:id=1\x07\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;${test_repeat("QUFB", 21845)}QUE=\x07\x1b]5522;type=wdata\x07"
+    assert t.write(std.bytes.of_str("${write}a")) == write.len()
+    assert t.next_event() is .Some(.ClipboardWrite(w)) && w.contents[0].data.len() == 65_537
+}
+
+test "write waits until a size request is taken, also when another event follows it" {
+    let t = Terminal.new(Config { cols: 132, rows: 2, modes: MODE_DEFAULTS | MODE_ALLOW_132_COLUMNS | MODE_132_COLUMNS })
+    // RIS asks for 80 columns and then reports the reset.
+    assert t.write(b"\x07\x1bca") == 3
+    let _ = test_replies(mut t)
+    assert t.write(b"a") == 0
+    let kept = std.bytes.Bytes.new()
+    t.snapshot(mut kept)
+    if t.restore(kept.view_of()) is .Err(_) { assert false }
+    let _ = test_replies(mut t)
+    assert t.write(b"a") == 0
+    assert t.next_event() is .Some(.Bell)
+    assert t.write(b"a") == 0
+    assert t.next_event() is .Some(.ResizeRequest { cols: 80, .. })
+    assert t.write(b"a") == 1
+    assert t.next_event() is .Some(.Reset)
+}
+
+test "write stops when the event queue is full and goes on once the events are taken" {
+    let t = Terminal.new(Config { cols: 5, rows: 2 })
+    let data = std.bytes.Bytes.new()
+    for i in 0..1500 { data.push_byte(7) }
+    let bells: u64 = 0
+    let total = t.write(data.view_of())
+    assert total == EVENT_LIMIT
+    while total < 1500 {
+        while t.next_event() is .Some(e) {
+            if e is .Bell { bells += 1 }
+        }
+        total += t.write(data.view_of()[total..1500])
+    }
+    while t.next_event() is .Some(e) {
+        if e is .Bell { bells += 1 }
+    }
+    assert bells == 1500
+}
+
+test "every query that is answered stops write once the replies are full" {
+    for query in [
+        "\x05", "\x1bZ", "\x1b[c", "\x1b[>c", "\x1b[=c", "\x1b[5n", "\x1b[6n", "\x1b[?6n", "\x1b[?996n", "\x1b[?998n", "\x1b[?15n", "\x1b[?26n", "\x1b[?63;1n",
+        "\x1b[4$$p", "\x1b[?7$$p", "\x1b[>q", "\x1b[?u", "\x1b[?4m", "\x1b[14t", "\x1b[16t", "\x1b[18t",
+        "\x1b[>q", "\x1b[>100 q", "\x1b[>101 q", "\x1bP$$qm\x1b\\", "\x1bP+q544e\x1b\\",
+        "\x1b]4;1;?\x07", "\x1b]10;?\x07", "\x1b]21;foreground=?\x07", "\x1b]7501;?\x07",
+        "\x1b_Ga=q,i=1,f=24,s=1,v=1;AAAA\x1b\\", "\x1b_25a1;s\x1b\\",
+    ] {
+        let t = Terminal.new(Config { cols: 5, rows: 2 })
+        t.host.answerback.push_str("answer")
+        t.host.terminal_name.push_str("tsvt")
+        t.host.cell_width = 8
+        t.host.cell_height = 16
+        t.host.color_scheme = .Some(.Dark)
+        t.host.program_status = true
+        t.set_default_color(.Foreground, Rgb { r: 1, g: 2, b: 3 })
+        test_feed(mut t, query)
+        let one = test_replies(mut t).len()
+        if one == 0 { assert query == "answered" }
+        let most = (REPLY_LIMIT + one - 1) / one
+        let data = test_repeat(query, most + 2)
+        // The first byte of ST already ends a string.
+        let left = most * query.len() - t.write(std.bytes.of_str(data))
+        if left > 1 || (left == 1 && !query.ends_with("\\")) { assert query == "stopped after the last one that fits" }
+        assert t.replies.len() == most * one
+    }
+}
+
+test "write stops when the reply buffer is full and goes on once the replies are taken" {
+    let t = Terminal.new(Config { cols: 5, rows: 2 })
+    let data = std.bytes.Bytes.new()
+    for i in 0..300_000 { data.push_str("\x1b[6n") }
+    let replies = std.bytes.Bytes.new()
+    let total = t.write(data.view_of())
+    assert total < data.len()
+    t.take_replies(mut replies)
+    while total < data.len() {
+        total += t.write(data.view_of()[total..data.len()])
+        t.take_replies(mut replies)
+    }
+    assert replies.len() == 6 * 300_000
+}
+
+test "Taking events does not let more replies pile up while the reply buffer is full" {
+    let t = Terminal.new(Config { cols: 5, rows: 2 })
+    let data = std.bytes.of_str(test_repeat("\x07\x1b[6n", REPLY_LIMIT / 3))
+    let at: u64 = 0
+    for _ in 0..1_000 {
+        at += t.write(data[at..data.len()])
+        while t.next_event() is .Some(_) {}
+    }
+    assert at < data.len() && t.replies.len() < REPLY_LIMIT + 6
+    let replies = std.bytes.Bytes.new()
+    t.take_replies(mut replies)
+    assert t.write(data[at..data.len()]) > 0
+}
+
+test "A title that is too long is cut between two characters" {
+    for (before, kept) in [(1022u64, 1024u64), (1023, 1023), (1024, 1024)] {
+        let t = test_terminal(4, 1, "")
+        let name = test_repeat("a", before)
+        test_feed(mut t, "\x1b]2;${name}é\x07")
+        assert t.title().len() == kept
+        assert t.title().is_valid_utf8()
+    }
+}
+
+test "SOS and PM strings are ignored, whatever they hold" {
+    for (start, end) in [("\x1bX", "\x1b\\"), ("\x1b^", "\x1b\\")] {
+        for body in ["Ga=T,i=1,f=24,s=1,v=1,c=1,r=1;AAAA", "25a1;s;"] {
+            let t = test_terminal(8, 1, "$start$body${end}x")
+            assert test_replies(mut t) == ""
+            assert images_test_list(t).len() == 0
+            assert test_row(t, 0) == "x"
+        }
+    }
+    let t = test_terminal(8, 1, "")
+    for start in [0x98u8, 0x9E] {
+        test_write(mut t, [start])
+        test_feed(mut t, "Ga=T,i=1,f=24,s=1,v=1;AAAA\x1b\\")
+    }
+    assert test_replies(mut t) == ""
+}
+
+test "a raw C1 that opens a string ends the one before it" {
+    let image = "Ga=T,i=1,f=24,s=1,v=1,c=1,r=1,C=1;"
+    for (start, next, end, images) in [("\x1bXskipped", 0x9Fu8, "\x1b\\", 1u64), ("\x1b_${image}", 0x98, "AAAA\x1b\\", 0), ("\x1b_${image}", 0x9E, "AAAA\x1b\\", 0)] {
+        let t = test_terminal(4, 1, start)
+        test_write(mut t, [next])
+        test_feed(mut t, "${if images == 1 { "${image}AAAA" } else { "" }}${end}x")
+        assert images_test_list(t).len() == images
+        assert test_row(t, 0) == "x"
+    }
+}
+
+test "image data is not collected when images are off" {
+    let t = Terminal.new(Config { cols: 4, rows: 1, graphics_bytes: 0 })
+    test_feed(mut t, "\x1b_G${test_repeat("A", 100)}")
+    assert t.parser.capture.len() == 0
+}
+
+test "a character inside a string is no control, wherever the input is cut" {
+    // Each holds a byte that would be a C1 control on its own: CSI, ST and OSC.
+    for text in ["Û2J", "\u{901c}2J", "\u{1f49b}2J", "Ü2J", "\u{1f01d}2J"] {
+        for start in ["\x1bX", "\x1b^", "\x1b_"] {
+            let bytes = std.bytes.of_str("A$start$text\x1b\\B")
+            for cut in 0..bytes.len() {
+                let t = test_terminal(8, 2, "")
+                test_write(mut t, bytes[0..cut])
+                let copy = snap_copy(mut t)
+                test_write(mut t, bytes[cut..bytes.len()])
+                test_write(mut copy, bytes[cut..bytes.len()])
+                assert test_screen(t) == "AB" && test_screen(copy) == "AB"
+            }
+        }
+    }
+    let t = test_terminal(8, 2, "A\x1bX")
+    test_write(mut t, [0xC3, 'x', 0x9C, 'B'])
+    assert test_screen(t) == "AB"
+}

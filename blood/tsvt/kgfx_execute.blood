@@ -1,0 +1,745 @@
+/// Kitty graphics command execution: transmission, placement, deletion and replies.
+namespace tsvt
+
+/// Largest decoded image accepted, in bytes (400 MiB).
+priv const KGFX_IMAGE_MAX_BYTES: u64 = 419430400u64
+
+/// Largest accepted width or height of an image, in pixels.
+priv const KGFX_IMAGE_MAX_DIMENSION: u32 = 10000u32
+
+/// Screen state a command runs against. Rows are absolute, counted from the first row
+/// ever written to this screen.
+@derive(Copy)
+priv struct KgfxContext {
+    pub cursor_column: u32 = 0
+    pub cursor_row: u64 = 0
+    pub columns: u32 = 0
+    pub rows: u32 = 0
+    /// Cell size in pixels; zero when the host does not know it. With no columns the cell width is
+    /// ignored, and with no rows the cell height is ignored.
+    pub cell_width: u32 = 0
+    pub cell_height: u32 = 0
+    /// Absolute row of the first visible row.
+    pub active_top: u64 = 0
+    /// Accepted for callers that keep one state per screen; the engine does not branch on it.
+    pub alternate_screen: bool = false
+}
+
+/// Cursor change the caller applies after a command: `down` line feeds, then the column
+/// (zero-based) when `set_column` is set.
+@derive(Copy, Eq, Show)
+priv struct KgfxCursorMove {
+    pub down: u32 = 0
+    pub column: u32 = 0
+    pub set_column: bool = false
+}
+
+/// Result of executing one command.
+priv struct KgfxOutcome {
+    /// Complete `ESC _ G ... ESC \` reply bytes, or empty.
+    pub reply: std.bytes.Bytes
+    pub cursor: KgfxCursorMove
+    /// Whether the number of placements changed.
+    pub changed: bool
+}
+
+/// Reply fields before encoding. Both image identifiers zero means no reply.
+priv struct KgfxReply {
+    image_id: u32
+    image_number: u32
+    placement_id: u32
+    frame: u32
+    message: str
+}
+
+/// Outcome of one control, before the quiet filter.
+priv struct KgfxStep {
+    reply: KgfxReply
+    cursor: KgfxCursorMove
+    changed: bool
+}
+
+/// Decoded pixels of a completed transmission.
+priv struct KgfxPixels {
+    width: u32
+    height: u32
+    format: ImageFormat
+    data: Vec<u8>
+}
+
+priv fn kgfx_ok_reply(image_id: u32, image_number: u32, placement_id: u32) -> KgfxReply {
+    KgfxReply { image_id: image_id, image_number: image_number, placement_id: placement_id, frame: 0u32, message: "OK" }
+}
+
+priv fn kgfx_reply_error(image_id: u32, image_number: u32, placement_id: u32, move message: str) -> KgfxReply {
+    KgfxReply { image_id: image_id, image_number: image_number, placement_id: placement_id, frame: 0u32, message: message }
+}
+
+/// Reply of a frame that failed: the identifiers, the frame number the protocol reports and the message.
+priv fn kgfx_frame_failure(image_id: u32, image_number: u32, placement_id: u32, frame: u32, move message: str) -> KgfxStep {
+    KgfxStep {
+        reply: KgfxReply { image_id: image_id, image_number: image_number, placement_id: placement_id, frame: frame, message: message },
+        cursor: KgfxCursorMove {},
+        changed: false,
+    }
+}
+
+/// Reply without identifiers: nothing is written for it.
+priv fn kgfx_silent_reply() -> KgfxReply {
+    KgfxReply { image_id: 0u32, image_number: 0u32, placement_id: 0u32, frame: 0u32, message: "OK" }
+}
+
+/// Reply of a chunk that stored nothing yet: no identifiers, so nothing is written.
+priv fn kgfx_no_reply_step() -> KgfxStep {
+    KgfxStep {
+        reply: kgfx_silent_reply(),
+        cursor: KgfxCursorMove {},
+        changed: false,
+    }
+}
+
+/// Protocol error text for an image-loading failure.
+priv fn kgfx_image_error_message(error: KgfxImageError) -> str {
+    match error {
+        .UnsupportedFormat => "EINVAL: unsupported format"
+        .UnsupportedMedium => "EINVAL: unsupported medium"
+        .InvalidData => "EINVAL: invalid data"
+        .DimensionsRequired => "EINVAL: dimensions required"
+        .DimensionsTooLarge => "EINVAL: dimensions too large"
+        .DecompressionFailed => "EINVAL: decompression failed"
+        .StorageFull => "ENOSPC: image storage full"
+    }
+}
+
+/// Failures while loading the pixels of one transmission.
+@derive(Copy, Eq, Show)
+priv enum KgfxImageError {
+    UnsupportedFormat
+    UnsupportedMedium
+    InvalidData
+    DimensionsRequired
+    DimensionsTooLarge
+    DecompressionFailed
+    StorageFull
+}
+
+/// Most bytes one image may have. Nothing is collected or unpacked beyond what could be stored.
+priv fn kgfx_image_limit(st: KgfxState) -> u64 { std.num.min(st.max_bytes, KGFX_IMAGE_MAX_BYTES) }
+
+/// Byte length of a frame of the given geometry: `bpp` bytes per pixel. More than `limit` is an error.
+priv fn kgfx_expected_len(width: u32, height: u32, bpp: u64, limit: u64) -> Result<u64, KgfxImageError> {
+    if width == 0u32 || height == 0u32 {
+        return .Err(KgfxImageError.DimensionsRequired)
+    }
+    if width > KGFX_IMAGE_MAX_DIMENSION || height > KGFX_IMAGE_MAX_DIMENSION {
+        return .Err(KgfxImageError.DimensionsTooLarge)
+    }
+    let length: u64 = width.to_u64() * height.to_u64() * bpp
+    if length > limit { return .Err(KgfxImageError.StorageFull) }
+    .Ok(length)
+}
+
+/// Unpacks a zlib stream of at most `limit` bytes. `expected` is their number if it is known, or zero.
+priv fn kgfx_inflate(data: [u8], limit: u64, expected: u64) -> Result<Vec<u8>, KgfxImageError> {
+    // The program chooses the size: reserve no more than this much data can unpack to.
+    let out: Vec<u8> = Vec.with_capacity_u8(std.num.min(expected, data.len() * 1032))
+    match try std.compress.deflate.inflate_zlib_consumed_into(data, std.compress.deflate.Options { max_out: limit }, mut out) {
+        .Ok(_) => .Ok(out)
+        .Err(.OutputTooLarge) => .Err(KgfxImageError.StorageFull)
+        .Err(_) => .Err(KgfxImageError.DecompressionFailed)
+    }
+}
+
+/// Turns a transmitted payload into pixels: raw or PNG, each possibly zlib-compressed (`o=z`). A transmission
+/// keeps exactly the pixels its geometry names. An animation frame may carry complete excess
+/// pixels, which are dropped, but never fewer.
+priv fn kgfx_complete_pixels(format: ImageFormat, compressed: bool, width: u32, height: u32, data: [u8], animation: bool, limit: u64) -> Result<KgfxPixels, KgfxImageError> {
+    if format == ImageFormat.Png {
+        if compressed {
+            let file: Vec<u8> = kgfx_inflate(data, limit, 0)?
+            return kgfx_complete_pixels(format, false, width, height, file, animation, limit)
+        }
+        let png: KgfxPng = kgfx_png_decode(data, limit).map_err(|move e| match e {
+            .TooLarge => KgfxImageError.StorageFull
+            .Dimensions => KgfxImageError.DimensionsTooLarge
+            .Invalid => KgfxImageError.InvalidData
+        })?
+        if png.width == 0u32 || png.height == 0u32 {
+            return .Err(KgfxImageError.DimensionsRequired)
+        }
+        return .Ok(KgfxPixels { width: png.width, height: png.height, format: ImageFormat.Rgba, data: png.rgba })
+    }
+    let bpp: u64 = if format == ImageFormat.Rgb { 3u64 } else { 4u64 }
+    let expected: u64 = kgfx_expected_len(width, height, bpp, limit)?
+    if compressed {
+        let inflated: Vec<u8> = kgfx_inflate(data, limit, expected)?
+        if inflated.len() < expected || (!animation && inflated.len() != expected) {
+            return .Err(KgfxImageError.InvalidData)
+        }
+        inflated.truncate(expected)
+        return .Ok(KgfxPixels { width: width, height: height, format: format, data: inflated })
+    }
+    if data.len() < expected || (!animation && data.len() != expected) {
+        return .Err(KgfxImageError.InvalidData)
+    }
+    let owned: std.bytes.Bytes = std.bytes.Bytes.with_capacity(expected)
+    owned.push_bytes(data[0..expected])
+    .Ok(KgfxPixels { width: width, height: height, format: format, data: std.bytes.Bytes.into_vec(move owned) })
+}
+
+/// Message of an animation transmission that failed while its pixels were completed.
+priv fn kgfx_animation_image_error_message(error: KgfxImageError) -> str {
+    if error == KgfxImageError.InvalidData {
+        "ENODATA: insufficient data"
+    } else {
+        kgfx_image_error_message(error)
+    }
+}
+
+/// Protocol text of a failed animation frame.
+priv fn kgfx_frame_error_message(error: KgfxFrameError) -> str {
+    match error {
+        .ImageNotFound => "ENOENT: image not found"
+        .FrameDimensionsExceedImage => "EINVAL: frame dimensions exceed image"
+        .BaseFrameNotFound => "EINVAL: base frame not found"
+        .StorageLimitExceeded => "ENOSPC: animation frame storage full"
+    }
+}
+
+/// Decodes a transmission's payload and stores it, mirroring the protocol's order of checks.
+/// Returns the reply, and the stored image id (0 when nothing was stored).
+priv fn kgfx_finish_transmission(mut st: KgfxState, pend: KgfxPending) -> (KgfxReply, u32, bool) {
+    let t: KgfxTransmission = pend.transmission
+    let pixels: KgfxPixels = match kgfx_complete_pixels(t.format, t.compressed, t.width, t.height, pend.data.view_of(), false, kgfx_image_limit(st)) {
+        .Ok(p) => p
+        .Err(e) => return (kgfx_reply_error(pend.image_id, pend.image_number, pend.placement_id, kgfx_image_error_message(e)), 0u32, false)
+    }
+    let implicit: bool = pend.image_id == 0u32 && pend.image_number == 0u32
+    let id: u32 = pend.image_id
+    if id == 0u32 {
+        id = kgfx_next_image_id(mut st, pend.image_number > 0u32)
+    }
+    let image: KgfxImage = KgfxImage {
+        id: id,
+        number: pend.image_number,
+        width: pixels.width,
+        height: pixels.height,
+        format: pixels.format,
+        data: pixels.data,
+        transient: t.transient,
+        placement_count: 0u32,
+        generation: 0u64,
+        stored: 0u64,
+        implicit_id: implicit,
+        animation: kgfx_animation_new(),
+    }
+    match kgfx_store_image(mut st, move image) {
+        .Ok(_) => {}
+        .Err(_) => return (kgfx_reply_error(pend.image_id, pend.image_number, pend.placement_id, "ENOSPC: image storage full"), 0u32, false)
+    }
+    if implicit {
+        return (kgfx_silent_reply(), id, true)
+    }
+    (kgfx_ok_reply(id, pend.image_number, pend.placement_id), id, false)
+}
+
+/// Ends a transmission in parts that is not complete. The image that it was to replace goes as well,
+/// because the program gave it up when it used its id again.
+priv fn kgfx_abandon(mut st: KgfxState) {
+    let .Some(load) = std.mem.replace(mut st.pending, .None) else { return }
+    if load.frame is .None { kgfx_delete_replaced(mut st, load.image_id) }
+}
+
+/// Removes the image that a transmission with the id `image_id` replaces, and its placements. Zero
+/// stands for a transmission without an id, which replaces nothing.
+priv fn kgfx_delete_replaced(mut st: KgfxState, image_id: u32) {
+    if image_id != 0u32 { kgfx_delete_by_id(mut st, image_id, 0u32, true) }
+}
+
+/// `a=t` and `a=T`: loads one chunk or a complete transmission, stores it, and optionally
+/// places it. Mirrors the first-chunk and continuation rules of the protocol.
+priv fn kgfx_transmit(mut st: KgfxState, move cmd: KgfxCommand, move display: Option<KgfxDisplay>, ctx: KgfxContext, grid: KgfxGrid) -> KgfxStep {
+    let none: KgfxCursorMove = KgfxCursorMove {}
+    let t: KgfxTransmission = kgfx_transmission_of(cmd.control)
+    let refused: Option<KgfxImageError> = .None
+    let pend: KgfxPending = match std.mem.replace(mut st.pending, .None) {
+        .Some(prev) => {
+            let continued: KgfxPending = prev
+            if cmd.quiet != KgfxQuiet.No {
+                continued.quiet = cmd.quiet
+            }
+            continued
+        }
+        .None => {
+            if t.medium != KgfxMedium.Direct {
+                refused = .Some(.UnsupportedMedium)
+            } else if t.format_unknown {
+                refused = .Some(.UnsupportedFormat)
+            }
+            KgfxPending {
+                transmission: t,
+                display: display,
+                quiet: cmd.quiet,
+                data: std.bytes.Bytes.new(),
+                image_id: cmd.image_id,
+                image_number: cmd.image_number,
+                placement_id: cmd.placement_id,
+                frame: .None,
+            }
+        }
+    }
+    if refused is .None && pend.data.len() + cmd.data.len() > kgfx_image_limit(st) {
+        refused = .Some(.StorageFull)
+    }
+    if refused is .Some(error) {
+        kgfx_delete_replaced(mut st, pend.image_id)
+        return KgfxStep { reply: kgfx_reply_error(pend.image_id, pend.image_number, pend.placement_id, kgfx_image_error_message(error)), cursor: none, changed: false }
+    }
+    pend.data.push_bytes(cmd.data.view_of())
+    if t.more_chunks {
+        st.pending = .Some(pend)
+        return KgfxStep { reply: kgfx_silent_reply(), cursor: none, changed: false }
+    }
+    // Not when the first part arrives: the old image is shown until the new one is complete.
+    kgfx_delete_replaced(mut st, pend.image_id)
+    let placed_display: Option<KgfxDisplay> = pend.display
+    let (reply, image_id, implicit): (KgfxReply, u32, bool) = kgfx_finish_transmission(mut st, pend)
+    if !(reply.message == "OK") || image_id == 0u32 {
+        return KgfxStep { reply: reply, cursor: none, changed: false }
+    }
+    let step: KgfxStep = match placed_display {
+        .Some(d0) => {
+            let d: KgfxDisplay = d0
+            d.image_id = image_id
+            kgfx_display(mut st, d, ctx, grid)
+        }
+        .None => KgfxStep { reply: reply, cursor: none, changed: false }
+    }
+    if implicit {
+        // The program does not know the number of the image, so it cannot place it later.
+        kgfx_free_if_unused(mut st, image_id, false)
+        step.reply = kgfx_silent_reply()
+    }
+    step
+}
+
+priv fn kgfx_transmission_of(control: KgfxControl) -> KgfxTransmission {
+    match control {
+        .Transmit(t) => t
+        .TransmitAndDisplay(t, _) => t
+        .Query(t) => t
+        .TransmitFrame(k) => k.transmission
+        _ => KgfxTransmission {}
+    }
+}
+
+/// `a=q`: validates a transmission without storing it.
+priv fn kgfx_query(cmd: KgfxCommand, t: KgfxTransmission, limit: u64) -> KgfxReply {
+    // The answer names the image, so there is none without an id. A number does not stand for one here.
+    if cmd.image_id == 0u32 { return kgfx_silent_reply() }
+    if t.medium != KgfxMedium.Direct {
+        return kgfx_reply_error(cmd.image_id, cmd.image_number, cmd.placement_id, "EINVAL: unsupported medium")
+    }
+    if t.format_unknown {
+        return kgfx_reply_error(cmd.image_id, cmd.image_number, cmd.placement_id, "EINVAL: unsupported format")
+    }
+    if cmd.data.len() > limit {
+        return kgfx_reply_error(cmd.image_id, cmd.image_number, cmd.placement_id, kgfx_image_error_message(.StorageFull))
+    }
+    match kgfx_complete_pixels(t.format, t.compressed, t.width, t.height, cmd.data.view_of(), false, limit) {
+        .Ok(_) => kgfx_ok_reply(cmd.image_id, cmd.image_number, cmd.placement_id)
+        .Err(e) => kgfx_reply_error(cmd.image_id, cmd.image_number, cmd.placement_id, kgfx_image_error_message(e))
+    }
+}
+
+/// `a=p` and the placement half of `a=T`: places a stored image at the cursor.
+priv fn kgfx_display(mut st: KgfxState, d: KgfxDisplay, ctx: KgfxContext, grid: KgfxGrid) -> KgfxStep {
+    let none: KgfxCursorMove = KgfxCursorMove {}
+    let reply: KgfxReply = kgfx_ok_reply(d.image_id, d.image_number, d.placement_id)
+    if d.image_id == 0u32 && d.image_number == 0u32 {
+        return KgfxStep { reply: kgfx_reply_error(d.image_id, d.image_number, d.placement_id, "EINVAL: image ID or number required"), cursor: none, changed: false }
+    }
+    if d.virtual_placement && d.parent_id > 0u32 {
+        return KgfxStep { reply: kgfx_reply_error(d.image_id, d.image_number, d.placement_id, "EINVAL: virtual placement cannot refer to a parent"), cursor: none, changed: false }
+    }
+    let index: Option<u64> = if d.image_id != 0u32 { kgfx_image_index(st, d.image_id) } else { kgfx_image_index_by_number(st, d.image_number) }
+    let at: u64 = match index {
+        .Some(i) => i
+        .None => return KgfxStep { reply: kgfx_reply_error(d.image_id, d.image_number, d.placement_id, "ENOENT: image not found"), cursor: none, changed: false }
+    }
+    let image: KgfxImageInfo = match kgfx_image_info(st, at) {
+        .Some(info) => info
+        .None => return KgfxStep { reply: kgfx_reply_error(d.image_id, d.image_number, d.placement_id, "ENOENT: image not found"), cursor: none, changed: false }
+    }
+    reply.image_id = image.id
+    let p: KgfxPlacement = KgfxPlacement {
+        image_id: image.id,
+        placement_id: 0u32,
+        internal: false,
+        row: ctx.cursor_row,
+        column: ctx.cursor_column,
+        virtual_placement: d.virtual_placement,
+        x_offset: d.x_offset,
+        y_offset: d.y_offset,
+        source_x: d.x,
+        source_y: d.y,
+        source_width: d.width,
+        source_height: d.height,
+        columns: d.columns,
+        rows: d.rows,
+        z: d.z,
+    }
+    if grid.cell_width > 0u32 && p.x_offset > grid.cell_width - 1u32 {
+        p.x_offset = grid.cell_width - 1u32
+    }
+    if grid.cell_height > 0u32 && p.y_offset > grid.cell_height - 1u32 {
+        p.y_offset = grid.cell_height - 1u32
+    }
+    if p.virtual_placement {
+        p.row = 0u64
+        p.column = 0u32
+    }
+    if d.parent_id > 0u32 {
+        let parent: KgfxKey = match kgfx_resolve_parent(st, image.id, d.placement_id, d.parent_id, d.parent_placement_id) {
+            .Ok(k) => k
+            .Err(message) => return KgfxStep { reply: kgfx_reply_error(image.id, d.image_number, d.placement_id, message), cursor: none, changed: false }
+        }
+        p.relative = true
+        p.parent = parent
+        p.horizontal_offset = d.horizontal_offset
+        p.vertical_offset = d.vertical_offset
+        p.row = 0u64
+        p.column = 0u32
+    }
+    let (cols, rows): (u32, u32) = kgfx_grid_size(p, image.width, image.height, grid)
+    match kgfx_store_placement(mut st, image.id, d.placement_id, p) {
+        .Ok(_) => {}
+        .Err(e) => {
+            let message: str = match e {
+                .PlacementLimit => "ENOSPC: image storage full"
+                .StorageFull => "ENOENT: image not found"
+            }
+            return KgfxStep { reply: kgfx_reply_error(image.id, d.image_number, d.placement_id, message), cursor: none, changed: false }
+        }
+    }
+    let cursor: KgfxCursorMove = KgfxCursorMove {}
+    if !d.virtual_placement && d.parent_id == 0u32 && d.move_cursor {
+        // As in Kitty, the cursor stays in the last row of the image, right after it, and wraps once
+        // when the image reaches the right edge.
+        let next: u64 = ctx.cursor_column.to_u64() + cols.to_u64()
+        let wraps: bool = next >= ctx.columns.to_u64()
+        let down: u64 = std.num.max(rows, 1u32).to_u64() - 1 + (if wraps { 1u64 } else { 0u64 })
+        cursor = KgfxCursorMove { down: kgfx_sat_u32(down), column: if wraps { 0u32 } else { next.to_u32() }, set_column: true }
+    }
+    KgfxStep { reply: reply, cursor: cursor, changed: true }
+}
+
+/// `d=…`: removes placements and images according to the selector.
+priv fn kgfx_delete(mut st: KgfxState, d: KgfxDelete, ctx: KgfxContext, grid: KgfxGrid) -> KgfxStep {
+    kgfx_abandon(mut st)
+    match d {
+        .All { free } => kgfx_delete_visible(mut st, grid, free)
+        .Id { free, image_id, placement_id } => kgfx_delete_by_id(mut st, image_id, placement_id, free)
+        .Newest { free, image_number, placement_id } => {
+            if kgfx_image_index_by_number(st, image_number) is .Some(at) {
+                kgfx_delete_by_id(mut st, st.images[at].id, placement_id, free)
+            }
+        }
+        .IntersectCursor { free } => kgfx_delete_at_cell(mut st, grid, free, ctx.cursor_column, ctx.cursor_row)
+        .AnimationFrames { free, image_id, image_number, frame } => kgfx_delete_frame(mut st, image_id, image_number, frame, free)
+        .IntersectCell { free, x, y } => {
+            if x > 0u32 && y > 0u32 && x - 1u32 < ctx.columns && y - 1u32 < ctx.rows {
+                kgfx_delete_at_cell(mut st, grid, free, x - 1u32, ctx.active_top + (y - 1u32).to_u64())
+            }
+        }
+        .IntersectCellZ { free, x, y, z } => {
+            if x > 0u32 && y > 0u32 && x - 1u32 < ctx.columns && y - 1u32 < ctx.rows {
+                kgfx_delete_at_cell_z(mut st, grid, free, x - 1u32, ctx.active_top + (y - 1u32).to_u64(), z)
+            }
+        }
+        .Range { free, first, last } => kgfx_delete_range(mut st, first, last, free)
+        .Column { free, x } => {
+            if x > 0u32 {
+                kgfx_delete_column(mut st, grid, free, x - 1u32)
+            }
+        }
+        .Row { free, y } => {
+            if y > 0u32 && y - 1u32 < ctx.rows {
+                kgfx_delete_row(mut st, grid, free, ctx.active_top + (y - 1u32).to_u64())
+            }
+        }
+        .Z { free, z } => kgfx_delete_by_z(mut st, z, free)
+    }
+    kgfx_no_reply_step()
+}
+
+/// Whether a chunked transmission of an animation frame is waiting for more chunks.
+priv fn kgfx_pending_is_frame(st: KgfxState) -> bool {
+    if st.pending is .Some(p) {
+        return p.frame is .Some(_)
+    }
+    false
+}
+
+/// Whether a chunked plain transmission is waiting for more chunks.
+priv fn kgfx_pending_is_plain(st: KgfxState) -> bool {
+    if st.pending is .Some(p) {
+        return p.frame is .None
+    }
+    false
+}
+
+/// `a=t` and `a=T`: a chunk of an animation frame in progress is continued as a frame.
+priv fn kgfx_transmit_step(mut st: KgfxState, move cmd: KgfxCommand, move display: Option<KgfxDisplay>, ctx: KgfxContext, grid: KgfxGrid) -> KgfxStep {
+    if kgfx_pending_is_frame(st) {
+        return kgfx_frame_continue(mut st, move cmd)
+    }
+    kgfx_transmit(mut st, move cmd, display, ctx, grid)
+}
+
+/// `a=f`: a plain transmission in progress is continued as a plain one, a frame in progress as a
+/// frame, and otherwise a new frame starts.
+priv fn kgfx_frame_step(mut st: KgfxState, move cmd: KgfxCommand, keys: KgfxFrameTransmit, ctx: KgfxContext, grid: KgfxGrid) -> KgfxStep {
+    if kgfx_pending_is_frame(st) {
+        return kgfx_frame_continue(mut st, move cmd)
+    }
+    if kgfx_pending_is_plain(st) {
+        return kgfx_transmit(mut st, move cmd, .None, ctx, grid)
+    }
+    kgfx_frame_begin(mut st, move cmd, keys)
+}
+
+/// First chunk of an `a=f`: the image is resolved here and pinned; the pixels are
+/// completed once the last chunk has arrived.
+priv fn kgfx_frame_begin(mut st: KgfxState, move cmd: KgfxCommand, keys: KgfxFrameTransmit) -> KgfxStep {
+    let edit: u32 = keys.edit_frame
+    if cmd.image_id == 0u32 && cmd.image_number == 0u32 {
+        return kgfx_frame_failure(cmd.image_id, cmd.image_number, cmd.placement_id, edit, "EINVAL: image ID or number required")
+    }
+    let at: u64 = kgfx_image_at(st, cmd.image_id, cmd.image_number) ?? return kgfx_frame_failure(cmd.image_id, cmd.image_number, cmd.placement_id, edit, "ENOENT: image not found")
+    let image_id: u32 = st.images[at].id
+    let t: KgfxTransmission = keys.transmission
+    if t.medium != KgfxMedium.Direct {
+        return kgfx_frame_failure(image_id, cmd.image_number, cmd.placement_id, edit, "EINVAL: unsupported medium")
+    }
+    if t.format_unknown {
+        return kgfx_frame_failure(image_id, cmd.image_number, cmd.placement_id, edit, "EINVAL: unsupported format")
+    }
+    if cmd.data.len() > kgfx_image_limit(st) {
+        return kgfx_frame_failure(image_id, cmd.image_number, cmd.placement_id, edit, kgfx_image_error_message(.StorageFull))
+    }
+    let fresh: KgfxPending = KgfxPending {
+        transmission: t,
+        display: .None,
+        quiet: cmd.quiet,
+        data: std.bytes.Bytes.new(),
+        image_id: image_id,
+        image_number: cmd.image_number,
+        placement_id: cmd.placement_id,
+        frame: .Some(KgfxFrameLoad { keys: keys, image_stored: st.images[at].stored }),
+    }
+    fresh.data.push_bytes(cmd.data.view_of())
+    if t.more_chunks {
+        st.pending = .Some(fresh)
+        return kgfx_no_reply_step()
+    }
+    kgfx_frame_finish(mut st, move fresh)
+}
+
+/// Later chunk of an animation frame: appends its data, then completes the frame on the last chunk.
+priv fn kgfx_frame_continue(mut st: KgfxState, move cmd: KgfxCommand) -> KgfxStep {
+    let taken: Option<KgfxPending> = std.mem.replace(mut st.pending, .None)
+    let .Some(prev) = taken else { return kgfx_no_reply_step() }
+    let edit: u32 = 0u32
+    if prev.frame is .Some(load) {
+        edit = load.keys.edit_frame
+    }
+    if prev.data.len() + cmd.data.len() > kgfx_image_limit(st) {
+        return kgfx_frame_failure(prev.image_id, prev.image_number, prev.placement_id, edit, kgfx_image_error_message(.StorageFull))
+    }
+    prev.data.push_bytes(cmd.data.view_of())
+    if cmd.quiet != KgfxQuiet.No {
+        prev.quiet = cmd.quiet
+    }
+    if kgfx_transmission_of(cmd.control).more_chunks {
+        st.pending = .Some(prev)
+        return kgfx_no_reply_step()
+    }
+    kgfx_frame_finish(mut st, move prev)
+}
+
+/// Completes the pixels of a frame whose last chunk has arrived and stores it.
+priv fn kgfx_frame_finish(mut st: KgfxState, move pend: KgfxPending) -> KgfxStep {
+    let none: KgfxCursorMove = KgfxCursorMove {}
+    let load: KgfxFrameLoad = pend.frame ?? return kgfx_no_reply_step()
+    let keys: KgfxFrameTransmit = load.keys
+    let t: KgfxTransmission = keys.transmission
+    let pixels: KgfxPixels = match kgfx_complete_pixels(t.format, t.compressed, t.width, t.height, pend.data.view_of(), true, kgfx_image_limit(st)) {
+        .Ok(p) => p
+        .Err(e) => return kgfx_frame_failure(pend.image_id, pend.image_number, pend.placement_id, keys.edit_frame, kgfx_animation_image_error_message(e))
+    }
+    let rgba: Vec<u8> = if pixels.format == ImageFormat.Rgb { kgfx_expand_rgb(pixels.data.view_of()) } else { pixels.data }
+    match kgfx_apply_frame(mut st, pend.image_id, load.image_stored, pixels.width, pixels.height, move rgba, keys) {
+        .Ok(number) => KgfxStep {
+            reply: KgfxReply { image_id: pend.image_id, image_number: pend.image_number, placement_id: pend.placement_id, frame: number, message: "OK" },
+            cursor: none,
+            changed: false,
+        }
+        .Err(e) => {
+            let frame: u32 = keys.edit_frame
+            if e == KgfxFrameError.BaseFrameNotFound || e == KgfxFrameError.StorageLimitExceeded {
+                frame = kgfx_frame_number(st, pend.image_id, keys.edit_frame) ?? keys.edit_frame
+            }
+            kgfx_frame_failure(pend.image_id, pend.image_number, pend.placement_id, frame, kgfx_frame_error_message(e))
+        }
+    }
+}
+
+/// Encodes one reply as `ESC _ G i=…,I=…,p=…;message ESC \`, or nothing when both image
+/// identifiers are zero.
+priv fn kgfx_write_reply(r: KgfxReply, mut out: std.bytes.Bytes) {
+    if r.image_id == 0u32 && r.image_number == 0u32 {
+        return
+    }
+    out.push_bytes(b"\x1b_G")
+    let prior: bool = false
+    if r.image_id != 0u32 {
+        out.push_bytes(b"i=")
+        out.push_u64(r.image_id.to_u64())
+        prior = true
+    }
+    if r.image_number != 0u32 {
+        if prior {
+            out.push_byte(',')
+        }
+        out.push_bytes(b"I=")
+        out.push_u64(r.image_number.to_u64())
+        prior = true
+    }
+    if r.placement_id != 0u32 {
+        if prior {
+            out.push_byte(',')
+        }
+        out.push_bytes(b"p=")
+        out.push_u64(r.placement_id.to_u64())
+        prior = true
+    }
+    if r.frame != 0u32 {
+        if prior {
+            out.push_byte(',')
+        }
+        out.push_bytes(b"r=")
+        out.push_u64(r.frame.to_u64())
+    }
+    out.push_byte(';')
+    out.push_str(r.message)
+    out.push_bytes(b"\x1b\\")
+}
+
+/// Runs one graphics command. `body` is the APC payload after the `G` byte. Malformed commands
+/// produce no reply and no change, as the protocol requires.
+priv fn kgfx_execute(mut st: KgfxState, body: [u8], ctx: KgfxContext) -> KgfxOutcome {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let none: KgfxCursorMove = KgfxCursorMove {}
+    let cmd: KgfxCommand = match kgfx_parse_command(body) {
+        .Ok(c) => c
+        .Err(_) => return KgfxOutcome { reply: out, cursor: none, changed: false }
+    }
+    let quiet: KgfxQuiet = cmd.quiet
+    if cmd.image_id > 0u32 && cmd.image_number > 0u32 {
+        let r: KgfxReply = kgfx_reply_error(cmd.image_id, cmd.image_number, cmd.placement_id, "EINVAL: image ID and number are mutually exclusive")
+        if kgfx_reply_visible(r, quiet) {
+            kgfx_write_reply(r, mut out)
+        }
+        return KgfxOutcome { reply: out, cursor: none, changed: false }
+    }
+    let grid: KgfxGrid = KgfxGrid {
+        columns: ctx.columns,
+        rows: ctx.rows,
+        cell_width: if ctx.columns == 0u32 { 0u32 } else { ctx.cell_width },
+        cell_height: if ctx.rows == 0u32 { 0u32 } else { ctx.cell_height },
+        active_top: ctx.active_top,
+    }
+    let sent_quiet: KgfxQuiet = quiet
+    let placements: u64 = kgfx_placement_count(st)
+    if cmd.control is .Transmit(_) || cmd.control is .TransmitAndDisplay(_, _) || cmd.control is .TransmitFrame(_) {
+        // Only data that is part of the command comes in parts, so anything else starts anew.
+        if kgfx_transmission_of(cmd.control).medium != KgfxMedium.Direct {
+            kgfx_abandon(mut st)
+        }
+        if st.pending is .Some(prev) {
+            if quiet == KgfxQuiet.No {
+                sent_quiet = prev.quiet
+            }
+        }
+    }
+    let step: KgfxStep = match cmd.control {
+        .Query(t) => KgfxStep { reply: kgfx_query(cmd, t, kgfx_image_limit(st)), cursor: none, changed: false }
+        .Transmit(_) => kgfx_transmit_step(mut st, move cmd, .None, ctx, grid)
+        .TransmitAndDisplay(_, d) => kgfx_transmit_step(mut st, move cmd, .Some(d), ctx, grid)
+        .TransmitFrame(keys) => kgfx_frame_step(mut st, move cmd, keys, ctx, grid)
+        .Display(d) => kgfx_display(mut st, d, ctx, grid)
+        .Delete(d) => kgfx_delete(mut st, d, ctx, grid)
+        .ControlAnimation(a) => kgfx_control_step(mut st, move cmd, a)
+        .ComposeAnimation(c) => kgfx_compose_step(mut st, move cmd, c)
+    }
+    if kgfx_reply_visible(step.reply, sent_quiet) {
+        kgfx_write_reply(step.reply, mut out)
+    }
+    KgfxOutcome { reply: out, cursor: step.cursor, changed: step.changed || kgfx_placement_count(st) != placements }
+}
+
+/// `a=a`: playback control. A successful control produces no reply.
+priv fn kgfx_control_step(mut st: KgfxState, move cmd: KgfxCommand, control: KgfxAnimationControl) -> KgfxStep {
+    let none: KgfxCursorMove = KgfxCursorMove {}
+    if cmd.image_id == 0u32 && cmd.image_number == 0u32 {
+        return KgfxStep { reply: kgfx_reply_error(cmd.image_id, cmd.image_number, cmd.placement_id, "EINVAL: image ID or number required"), cursor: none, changed: false }
+    }
+    let at: u64 = kgfx_image_at(st, cmd.image_id, cmd.image_number) ?? return KgfxStep { reply: kgfx_reply_error(cmd.image_id, cmd.image_number, cmd.placement_id, "ENOENT: image not found"), cursor: none, changed: false }
+    let id: u32 = st.images[at].id
+    match kgfx_control_animation(mut st, id, control) {
+        .Ok(_) => kgfx_no_reply_step()
+        .Err(e) => KgfxStep { reply: kgfx_reply_error(id, cmd.image_number, cmd.placement_id, kgfx_animation_error_message(e)), cursor: none, changed: false }
+    }
+}
+
+/// `a=c`: frame composition. The reply names the image by the identifier it resolved to.
+priv fn kgfx_compose_step(mut st: KgfxState, move cmd: KgfxCommand, composition: KgfxAnimationComposition) -> KgfxStep {
+    let none: KgfxCursorMove = KgfxCursorMove {}
+    if cmd.image_id == 0u32 && cmd.image_number == 0u32 {
+        return KgfxStep { reply: kgfx_reply_error(cmd.image_id, cmd.image_number, cmd.placement_id, "EINVAL: image ID or number required"), cursor: none, changed: false }
+    }
+    let at: u64 = kgfx_image_at(st, cmd.image_id, cmd.image_number) ?? return KgfxStep { reply: kgfx_reply_error(cmd.image_id, cmd.image_number, cmd.placement_id, "ENOENT: image not found"), cursor: none, changed: false }
+    let id: u32 = st.images[at].id
+    match kgfx_compose_animation(mut st, id, composition) {
+        .Ok(_) => KgfxStep { reply: kgfx_ok_reply(id, cmd.image_number, cmd.placement_id), cursor: none, changed: false }
+        .Err(e) => KgfxStep { reply: kgfx_reply_error(id, cmd.image_number, cmd.placement_id, kgfx_animation_error_message(e)), cursor: none, changed: false }
+    }
+}
+
+/// Reply text of a failed `a=a` or `a=c`.
+priv fn kgfx_animation_error_message(error: KgfxAnimationError) -> str {
+    match error {
+        .ImageNotFound => "ENOENT: image not found"
+        .SourceFrameNotFound => "ENOENT: source frame not found"
+        .DestinationFrameNotFound => "ENOENT: destination frame not found"
+        .DestinationRectangleOutOfBounds => "EINVAL: destination rectangle out of bounds"
+        .SourceRectangleOutOfBounds => "EINVAL: source rectangle out of bounds"
+        .RectanglesOverlap => "EINVAL: source and destination rectangles overlap"
+        .StorageLimitExceeded => "ENOSPC: animation frame storage full"
+    }
+}
+
+/// Quiet filter: `q=0` sends every non-empty reply, `q=1` only failures, `q=2` nothing.
+priv fn kgfx_reply_visible(r: KgfxReply, quiet: KgfxQuiet) -> bool {
+    if r.image_id == 0u32 && r.image_number == 0u32 {
+        return false
+    }
+    if quiet == KgfxQuiet.No {
+        return true
+    }
+    if quiet == KgfxQuiet.Ok {
+        return !(r.message == "OK")
+    }
+    false
+}

@@ -1,0 +1,110 @@
+/// Translated from Ghostty terminal/Parser.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "Parser: esc: ESC ( B" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b(0\x1b(Bq")
+    assert codepoints(t, active_at(t, 0, 0)) == [113]
+}
+
+test "Parser: csi: ESC [ H" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[5;5H\x1b[H")
+    assert t.cursor().x == 0 && t.cursor().y == 0
+}
+
+test "Parser: csi: ESC [ 1 ; 4 H" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[1;4H")
+    assert t.cursor().x == 3 && t.cursor().y == 0
+}
+
+test "Parser: csi: SGR colon followed by semicolon" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[5;5H\x1b[48:2m\x1b[H")
+    assert t.cursor().x == 0 && t.cursor().y == 0
+}
+
+test "Parser: csi: SGR ESC [4:3m colon" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[4:3mA")
+    assert style_at(t, active_at(t, 0, 0)).attrs & tsvt.ATTR_UNDERLINE == 0x300
+}
+
+test "Parser: csi: colon for non-m final" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[38:2hA")
+    assert codepoints(t, active_at(t, 0, 0)) == [65]
+}
+
+test "Parser: csi: request mode decrqm" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[?2026$$p")
+    assert replies(mut t) == "\x1b[?2026;2$$y"
+}
+
+test "Parser: csi: change cursor" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[3 q")
+    assert t.cursor().shape == .Underline && t.cursor().blinking
+}
+
+test "Parser: osc: change window title" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]0;abc\x07")
+    assert t.title() == b"abc"
+    feed(mut t, "x")
+    assert plain_string(t) == "x"
+}
+
+test "Parser: osc: change window title (end in esc)" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]0;abc\x1b\\")
+    assert t.title() == b"abc"
+    feed(mut t, "x")
+    assert plain_string(t) == "x"
+}
+
+test "Parser: osc: 112 incomplete sequence" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]12;rgb:ff/00/00\x07")
+    assert t.color(tsvt.ColorSlot.Cursor) == .Some(tsvt.Rgb { r: 255, g: 0, b: 0 })
+    feed(mut t, "\x1b]112\x07")
+    assert t.color(tsvt.ColorSlot.Cursor) == .None
+}
+
+test "Parser: osc: 104 empty" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]4;1;rgb:ff/00/00\x07")
+    assert t.palette(1) == tsvt.Rgb { r: 255, g: 0, b: 0 }
+    feed(mut t, "\x1b]104\x07")
+    assert t.palette(1) == tsvt.color_default_palette()[1]
+}
+
+test "Parser: osc: 105 empty" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]105\x07")
+    assert events(mut t).is_empty()
+    assert replies(mut t) == ""
+    assert t.palette(1) == tsvt.color_default_palette()[1]
+}
+
+test "Parser: csi: too many params" {
+    let t = terminal(80, 24)
+    feed(mut t, std.text.join(["\x1b[", times("1;", 100), "1C"], ""))
+    feed(mut t, "A")
+    assert codepoints(t, active_at(t, 0, 0)) == [65]
+}
+
+test "Parser: csi: sgr beyond our max drops it" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[5;5H")
+    feed(mut t, std.text.join(["\x1b[", times("1;", 25), "2H"], ""))
+    assert t.cursor().x == 4 && t.cursor().y == 4
+}
+
+test "Parser: dcs: too many params" {
+    let t = terminal(80, 24)
+    feed(mut t, std.text.join(["\x1bP6", times(";", 24), "7p\x1b\\A"], ""))
+    assert codepoints(t, active_at(t, 0, 0)) == [65]
+}

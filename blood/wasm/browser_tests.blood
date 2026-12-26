@@ -1,0 +1,223 @@
+/// Tests of what a page sees of a terminal.
+namespace tsvt_wasm
+
+priv fn browser_of(cols: u32, rows: u32, input: str) -> Browser {
+    let b = browser_new(cols, rows, 100, 0xFFFFFF, 0x101010, NO_COLOR, [], b"test")
+    browser_write(mut b, std.bytes.of_str(input))
+    b
+}
+
+/// Row `y` as `pack` writes it.
+priv fn browser_row(mut b: Browser, y: u64) -> buf<u32> {
+    let row = tsvt.Row.new()
+    let scalars = std.buf.new<u32>()
+    let out = std.buf.filled<u32>(b.t.cols() * 6, 0)
+    assert b.t.read_row(b.t.scrollback_rows() + y, mut row)
+    let len = out.len()
+    let count = pack(mut b, row, std.crypto.SipKey.from_bytes([7u8; 16]), mut scalars, mut std.buf.slice_mut(mut out, 0, len))
+    assert count.to_u64() == b.t.cols()
+    out
+}
+
+priv fn browser_test_replies(mut b: Browser) -> str {
+    let out = [0u8; 256]
+    let count = browser_replies(mut b, mut out)
+    std.text.from_utf8_lossy(out[0..count.to_u64()])
+}
+
+test "replies wait until they are read" {
+    let b = browser_of(10, 2, "\x1b[5n\x1b[6n")
+    assert browser_state(b) & STATE_REPLIES != 0
+    let out = [0u8; 4]
+    assert browser_replies(mut b, mut out) == 4
+    assert out[0..4].eq(b"\x1b[0n")
+    let rest = [0u8; 100]
+    assert browser_replies(mut b, mut rest) == 6
+    assert rest[0..6].eq(b"\x1b[1;1R")
+    assert browser_state(b) & STATE_REPLIES == 0
+}
+
+test "a program whose replies nobody reads can still write" {
+    let b = browser_of(10, 2, "")
+    let input = std.bytes.Bytes.new()
+    for _ in 0..50_000 { input.push_str("\x1b[c\x1b[?1$$p") }
+    for _ in 0..3 { browser_write(mut b, input.view_of()) }
+    browser_write(mut b, b"end")
+    assert b.replies.len() <= REPLY_LIMIT && b.replies.len() > REPLY_LIMIT / 2
+    assert browser_row(mut b, 0).get(0) == 'e'
+}
+
+test "the cursor row is drawn again when the cursor leaves it" {
+    let b = browser_of(10, 3, "a")
+    assert browser_update(mut b) == 2
+    b.frame.drawn()
+    assert browser_update(mut b) == 0
+    browser_write(mut b, b"\x1b[3;1H")
+    assert browser_update(mut b) == 1
+    assert b.frame.row_changed(0) && !b.frame.row_changed(1) && b.frame.row_changed(2)
+}
+
+test "a row is drawn again when the cursor in it moves or looks different" {
+    let b = browser_of(10, 3, "ab")
+    for input in ["\x1b[D", "\x1b[?25l", "\x1b[?25h", "\x1b[4 q", "\x1b[3 q"] {
+        let _ = browser_update(mut b)
+        b.frame.drawn()
+        browser_write(mut b, std.bytes.of_str(input))
+        assert browser_update(mut b) == 1
+        assert b.frame.row_changed(0) && !b.frame.row_changed(1)
+    }
+    b.frame.drawn()
+    browser_write(mut b, b"\x1b[1m")
+    assert browser_update(mut b) == 0
+}
+
+test "the same link target has the same number everywhere" {
+    let b = browser_of(12, 2, "\x1b]8;;http://a\x07a\x1b]8;;http://b\x07b\x1b]8;id=1;http://a\x07c\x1b]8;;\x07d")
+    let row = browser_row(mut b, 0)
+    let numbers = [0u32; 4]
+    for x in 0..4 { numbers[x] = row.get(x * 6 + 3) >> 16 }
+    assert numbers[0] != 0 && numbers[1] != 0 && numbers[0] != numbers[1]
+    assert numbers[2] == numbers[0] && numbers[3] == 0
+}
+
+test "an OSC 12 color is a cursor override, a default is not" {
+    let b = browser_new(10, 2, 100, NO_COLOR, NO_COLOR, 0x00FF00, [], b"test")
+    assert browser_cursor_override(b) == NO_COLOR
+    browser_write(mut b, b"\x1b]12;#102030\x07")
+    assert browser_cursor_override(b) == 0x102030
+    browser_write(mut b, b"\x1b]112\x07")
+    assert browser_cursor_override(b) == NO_COLOR
+}
+
+test "black is a color and NO_COLOR keeps the default, also in the palette" {
+    let b = browser_new(10, 2, 100, 0, NO_COLOR, NO_COLOR, [0, NO_COLOR, 0x112233], b"test")
+    let plain = browser_new(10, 2, 100, NO_COLOR, NO_COLOR, NO_COLOR, [], b"test")
+    assert default_color(b.t, true) == 0
+    assert default_color(b.t, false) == default_color(plain.t, false)
+    assert rgb_pack(b.t.palette(0)) == 0
+    assert rgb_pack(b.t.palette(1)) == rgb_pack(plain.t.palette(1))
+    assert rgb_pack(b.t.palette(2)) == 0x112233
+}
+
+test "new default colors replace the old ones, and what the program set stays" {
+    let b = browser_new(10, 2, 100, 0x111111, 0x222222, 0x333333, [0x444444, 0x555555], b"test")
+    let plain = browser_new(10, 2, 100, NO_COLOR, NO_COLOR, NO_COLOR, [], b"test")
+    browser_write(mut b, b"\x1b]11;#abcdef\x07\x1b]4;5;#010203\x07")
+    browser_set_colors(mut b, 0x666666, 0x777777, NO_COLOR, [NO_COLOR, NO_COLOR, 0x888888])
+    assert default_color(b.t, true) == 0x666666
+    assert default_color(b.t, false) == 0xABCDEF
+    assert b.t.color(.Cursor) is .None
+    assert rgb_pack(b.t.palette(0)) == rgb_pack(plain.t.palette(0))
+    assert rgb_pack(b.t.palette(1)) == rgb_pack(plain.t.palette(1))
+    assert rgb_pack(b.t.palette(2)) == 0x888888
+    assert rgb_pack(b.t.palette(5)) == 0x010203
+    browser_write(mut b, b"\x1b]111\x07\x1b]104\x07")
+    assert default_color(b.t, false) == 0x777777
+    assert rgb_pack(b.t.palette(5)) == rgb_pack(plain.t.palette(5))
+}
+
+test "a program that asked hears of a change between a dark and a light background" {
+    let b = browser_new(10, 2, 100, NO_COLOR, 0x101010, NO_COLOR, [], b"test")
+    browser_write(mut b, b"\x1b[?2031h")
+    let _ = browser_test_replies(mut b)
+    browser_set_colors(mut b, NO_COLOR, 0x202020, NO_COLOR, [])
+    assert browser_test_replies(mut b) == ""
+    browser_set_colors(mut b, NO_COLOR, 0xF0F0F0, NO_COLOR, [])
+    assert browser_test_replies(mut b) == "\x1b[?997;2n"
+}
+
+test "mode 2048 reports a new grid and a new cell size at once" {
+    let b = browser_of(10, 4, "\x1b[?2048h")
+    assert browser_test_replies(mut b) == "\x1b[48;4;10;0;0t"
+    browser_set_cell_size(mut b, 8, 16)
+    assert browser_test_replies(mut b) == "\x1b[48;4;10;64;80t"
+    browser_resize(mut b, 12, 5)
+    assert browser_test_replies(mut b) == "\x1b[48;5;12;80;96t"
+    browser_write(mut b, b"\x1b[14t\x1b[16t")
+    assert browser_test_replies(mut b) == "\x1b[4;80;96t\x1b[6;16;8t"
+}
+
+test "a bell is counted until it is taken" {
+    let b = browser_of(10, 2, "\x07\x07a\x07")
+    assert browser_take_bells(mut b) == 3
+    assert browser_take_bells(mut b) == 0
+}
+
+test "the kitty keyboard flags follow the program" {
+    let b = browser_of(10, 2, "\x1b[>5u")
+    assert browser_kitty_flags(b) == 5
+    browser_write(mut b, b"\x1b[<u")
+    assert browser_kitty_flags(b) == 0
+}
+
+test "titles come out in order and only once" {
+    let b = browser_of(10, 2, "\x1b]0;one\x07")
+    browser_write(mut b, b"\x1b]2;two\x07")
+    let out = [0u8; 16]
+    assert browser_take_title(mut b, mut out) == 3 && out[0..3].eq(b"one")
+    assert browser_take_title(mut b, mut out) == 3 && out[0..3].eq(b"two")
+    assert browser_take_title(mut b, mut out) == NO_TITLE
+}
+
+test "a title keeps its characters whole" {
+    let input = std.bytes.Bytes.new()
+    input.push_str("\x1b]0;")
+    for _ in 0..998 { input.push_str("a") }
+    input.push_str("é\x07")
+    let b = browser_of(10, 2, "")
+    browser_write(mut b, input.view_of())
+    let out = [0u8; 1100]
+    assert browser_take_title(mut b, mut out) == 1000
+}
+
+test "the newest 64 titles wait" {
+    let b = browser_of(10, 2, "")
+    for i in 0u64..70 { browser_write(mut b, std.bytes.of_str("\x1b]0;t${i}\x07")) }
+    let out = [0u8; 8]
+    assert browser_take_title(mut b, mut out) == 2 && out[0..2].eq(b"t6")
+    let waiting: u64 = 1
+    while browser_take_title(mut b, mut out) != NO_TITLE { waiting += 1 }
+    assert waiting == 64
+}
+
+test "replies come out in chunks of 256 bytes, extended to the end of a character" {
+    let b = browser_of(10, 2, "")
+    let input = std.bytes.Bytes.new()
+    for _ in 0..255 { input.push_str("a") }
+    input.push_str("é")
+    input.push_str("bbbb")
+    b.replies.push_bytes(input.view_of())
+    let out = [0u8; 300]
+    assert browser_replies(mut b, mut out) == 257
+    assert out[255..257].eq(b"\xC3\xA9")
+    assert browser_replies(mut b, mut out) == 4
+}
+
+test "two titles in one write both come out" {
+    let b = browser_of(10, 2, "\x1b]0;one\x07\x1b]0;two\x07")
+    let out = [0u8; 16]
+    assert browser_take_title(mut b, mut out) == 3 && out[0..3].eq(b"one")
+    assert browser_take_title(mut b, mut out) == 3 && out[0..3].eq(b"two")
+    assert browser_take_title(mut b, mut out) == NO_TITLE
+}
+
+test "replies that fit the page's room are kept when one write overflows it" {
+    let b = browser_of(10, 2, "")
+    let input = std.bytes.Bytes.new()
+    for _ in 0..262_144 { input.push_str("\x1b[6n") }
+    browser_write(mut b, input.view_of())
+    assert b.replies.len() == REPLY_LIMIT
+}
+
+test "replies read in pieces come out in full and in order" {
+    let b = browser_of(10, 2, "")
+    let input = std.bytes.Bytes.new()
+    for _ in 0..2000 { input.push_str("\x1b[6n") }
+    browser_write(mut b, input.view_of())
+    let out = [0u8; 256]
+    let total: u64 = 0
+    for _ in 0..60 {
+        total = total + browser_replies(mut b, mut out).to_u64()
+    }
+    assert total == 12_000
+}

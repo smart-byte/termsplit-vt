@@ -1,0 +1,52 @@
+/// Drawing with damage: the rows that changed since the last frame are drawn again, the others are kept.
+namespace tsvt_examples.damage
+
+/// Text of row `index`, counted from the oldest row kept. Blank cells become spaces.
+fn row_text(t: tsvt.Terminal, index: u64) -> str {
+    let row = tsvt.Row.new()
+    let out = std.bytes.Bytes.new()
+    if !t.read_row(index, mut row) { return "" }
+    for x in 0..row.used {
+        if row.cells.get(x) & tsvt.CELL_WIDTH >= tsvt.WIDTH_TAIL { continue }
+        let scalars = std.buf.new<u32>()
+        t.row_scalars(row, x, mut scalars)
+        if scalars.len() == 0 { out.push_byte(' ') }
+        for i in 0..scalars.len() { out.push_scalar(scalars.get(i)) }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Brings the frame up to date and returns the lines that a viewer would draw: the damage kind, then one
+/// line per drawn row. `drawn` clears the marks, so a row is drawn again only after it changes.
+pub fn draw_frame(mut t: tsvt.Terminal, mut frame: tsvt.Frame) -> str {
+    let damage = t.update(mut frame)
+    let out = std.bytes.Bytes.new()
+    out.push_str(match damage {
+        .Nothing => "nothing"
+        .Rows => "rows"
+        .All => "all"
+    })
+    out.push_byte('\n')
+    for y in 0..t.rows {
+        if !frame.row_changed(y) { continue }
+        out.push_str("${y}: ${row_text(t, t.scrollback_rows() + y)}\n")
+    }
+    frame.drawn()
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Two frames: the first draws every row, the second only the row that the program rewrote.
+pub fn damage_report() -> str {
+    let t = tsvt.Terminal.new(tsvt.Config { cols: 8, rows: 2 })
+    let frame = tsvt.Frame.new()
+    let _ = t.write(std.bytes.of_str("one\r\ntwo"))
+    let first = draw_frame(mut t, mut frame)
+    let _ = t.write(std.bytes.of_str("\x1b[2;1Hdos"))
+    let second = draw_frame(mut t, mut frame)
+    "${first}${second}"
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(std.bytes.of_str(damage_report()))?
+    0
+}

@@ -1,0 +1,69 @@
+/// Base64 codecs for the OSC clipboard, desktop-notification and program protocols.
+namespace tsvt
+
+priv const B64_TABLE: [u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+/// Value of one base64 character, or `None` outside the alphabet.
+priv fn b64_value(c: u8) -> Option<u8> {
+    if c >= 'A' && c <= 'Z' { return .Some(c - 'A') }
+    if c >= 'a' && c <= 'z' { return .Some(c - 'a' + 26) }
+    if c >= '0' && c <= '9' { return .Some(c - '0' + 52) }
+    if c == '+' { return .Some(62) }
+    if c == '/' { return .Some(63) }
+    .None
+}
+
+/// Decodes base64. The padding may be missing; where there is some, it completes a group of four. Returns the bits
+/// that the last character has beyond the data, 0 in what an encoder writes. `None` means damaged text, and the bytes
+/// appended to `out` until then are to be discarded.
+priv fn b64_decode(src: [u8], mut out: std.bytes.Bytes) -> Option<u8> {
+    let end = src.len()
+    if end > 0 && end % 4 == 0 && src[end - 1] == '=' { end -= if src[end - 2] == '=' { 2 } else { 1 } }
+    let i: u64 = 0
+    while i + 4 <= end {
+        let a = b64_value(src[i])?
+        let b = b64_value(src[i + 1])?
+        let c = b64_value(src[i + 2])?
+        let d = b64_value(src[i + 3])?
+        out.push_byte(a << 2 | b >> 4)
+        out.push_byte(b << 4 | c >> 2)
+        out.push_byte(c << 6 | d)
+        i += 4
+    }
+    if i == end { return .Some(0) }
+    if i + 1 == end { return .None }
+    let a = b64_value(src[i])?
+    let b = b64_value(src[i + 1])?
+    out.push_byte(a << 2 | b >> 4)
+    if i + 2 == end { return .Some(b & 0x0f) }
+    let c = b64_value(src[i + 2])?
+    out.push_byte(b << 4 | c >> 2)
+    .Some(c & 0x03)
+}
+
+/// Appends the padded RFC 4648 encoding of `src` to `out`.
+priv fn b64_encode(src: [u8], mut out: std.bytes.Bytes) {
+    let n: u64 = src.len()
+    let i: u64 = 0
+    while i < n {
+        let a = src[i]
+        let has_second = i + 1 < n
+        let second: u8 = if has_second { src[i + 1] } else { 0 }
+        out.push_byte(B64_TABLE[(a >> 2).to_u64()])
+        out.push_byte(B64_TABLE[((a & 0x03) << 4 | second >> 4).to_u64()])
+        if has_second {
+            let has_third = i + 2 < n
+            let third: u8 = if has_third { src[i + 2] } else { 0 }
+            out.push_byte(B64_TABLE[((second & 0x0f) << 2 | third >> 6).to_u64()])
+            if has_third {
+                out.push_byte(B64_TABLE[(third & 0x3f).to_u64()])
+            } else {
+                out.push_byte('=')
+            }
+        } else {
+            out.push_byte('=')
+            out.push_byte('=')
+        }
+        i += 3
+    }
+}

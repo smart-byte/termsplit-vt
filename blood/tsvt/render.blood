@@ -1,0 +1,97 @@
+/// Finding out what a renderer has to draw again.
+///
+/// A row has a revision that changes with its look and moves with it. A `Frame` holds the revisions
+/// one viewer knows, so any number of viewers can follow a terminal at their own pace, and a viewer
+/// recognizes a row that only scrolled.
+namespace tsvt
+
+/// Marks a row of a `Frame` that was not drawn since it changed.
+priv const FRAME_STALE: u64 = 0x8000_0000_0000_0000
+
+/// What one viewer has drawn of a terminal. Begin with `Frame.new`, pass it to `Terminal.update`
+/// before drawing and call `Frame.drawn` afterwards. To show another terminal, begin a new one.
+pub struct Frame {
+    /// The revision of every row, with `FRAME_STALE`.
+    shown: buf<u64>
+    epoch: u64 = 0
+    /// Newest revision at the last update.
+    newest: u64 = 0
+    damage: Damage = .Nothing
+    moved: bool = false
+}
+
+/// How much a viewer has to draw again.
+@derive(Copy, Eq, Show)
+pub enum Damage {
+    Nothing
+    /// The rows for which `Frame.row_changed` is true.
+    Rows
+    /// Everything: the size, a color or the screen changed.
+    All
+}
+
+/// A frame of a viewer that has drawn nothing yet.
+pub fn Frame.new() -> Frame { Frame { shown: std.buf.new<u64>() } }
+
+/// Rows of the screen at the last update.
+pub fn Frame.rows(f: Frame) -> u64 { f.shown.len() }
+
+/// Whether screen row `y` has to be drawn again, which a row beyond `Frame.rows` always has.
+pub fn Frame.row_changed(f: Frame, y: u64) -> bool { f.damage is .All || y >= f.shown.len() || f.shown.get(y) & FRAME_STALE != 0 }
+
+/// Identifies the look of screen row `y`: its content, styles and colors. Rows with equal revisions
+/// look the same. Zero for a row beyond `Frame.rows`.
+pub fn Frame.row_revision(f: Frame, y: u64) -> u64 { if y < f.shown.len() { f.shown.get(y) & ~FRAME_STALE } else { 0 } }
+
+/// Whether a changed row shows what another row showed before, as after scrolling. A viewer that
+/// keeps drawn rows by revision can use them again.
+pub fn Frame.rows_moved(f: Frame) -> bool { f.moved }
+
+/// Has screen row `y` drawn again, for example because the cursor or a selection moved.
+pub fn Frame.mark(mut f: Frame, y: u64) {
+    if y >= f.shown.len() { return }
+    f.shown.set(y, f.shown.get(y) | FRAME_STALE)
+    if f.damage is .Nothing { f.damage = .Rows }
+}
+
+/// Call this after everything that `Terminal.update` reported was drawn.
+pub fn Frame.drawn(mut f: Frame) {
+    if f.damage is .Nothing { return }
+    f.damage = .Nothing
+    f.moved = false
+    for y in 0..f.shown.len() { f.shown.set(y, f.shown.get(y) & ~FRAME_STALE) }
+}
+
+/// Brings `frame` up to date and returns what changed since `Frame.drawn`. The cursor is not part
+/// of it: compare `Terminal.cursor` yourself.
+@overflow(wrap)
+pub fn Terminal.update(mut t: Terminal, mut frame: Frame) -> Damage {
+    if t.screen.history.revisions.len() == 0 { t.screen.history.revisions = std.buf.filled<u64>(t.screen.history.page.lines.len(), 0) }
+    if frame.epoch != t.epoch || frame.shown.len() != t.rows {
+        frame.epoch = t.epoch
+        frame.shown = std.buf.filled<u64>(t.rows, 0)
+        frame.damage = .All
+    }
+    let renew = t.revised != t.epoch
+    t.revised = t.epoch
+    let changed = false
+    for y in 0..t.rows {
+        let line = line_at(t.screen, y)
+        let slot = t.screen.history.base + y
+        if renew || line & ROW_DIRTY != 0 {
+            t.revision += 1
+            t.screen.history.revisions.set(slot, t.revision)
+            line_set(mut t.screen, y, line & ~ROW_DIRTY)
+        }
+        let now = t.screen.history.revisions.get(slot)
+        if frame.shown.get(y) & ~FRAME_STALE != now {
+            // Only a row from somewhere else has a revision that is not new.
+            if now <= frame.newest { frame.moved = true }
+            frame.shown.set(y, now | FRAME_STALE)
+            changed = true
+        }
+    }
+    frame.newest = t.revision
+    if changed && frame.damage is .Nothing { frame.damage = .Rows }
+    frame.damage
+}

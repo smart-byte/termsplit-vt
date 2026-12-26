@@ -1,0 +1,18 @@
+namespace tsvt
+
+test "British set maps only the pound sign position" {
+    assert charset_map(Charset.British, '#') == 0xa3
+    assert charset_map(Charset.British, 'A') == 0x41
+}
+
+test "DEC special graphics maps the line-drawing range" {
+    assert charset_map(Charset.DecSpecial, 0x60) == 0x25c6
+    assert charset_map(Charset.DecSpecial, 0x7e) == 0x00b7
+    assert charset_map(Charset.DecSpecial, 0x7f) == 0x7f
+    assert charset_map(Charset.DecSpecial, 0x5f) == 0x5f
+}
+
+test "ASCII and UTF-8 sets pass every byte through" {
+    assert charset_map(Charset.Ascii, '#') == 0x23
+    assert charset_map(Charset.Utf8, 0xff) == 0xff
+}

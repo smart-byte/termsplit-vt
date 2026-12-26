@@ -1,0 +1,76 @@
+/// Translated from Ghostty terminal/apc/glyph/request.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "apc/glyph/request: support command" {
+    let t = terminal(80, 24)
+    assert kitty_glyph(mut t, "s") == "\x1b_25a1;s;fmt=glyf\x1b\\"
+}
+
+test "apc/glyph/request: query command" {
+    let t = terminal(80, 24)
+    assert kitty_glyph(mut t, "q;cp=E0A0") == "\x1b_25a1;q;cp=e0a0;status=\x1b\\"
+}
+
+test "apc/glyph/request: register command invalid reply falls back to reply=1" {
+    let t = terminal(80, 24)
+    assert kitty_glyph(mut t, "r;cp=e0a0;reply=9;QQ==") == "\x1b_25a1;r;cp=e0a0;status=1;reason=malformed_payload\x1b\\"
+}
+
+test "apc/glyph/request: register command duplicate options use the last value" {
+    let t = terminal(80, 24)
+    assert kitty_glyph(mut t, "r;cp=e0a0;reply=1;reply=2;AAAAAAAAAAAAAA==") == ""
+    assert kitty_glyph_has(t, 0xE0A0)
+}
+
+test "apc/glyph/request: register command rejects missing payload separator" {
+    let t = terminal(80, 24)
+    for body in ["r", "r;cp=e0a0", "r;foo"] {
+        assert kitty_glyph(mut t, body) == ""
+    }
+    assert !kitty_glyph_has(t, 0xE0A0)
+}
+
+test "apc/glyph/request: register decodes glyf payload" {
+    let t = terminal(80, 24)
+    let _ = kitty_glyph(mut t, "r;cp=e0a0;AAAAAAAAAAAAAA==")
+    match t.glyphs() {
+        .Some(g) => match g.get_view(0xE0A0) {
+            .Some(slot) => {
+                assert slot.entry.outline.points.len() == 0
+                assert slot.entry.outline.contours.len() == 0
+            }
+            .None => assert false
+        }
+        .None => assert false
+    }
+}
+
+test "apc/glyph/request: register rejects malformed glyf payload" {
+    let t = terminal(80, 24)
+    assert kitty_glyph(mut t, "r;cp=e0a0;%%%not-base64%%%") == "\x1b_25a1;r;cp=e0a0;status=1;reason=malformed_payload\x1b\\"
+    assert !kitty_glyph_has(t, 0xE0A0)
+}
+
+test "apc/glyph/request: register response without payload" {
+    let t = terminal(80, 24)
+    assert kitty_glyph(mut t, "r;cp=E0A0;status=4;reason=out_of_namespace") == "\x1b_25a1;r;cp=e0a0;status=1;reason=malformed_payload\x1b\\"
+}
+
+test "apc/glyph/request: clear command" {
+    let t = terminal(80, 24)
+    let _ = kitty_glyph(mut t, "r;cp=e0a0;AAAAAAAAAAAAAA==")
+    assert kitty_glyph(mut t, "c;cp=e0a0") == "\x1b_25a1;c;status=0\x1b\\"
+    assert !kitty_glyph_has(t, 0xE0A0)
+}
+
+test "apc/glyph/request: clear command tracks malformed cp presence" {
+    let t = terminal(80, 24)
+    for body in ["c;cp=zz", "c;cp=", "c;cp=200000"] {
+        assert kitty_glyph(mut t, body) == "\x1b_25a1;c;status=1;reason=malformed_payload\x1b\\"
+    }
+}
+
+test "apc/glyph/request: invalid command" {
+    let t = terminal(80, 24)
+    assert kitty_glyph(mut t, "x") == ""
+}

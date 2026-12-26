@@ -1,0 +1,207 @@
+/// Translated from Ghostty terminal/osc/parsers/osc9.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "osc/parsers/osc9: OSC 9: numeric fields reject digit separators" {
+    let evs = osc1_events("\x1b]9;4;1;4_2\x07")
+    assert evs.len() == 1
+    assert evs[0] is .Progress { state: 1, value: .None }
+}
+
+test "osc/parsers/osc9: OSC 9: show desktop notification" {
+    let evs = osc1_events("\x1b]9;Hello world\x07")
+    assert evs.len() == 1
+    assert evs[0] is .Notification { title, body } && title.len() == 0 && std.text.from_utf8_lossy(body.view_of()) == "Hello world"
+}
+
+test "osc/parsers/osc9: OSC 9: show single character desktop notification" {
+    let evs = osc1_events("\x1b]9;H\x07")
+    assert evs.len() == 1
+    assert evs[0] is .Notification { title, body } && title.len() == 0 && std.text.from_utf8_lossy(body.view_of()) == "H"
+}
+
+test "osc/parsers/osc9: OSC 9;1: conemu sleep -> desktop notification 1" {
+    let evs = osc1_events("\x1b]9;1\x07")
+    assert evs.len() == 1
+    assert evs[0] is .Notification { body, .. } && std.text.from_utf8_lossy(body.view_of()) == "1"
+}
+
+test "osc/parsers/osc9: OSC 9;1: conemu sleep -> desktop notification 2" {
+    let evs = osc1_events("\x1b]9;1a\x07")
+    assert evs.len() == 1
+    assert evs[0] is .Notification { body, .. } && std.text.from_utf8_lossy(body.view_of()) == "1a"
+}
+
+test "osc/parsers/osc9: OSC 9;2: ConEmu message box invalid input" {
+    let evs = osc1_events("\x1b]9;2\x07")
+    assert evs.len() == 1
+    assert evs[0] is .Notification { body, .. } && std.text.from_utf8_lossy(body.view_of()) == "2"
+}
+
+test "osc/parsers/osc9: OSC 9;2: message box -> desktop notification 1" {
+    let evs = osc1_events("\x1b]9;2\x07")
+    assert evs.len() == 1
+    assert evs[0] is .Notification { body, .. } && std.text.from_utf8_lossy(body.view_of()) == "2"
+}
+
+test "osc/parsers/osc9: OSC 9;2: message box -> desktop notification 2" {
+    let evs = osc1_events("\x1b]9;2a\x07")
+    assert evs.len() == 1
+    assert evs[0] is .Notification { body, .. } && std.text.from_utf8_lossy(body.view_of()) == "2a"
+}
+
+test "osc/parsers/osc9: OSC 9;3: change tab title -> desktop notification 1" {
+    let evs = osc1_events("\x1b]9;3\x07")
+    assert evs.len() == 1
+    assert evs[0] is .Notification { body, .. } && std.text.from_utf8_lossy(body.view_of()) == "3"
+}
+
+test "osc/parsers/osc9: OSC 9;3: message box -> desktop notification 2" {
+    let evs = osc1_events("\x1b]9;3a\x07")
+    assert evs.len() == 1
+    assert evs[0] is .Notification { body, .. } && std.text.from_utf8_lossy(body.view_of()) == "3a"
+}
+
+test "osc/parsers/osc9: OSC 9;4: ConEmu progress set" {
+    let evs = osc1_events("\x1b]9;4;1;100\x07")
+    assert evs.len() == 1
+    assert evs[0] is .Progress { state, value } && state == 1 && value == .Some(100)
+}
+
+test "osc/parsers/osc9: OSC 9;4: ConEmu progress set overflow" {
+    let evs = osc1_events("\x1b]9;4;1;900\x07")
+    assert evs[0] is .Progress { state, value } && state == 1 && value == .Some(100)
+}
+
+test "osc/parsers/osc9: OSC 9;4: ConEmu progress set single digit" {
+    let evs = osc1_events("\x1b]9;4;1;9\x07")
+    assert evs[0] is .Progress { state, value } && state == 1 && value == .Some(9)
+}
+
+test "osc/parsers/osc9: OSC 9;4: ConEmu progress set double digit" {
+    let evs = osc1_events("\x1b]9;4;1;94\x07")
+    assert evs[0] is .Progress { state, value } && state == 1 && value == .Some(94)
+}
+
+test "osc/parsers/osc9: OSC 9;4: ConEmu progress set extra semicolon ignored" {
+    let evs = osc1_events("\x1b]9;4;1;100\x07")
+    assert evs[0] is .Progress { state, value } && state == 1 && value == .Some(100)
+}
+
+test "osc/parsers/osc9: OSC 9;4: ConEmu progress remove with no progress" {
+    let evs = osc1_events("\x1b]9;4;0;\x07")
+    assert evs[0] is .Progress { state, value } && state == 0 && value == .None
+}
+
+test "osc/parsers/osc9: OSC 9;4: ConEmu progress remove with double semicolon" {
+    let evs = osc1_events("\x1b]9;4;0;;\x07")
+    assert evs[0] is .Progress { state, value } && state == 0 && value == .None
+}
+
+test "osc/parsers/osc9: OSC 9;4: ConEmu progress remove ignores progress" {
+    let evs = osc1_events("\x1b]9;4;0;100\x07")
+    assert evs[0] is .Progress { state, value } && state == 0 && value == .None
+}
+
+test "osc/parsers/osc9: OSC 9;4: ConEmu progress remove extra semicolon" {
+    let evs = osc1_events("\x1b]9;4;0;100;\x07")
+    assert evs[0] is .Progress { state, .. } && state == 0
+}
+
+test "osc/parsers/osc9: OSC 9;4: ConEmu progress error" {
+    let evs = osc1_events("\x1b]9;4;2\x07")
+    assert evs[0] is .Progress { state, value } && state == 2 && value == .None
+}
+
+test "osc/parsers/osc9: OSC 9;4: ConEmu progress error with progress" {
+    let evs = osc1_events("\x1b]9;4;2;100\x07")
+    assert evs[0] is .Progress { state, value } && state == 2 && value == .Some(100)
+}
+
+test "osc/parsers/osc9: OSC 9;4: progress pause" {
+    let evs = osc1_events("\x1b]9;4;4\x07")
+    assert evs[0] is .Progress { state, value } && state == 4 && value == .None
+}
+
+test "osc/parsers/osc9: OSC 9;4: ConEmu progress pause with progress" {
+    let evs = osc1_events("\x1b]9;4;4;100\x07")
+    assert evs[0] is .Progress { state, value } && state == 4 && value == .Some(100)
+}
+
+test "osc/parsers/osc9: OSC 9;4: progress -> desktop notification 1" {
+    let evs = osc1_events("\x1b]9;4\x07")
+    assert evs[0] is .Notification { body, .. } && std.text.from_utf8_lossy(body.view_of()) == "4"
+}
+
+test "osc/parsers/osc9: OSC 9;4: progress -> desktop notification 2" {
+    let evs = osc1_events("\x1b]9;4;\x07")
+    assert evs[0] is .Notification { body, .. } && std.text.from_utf8_lossy(body.view_of()) == "4;"
+}
+
+test "osc/parsers/osc9: OSC 9;4: progress -> desktop notification 3" {
+    let evs = osc1_events("\x1b]9;4;5\x07")
+    assert evs[0] is .Notification { body, .. } && std.text.from_utf8_lossy(body.view_of()) == "4;5"
+}
+
+test "osc/parsers/osc9: OSC 9;4: progress -> desktop notification 4" {
+    let evs = osc1_events("\x1b]9;4;5a\x07")
+    assert evs[0] is .Notification { body, .. } && std.text.from_utf8_lossy(body.view_of()) == "4;5a"
+}
+
+test "osc/parsers/osc9: OSC: 9;6: ConEmu guimacro 3 incomplete -> desktop notification" {
+    let evs = osc1_events("\x1b]9;6\x07")
+    assert evs[0] is .Notification { body, .. } && std.text.from_utf8_lossy(body.view_of()) == "6"
+}
+
+test "osc/parsers/osc9: OSC: 9;7: ConEmu run process incomplete -> desktop notification" {
+    let evs = osc1_events("\x1b]9;7\x07")
+    assert evs[0] is .Notification { body, .. } && std.text.from_utf8_lossy(body.view_of()) == "7"
+}
+
+test "osc/parsers/osc9: OSC: 9;8: ConEmu output environment variable incomplete -> desktop notification" {
+    let evs = osc1_events("\x1b]9;8\x07")
+    assert evs[0] is .Notification { body, .. } && std.text.from_utf8_lossy(body.view_of()) == "8"
+}
+
+test "osc/parsers/osc9: OSC: 9;9: ConEmu set current working directory" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]9;9;ab\x07")
+    assert std.text.from_utf8_lossy(t.working_directory()) == "ab"
+    assert events(mut t).len() == 1
+}
+
+test "osc/parsers/osc9: OSC: 9;9: ConEmu set current working directory incomplete -> desktop notification" {
+    let evs = osc1_events("\x1b]9;9\x07")
+    assert evs[0] is .Notification { body, .. } && std.text.from_utf8_lossy(body.view_of()) == "9"
+}
+
+test "osc/parsers/osc9: OSC: 9;10: ConEmu xterm keyboard and output emulation 6" {
+    let evs = osc1_events("\x1b]9;10;4\x07")
+    assert evs[0] is .Notification { body, .. } && std.text.from_utf8_lossy(body.view_of()) == "10;4"
+}
+
+test "osc/parsers/osc9: OSC: 9;10: ConEmu xterm keyboard and output emulation 7" {
+    let evs = osc1_events("\x1b]9;10;\x07")
+    assert evs[0] is .Notification { body, .. } && std.text.from_utf8_lossy(body.view_of()) == "10;"
+}
+
+test "osc/parsers/osc9: OSC: 9;10: ConEmu xterm keyboard and output emulation 8" {
+    let evs = osc1_events("\x1b]9;10;abc\x07")
+    assert evs[0] is .Notification { body, .. } && std.text.from_utf8_lossy(body.view_of()) == "10;abc"
+}
+
+test "osc/parsers/osc9: OSC: 9;11: ConEmu comment incomplete -> desktop notification" {
+    let evs = osc1_events("\x1b]9;11\x07")
+    assert evs[0] is .Notification { body, .. } && std.text.from_utf8_lossy(body.view_of()) == "11"
+}
+
+test "osc/parsers/osc9: OSC: 9;12: ConEmu mark prompt start 1" {
+    let evs = osc1_events("\x1b]9;12\x07")
+    assert evs.len() == 1
+    assert evs[0] is .Prompt(p) && p.mark == tsvt.PromptMark.PromptStart
+}
+
+test "osc/parsers/osc9: OSC: 9;12: ConEmu mark prompt start 2" {
+    let evs = osc1_events("\x1b]9;12;abc\x07")
+    assert evs.len() == 1
+    assert evs[0] is .Prompt(p) && p.mark == tsvt.PromptMark.PromptStart
+}

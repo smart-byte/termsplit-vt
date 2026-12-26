@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>@termsplit/terminal · Basic WASM + WebGPU example</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font:
+          16px system-ui,
+          sans-serif;
+        background: #0c0d0f;
+        color: #e6e3dc;
+      }
+      body {
+        display: grid;
+        min-height: 100svh;
+        place-items: center;
+        margin: 0;
+      }
+      main {
+        box-sizing: border-box;
+        max-width: 100vw;
+        padding: 1rem;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 0.75rem;
+        padding: 0 0 1rem;
+      }
+      h1 {
+        font-size: 1.1rem;
+        font-weight: 580;
+        margin: 0 auto 0 0;
+      }
+      #renderer {
+        color: #eda78d;
+        font: 13px monospace;
+      }
+      #terminal {
+        background: #111317;
+        padding: 1.25rem;
+        border: 1px solid #ffffff20;
+        border-radius: 14px;
+        overflow-x: auto;
+      }
+      button {
+        padding: 0.45rem 0.85rem;
+        border-radius: 2rem;
+        background: #f7f5ef;
+        color: #111317;
+        border: none;
+        font-weight: 550;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>TermSplit VT</h1>
+        <span id="renderer">Starting…</span>
+        <button id="toggle">Switch renderer</button>
+        <button id="clear">Clear</button>
+      </header>
+      <div id="terminal"></div>
+      <noscript>Enable JavaScript to run the terminal.</noscript>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

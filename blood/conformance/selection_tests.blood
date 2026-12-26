@@ -1,0 +1,199 @@
+/// Translated from Ghostty terminal/Selection.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "Selection: adjust right" {
+    let t = terminal_with(10, 10, 0)
+    print(mut t, "A1234\nB5678\nC1234\nD5678")
+    assert t.selection_adjust(select_range(screen_at(t, 5, 1), screen_at(t, 3, 3)), .Right) == select_range(screen_at(t, 5, 1), screen_at(t, 4, 3))
+    assert t.selection_adjust(select_range(screen_at(t, 4, 1), screen_at(t, 4, 2)), .Right) == select_range(screen_at(t, 4, 1), screen_at(t, 0, 3))
+    assert t.selection_adjust(select_range(screen_at(t, 5, 1), screen_at(t, 4, 3)), .Right) == select_range(screen_at(t, 5, 1), screen_at(t, 4, 3))
+}
+
+test "Selection: adjust left" {
+    let t = terminal_with(10, 10, 0)
+    print(mut t, "A1234\nB5678\nC1234\nD5678")
+    assert t.selection_adjust(select_range(screen_at(t, 5, 1), screen_at(t, 3, 3)), .Left) == select_range(screen_at(t, 5, 1), screen_at(t, 2, 3))
+    assert t.selection_adjust(select_range(screen_at(t, 5, 1), screen_at(t, 0, 3)), .Left) == select_range(screen_at(t, 5, 1), screen_at(t, 4, 2))
+}
+
+test "Selection: adjust left skips blanks" {
+    let t = terminal_with(10, 10, 0)
+    print(mut t, "A1234\nB5678\nC12\nD56")
+    assert t.selection_adjust(select_range(screen_at(t, 5, 1), screen_at(t, 4, 3)), .Left) == select_range(screen_at(t, 5, 1), screen_at(t, 2, 3))
+    assert t.selection_adjust(select_range(screen_at(t, 5, 1), screen_at(t, 0, 3)), .Left) == select_range(screen_at(t, 5, 1), screen_at(t, 2, 2))
+}
+
+test "Selection: adjust up" {
+    let t = terminal_with(10, 10, 0)
+    print(mut t, "A\nB\nC\nD\nE")
+    assert t.selection_adjust(select_range(screen_at(t, 5, 1), screen_at(t, 3, 3)), .Up) == select_range(screen_at(t, 5, 1), screen_at(t, 3, 2))
+    assert t.selection_adjust(select_range(screen_at(t, 5, 1), screen_at(t, 3, 0)), .Up) == select_range(screen_at(t, 5, 1), screen_at(t, 0, 0))
+}
+
+test "Selection: adjust down" {
+    let t = terminal_with(10, 10, 0)
+    print(mut t, "A\nB\nC\nD\nE")
+    assert t.selection_adjust(select_range(screen_at(t, 5, 1), screen_at(t, 3, 3)), .Down) == select_range(screen_at(t, 5, 1), screen_at(t, 3, 4))
+    assert t.selection_adjust(select_range(screen_at(t, 4, 1), screen_at(t, 3, 4)), .Down) == select_range(screen_at(t, 4, 1), screen_at(t, 9, 4))
+}
+
+test "Selection: adjust down with not full screen" {
+    let t = terminal_with(10, 10, 0)
+    print(mut t, "A\nB\nC")
+    assert t.selection_adjust(select_range(screen_at(t, 4, 1), screen_at(t, 3, 2)), .Down) == select_range(screen_at(t, 4, 1), screen_at(t, 9, 2))
+}
+
+test "Selection: adjust home" {
+    let t = terminal_with(10, 10, 0)
+    print(mut t, "A\nB\nC")
+    assert t.selection_adjust(select_range(screen_at(t, 4, 1), screen_at(t, 1, 2)), .Home) == select_range(screen_at(t, 4, 1), screen_at(t, 0, 0))
+}
+
+test "Selection: adjust end with not full screen" {
+    let t = terminal_with(10, 10, 0)
+    print(mut t, "A\nB\nC")
+    assert t.selection_adjust(select_range(screen_at(t, 4, 0), screen_at(t, 1, 1)), .End) == select_range(screen_at(t, 4, 0), screen_at(t, 9, 2))
+}
+
+test "Selection: adjust beginning of line" {
+    let t = terminal_with(8, 10, 0)
+    print(mut t, "A12 B34\nC12 D34")
+    assert t.selection_adjust(select_range(screen_at(t, 5, 1), screen_at(t, 5, 1)), .BeginningOfLine) == select_range(screen_at(t, 5, 1), screen_at(t, 0, 1))
+    assert t.selection_adjust(select_range(screen_at(t, 5, 1), screen_at(t, 0, 1)), .BeginningOfLine) == select_range(screen_at(t, 5, 1), screen_at(t, 0, 1))
+    assert t.selection_adjust(select_range(screen_at(t, 0, 1), screen_at(t, 5, 1)), .BeginningOfLine) == select_range(screen_at(t, 0, 1), screen_at(t, 0, 1))
+}
+
+test "Selection: adjust end of line" {
+    let t = terminal_with(8, 10, 0)
+    print(mut t, "A12 B34\nC12 D34")
+    assert t.selection_adjust(select_range(screen_at(t, 1, 0), screen_at(t, 1, 0)), .EndOfLine) == select_range(screen_at(t, 1, 0), screen_at(t, 7, 0))
+    assert t.selection_adjust(select_range(screen_at(t, 1, 0), screen_at(t, 7, 0)), .EndOfLine) == select_range(screen_at(t, 1, 0), screen_at(t, 7, 0))
+    assert t.selection_adjust(select_range(screen_at(t, 7, 0), screen_at(t, 1, 0)), .EndOfLine) == select_range(screen_at(t, 7, 0), screen_at(t, 7, 0))
+}
+
+test "Selection: order, standard" {
+    let t = terminal_with(100, 100, 1)
+    assert select_range(screen_at(t, 2, 1), screen_at(t, 2, 2)).order() == tsvt.SelectionOrder.Forward
+    assert select_range(screen_at(t, 2, 2), screen_at(t, 2, 1)).order() == tsvt.SelectionOrder.Reverse
+    assert select_range(screen_at(t, 2, 1), screen_at(t, 3, 1)).order() == tsvt.SelectionOrder.Forward
+    assert select_range(screen_at(t, 2, 1), screen_at(t, 2, 1)).order() == tsvt.SelectionOrder.Forward
+    assert select_range(screen_at(t, 2, 1), screen_at(t, 1, 1)).order() == tsvt.SelectionOrder.Reverse
+}
+
+test "Selection: rectangle corners clamp across mixed-width pages" {
+    let t = terminal_with(4, 2, 0)
+    let sel = select_rect(screen_at(t, 3, 0), screen_at(t, 1, 1))
+    assert sel.order() == tsvt.SelectionOrder.MirroredForward
+    assert sel.bottom_right(2) == screen_at(t, 1, 1)
+}
+
+test "Selection: order, rectangle" {
+    let t = terminal_with(100, 100, 1)
+    assert select_rect(screen_at(t, 1, 1), screen_at(t, 2, 2)).order() == tsvt.SelectionOrder.Forward
+    assert select_rect(screen_at(t, 2, 2), screen_at(t, 1, 1)).order() == tsvt.SelectionOrder.Reverse
+    assert select_rect(screen_at(t, 3, 1), screen_at(t, 1, 3)).order() == tsvt.SelectionOrder.MirroredForward
+    assert select_rect(screen_at(t, 1, 3), screen_at(t, 3, 1)).order() == tsvt.SelectionOrder.MirroredReverse
+    assert select_rect(screen_at(t, 1, 1), screen_at(t, 3, 1)).order() == tsvt.SelectionOrder.Forward
+    assert select_rect(screen_at(t, 3, 1), screen_at(t, 1, 1)).order() == tsvt.SelectionOrder.Reverse
+    assert select_rect(screen_at(t, 2, 1), screen_at(t, 2, 3)).order() == tsvt.SelectionOrder.Forward
+    assert select_rect(screen_at(t, 2, 3), screen_at(t, 2, 1)).order() == tsvt.SelectionOrder.Reverse
+    assert select_rect(screen_at(t, 1, 1), screen_at(t, 1, 1)).order() == tsvt.SelectionOrder.Forward
+}
+
+test "Selection: topLeft" {
+    let t = terminal_with(10, 10, 0)
+    assert select_range(screen_at(t, 1, 1), screen_at(t, 3, 1)).top_left(10) == screen_at(t, 1, 1)
+    assert select_range(screen_at(t, 3, 1), screen_at(t, 1, 1)).top_left(10) == screen_at(t, 1, 1)
+    assert select_rect(screen_at(t, 1, 1), screen_at(t, 3, 1)).top_left(10) == screen_at(t, 1, 1)
+    assert select_rect(screen_at(t, 3, 1), screen_at(t, 1, 1)).top_left(10) == screen_at(t, 1, 1)
+    assert select_rect(screen_at(t, 3, 1), screen_at(t, 1, 3)).top_left(10) == screen_at(t, 1, 1)
+    assert select_rect(screen_at(t, 1, 3), screen_at(t, 3, 1)).top_left(10) == screen_at(t, 1, 1)
+}
+
+test "Selection: bottomRight" {
+    let t = terminal_with(10, 10, 0)
+    assert select_range(screen_at(t, 1, 1), screen_at(t, 3, 1)).bottom_right(10) == screen_at(t, 3, 1)
+    assert select_range(screen_at(t, 3, 1), screen_at(t, 1, 1)).bottom_right(10) == screen_at(t, 3, 1)
+    assert select_rect(screen_at(t, 3, 1), screen_at(t, 1, 3)).bottom_right(10) == screen_at(t, 3, 3)
+    assert select_rect(screen_at(t, 1, 3), screen_at(t, 3, 1)).bottom_right(10) == screen_at(t, 3, 3)
+}
+
+test "Selection: ordered" {
+    let t = terminal_with(10, 10, 0)
+    let sel = select_range(screen_at(t, 1, 1), screen_at(t, 3, 1))
+    assert sel.normal(10) == sel
+    let reverse = select_range(screen_at(t, 3, 1), screen_at(t, 1, 1))
+    assert reverse.normal(10) == select_range(screen_at(t, 1, 1), screen_at(t, 3, 1))
+    let mirrored = select_rect(screen_at(t, 3, 1), screen_at(t, 1, 3))
+    assert mirrored.normal(10) == select_rect(screen_at(t, 1, 1), screen_at(t, 3, 3))
+    let mirrored_reverse = select_rect(screen_at(t, 1, 3), screen_at(t, 3, 1))
+    assert mirrored_reverse.normal(10) == select_rect(screen_at(t, 1, 1), screen_at(t, 3, 3))
+}
+
+test "Selection: contains" {
+    let t = terminal_with(10, 10, 0)
+    let sel = select_range(screen_at(t, 5, 1), screen_at(t, 3, 2))
+    assert sel.contains(screen_at(t, 6, 1), 10)
+    assert sel.contains(screen_at(t, 1, 2), 10)
+    assert !sel.contains(screen_at(t, 1, 1), 10)
+    assert !sel.contains(screen_at(t, 5, 2), 10)
+    let reverse = select_range(screen_at(t, 3, 2), screen_at(t, 5, 1))
+    assert reverse.contains(screen_at(t, 6, 1), 10)
+    assert reverse.contains(screen_at(t, 1, 2), 10)
+    assert !reverse.contains(screen_at(t, 1, 1), 10)
+    assert !reverse.contains(screen_at(t, 5, 2), 10)
+    let line = select_range(screen_at(t, 5, 1), screen_at(t, 8, 1))
+    assert line.contains(screen_at(t, 6, 1), 10)
+    assert !line.contains(screen_at(t, 2, 1), 10)
+    assert !line.contains(screen_at(t, 9, 1), 10)
+}
+
+test "Selection: contains, rectangle" {
+    let t = terminal_with(15, 15, 0)
+    let sel = select_rect(screen_at(t, 3, 3), screen_at(t, 7, 9))
+    assert sel.contains(screen_at(t, 5, 6), 15)
+    assert sel.contains(screen_at(t, 3, 6), 15)
+    assert sel.contains(screen_at(t, 7, 6), 15)
+    assert sel.contains(screen_at(t, 5, 3), 15)
+    assert sel.contains(screen_at(t, 5, 9), 15)
+    assert !sel.contains(screen_at(t, 5, 2), 15)
+    assert !sel.contains(screen_at(t, 5, 10), 15)
+    assert !sel.contains(screen_at(t, 2, 6), 15)
+    assert !sel.contains(screen_at(t, 8, 6), 15)
+    assert !sel.contains(screen_at(t, 8, 3), 15)
+    assert !sel.contains(screen_at(t, 2, 9), 15)
+    let reverse = select_rect(screen_at(t, 7, 9), screen_at(t, 3, 3))
+    assert reverse.contains(screen_at(t, 5, 6), 15)
+    assert reverse.contains(screen_at(t, 3, 6), 15)
+    assert reverse.contains(screen_at(t, 7, 6), 15)
+    assert reverse.contains(screen_at(t, 5, 3), 15)
+    assert reverse.contains(screen_at(t, 5, 9), 15)
+    assert !reverse.contains(screen_at(t, 5, 2), 15)
+    assert !reverse.contains(screen_at(t, 5, 10), 15)
+    assert !reverse.contains(screen_at(t, 2, 6), 15)
+    assert !reverse.contains(screen_at(t, 8, 6), 15)
+    assert !reverse.contains(screen_at(t, 8, 3), 15)
+    assert !reverse.contains(screen_at(t, 2, 9), 15)
+    let line = select_rect(screen_at(t, 5, 1), screen_at(t, 10, 1))
+    assert line.contains(screen_at(t, 6, 1), 15)
+    assert !line.contains(screen_at(t, 2, 1), 15)
+    assert !line.contains(screen_at(t, 12, 1), 15)
+}
+
+test "Selection: containedRow" {
+    let t = terminal_with(10, 5, 0)
+    let sel = select_range(screen_at(t, 5, 1), screen_at(t, 3, 3))
+    assert t.selection_columns(sel, screen_at(t, 0, 4).row) == .None
+    assert t.selection_columns(sel, screen_at(t, 0, 1).row) == .Some(tsvt.SelectedColumns { first: 5, last: 9 })
+    assert t.selection_columns(sel, screen_at(t, 0, 3).row) == .Some(tsvt.SelectedColumns { first: 0, last: 3 })
+    assert t.selection_columns(sel, screen_at(t, 0, 2).row) == .Some(tsvt.SelectedColumns { first: 0, last: 9 })
+    let rect = select_rect(screen_at(t, 3, 1), screen_at(t, 6, 3))
+    assert t.selection_columns(rect, screen_at(t, 0, 4).row) == .None
+    assert t.selection_columns(rect, screen_at(t, 0, 1).row) == .Some(tsvt.SelectedColumns { first: 3, last: 6 })
+    assert t.selection_columns(rect, screen_at(t, 0, 3).row) == .Some(tsvt.SelectedColumns { first: 3, last: 6 })
+    assert t.selection_columns(rect, screen_at(t, 0, 2).row) == .Some(tsvt.SelectedColumns { first: 3, last: 6 })
+    let single = select_range(screen_at(t, 2, 1), screen_at(t, 6, 1))
+    assert t.selection_columns(single, screen_at(t, 0, 0).row) == .None
+    assert t.selection_columns(single, screen_at(t, 0, 2).row) == .None
+    assert t.selection_columns(single, screen_at(t, 0, 1).row) == .Some(tsvt.SelectedColumns { first: 2, last: 6 })
+}

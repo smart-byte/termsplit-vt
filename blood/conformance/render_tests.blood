@@ -1,0 +1,637 @@
+/// Translated from Ghostty terminal/render.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "render: styled" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b#8")
+    let frame = tsvt.Frame.new()
+    let _ = t.update(mut frame)
+    assert plain_string(t) == filled_rows(times("E", 80), 24)
+}
+
+test "render: basic text" {
+    let t = terminal(10, 3)
+    feed(mut t, "ABCD")
+    let frame = tsvt.Frame.new()
+    let _ = t.update(mut frame)
+    assert frame.rows() == 3
+    assert codepoints(t, active_at(t, 0, 0)) == [65]
+    assert codepoints(t, active_at(t, 1, 0)) == [66]
+    assert codepoints(t, active_at(t, 2, 0)) == [67]
+    assert codepoints(t, active_at(t, 3, 0)) == [68]
+    assert codepoints(t, active_at(t, 4, 0)).len() == 0
+}
+
+test "render: styled text" {
+    let t = terminal(10, 3)
+    feed(mut t, "\x1b[1mA")
+    feed(mut t, "\x1b[0;3mB")
+    feed(mut t, "\x1b[0;4mC")
+    let frame = tsvt.Frame.new()
+    let _ = t.update(mut frame)
+    assert frame.rows() == 3
+    assert codepoints(t, active_at(t, 0, 0)) == [65]
+    assert (style_at(t, active_at(t, 0, 0)).attrs & tsvt.ATTR_BOLD) != 0
+    assert codepoints(t, active_at(t, 1, 0)) == [66]
+    assert (style_at(t, active_at(t, 1, 0)).attrs & tsvt.ATTR_BOLD) == 0
+    assert (style_at(t, active_at(t, 1, 0)).attrs & tsvt.ATTR_ITALIC) != 0
+    assert codepoints(t, active_at(t, 2, 0)) == [67]
+    assert codepoints(t, active_at(t, 3, 0)).len() == 0
+}
+
+/// A viewer that redraws only the rows that `Frame` reports must hold, after every update, the
+/// same rows as a viewer that reads all of them. A viewport above the bottom is read at its
+/// offset; its rows are reused only while the offset, the scrollback and the screen rows they show
+/// are unchanged, so the dirty flags of scrolled frames are compared as well.
+test "render: incremental updates match full rebuild" {
+    let t = tsvt.Terminal.new(tsvt.Config { cols: 20, rows: 8, scrollback_bytes: 500 })
+    let rng = RenderRng { state: 0xB0BA_CAFE }
+    let frame = tsvt.Frame.new()
+    let drawn: Vec<str> = []
+    let offset: u64 = 0
+    let shown: u64 = 0
+    let shown_kept: u64 = 0
+    let shown_first: u64 = 0
+    let step: u64 = 0
+    let checked: u64 = 0
+    while step < 300 {
+        let ops = 1 + rng.below(6)
+        for k in 0..ops { render_random_op(mut t, mut rng) }
+        let r = rng.below(10)
+        if r == 0 {
+            offset += 3
+        } else if r == 1 {
+            offset = if offset >= 2 { offset - 2 } else { 0 }
+        } else if r == 2 {
+            offset = 0
+        } else if r == 3 {
+            offset = t.scrollback_rows()
+        }
+        if offset > t.scrollback_rows() { offset = t.scrollback_rows() }
+
+        let kept = t.scrollback_rows()
+        let first = t.first_row()
+        let _ = t.update(mut frame)
+        let moved = offset != shown
+        let same_view = kept == shown_kept && first == shown_first
+        let next: Vec<str> = []
+        for y in 0..t.rows() {
+            let index = kept - offset + y
+            let reusable = if offset == 0 {
+                !moved && !frame.row_changed(y)
+            } else {
+                !moved && same_view && (index < kept || !frame.row_changed(index - kept))
+            }
+            if reusable {
+                next.push(drawn[y].clone())
+            } else {
+                next.push(render_row_snapshot(t, index))
+            }
+        }
+        drawn = next
+        frame.drawn()
+        shown = offset
+        shown_kept = kept
+        shown_first = first
+        for y in 0..t.rows() {
+            assert drawn[y] == render_row_snapshot(t, kept - offset + y)
+            checked += 1
+        }
+        step += 1
+    }
+    assert step == 300 && checked == 2400
+}
+
+test "render: begin and end update" {
+    let t = terminal(10, 3)
+    feed(mut t, "\x1b[1mAB")
+    feed(mut t, "\x1b[0;3mC")
+    let frame = tsvt.Frame.new()
+    let _ = t.update(mut frame)
+    assert (style_at(t, active_at(t, 0, 0)).attrs & tsvt.ATTR_BOLD) != 0
+    assert (style_at(t, active_at(t, 1, 0)).attrs & tsvt.ATTR_BOLD) != 0
+    assert (style_at(t, active_at(t, 2, 0)).attrs & tsvt.ATTR_ITALIC) != 0
+}
+
+test "render: endUpdate skips unchanged style runs" {
+    let t = terminal(10, 3)
+    feed(mut t, "\x1b[1mAB")
+    let frame = tsvt.Frame.new()
+    let _ = t.update(mut frame)
+    assert (style_at(t, active_at(t, 0, 0)).attrs & tsvt.ATTR_BOLD) != 0
+    feed(mut t, "\x1b[1;1H\x1b[1mXY")
+    let _ = t.update(mut frame)
+    assert codepoints(t, active_at(t, 0, 0)) == [88]
+    assert (style_at(t, active_at(t, 0, 0)).attrs & tsvt.ATTR_BOLD) != 0
+    assert (style_at(t, active_at(t, 1, 0)).attrs & tsvt.ATTR_BOLD) != 0
+    feed(mut t, "\x1b[1;1H\x1b[0;3mZW")
+    let _ = t.update(mut frame)
+    assert codepoints(t, active_at(t, 0, 0)) == [90]
+    assert (style_at(t, active_at(t, 0, 0)).attrs & tsvt.ATTR_BOLD) == 0
+    assert (style_at(t, active_at(t, 0, 0)).attrs & tsvt.ATTR_ITALIC) != 0
+}
+
+test "render: bg color cells" {
+    let t = terminal(10, 3)
+    feed(mut t, "\x1b[1mA\x1b[48;5;1m\x1b[K")
+    let frame = tsvt.Frame.new()
+    let _ = t.update(mut frame)
+    assert codepoints(t, active_at(t, 0, 0)) == [65]
+    assert (style_at(t, active_at(t, 0, 0)).attrs & tsvt.ATTR_BOLD) != 0
+    for x in 1..10 {
+        assert codepoints(t, active_at(t, x, 0)).len() == 0
+        assert render_cell_bg(t, active_at(t, x, 0)) == (tsvt.COLOR_PALETTE | 1)
+    }
+}
+
+test "render: grapheme" {
+    let t = terminal(10, 3)
+    feed(mut t, "A")
+    feed(mut t, "👨‍")
+    let frame = tsvt.Frame.new()
+    let _ = t.update(mut frame)
+    assert frame.rows() == 3
+    assert codepoints(t, active_at(t, 0, 0)) == [65]
+    assert codepoints(t, active_at(t, 1, 0)) == [0x1F468, 0x200D]
+    assert width_at(t, active_at(t, 1, 0)) == tsvt.WIDTH_WIDE
+    assert codepoints(t, active_at(t, 2, 0)).len() == 0
+    assert width_at(t, active_at(t, 2, 0)) == tsvt.WIDTH_TAIL
+}
+
+test "render: grapheme runs" {
+    let t = terminal(10, 2)
+    feed(mut t, "e\u{301}o\u{308}")
+    feed(mut t, "\x1b[1mXa\u{300}u\u{302}Y")
+    feed(mut t, "\x1b[0;41m\x1b[K")
+    let frame = tsvt.Frame.new()
+    let _ = t.update(mut frame)
+    assert codepoints(t, active_at(t, 0, 0)) == [0x65, 0x301]
+    assert codepoints(t, active_at(t, 1, 0)) == [0x6F, 0x308]
+    assert codepoints(t, active_at(t, 2, 0)) == [0x58]
+    assert codepoints(t, active_at(t, 3, 0)) == [0x61, 0x300]
+    assert codepoints(t, active_at(t, 4, 0)) == [0x75, 0x302]
+    assert codepoints(t, active_at(t, 5, 0)) == [0x59]
+    assert (style_at(t, active_at(t, 0, 0)).attrs & tsvt.ATTR_BOLD) == 0
+    assert (style_at(t, active_at(t, 1, 0)).attrs & tsvt.ATTR_BOLD) == 0
+    for x in 2..6 {
+        assert (style_at(t, active_at(t, x, 0)).attrs & tsvt.ATTR_BOLD) != 0
+    }
+    for x in 6..10 {
+        assert codepoints(t, active_at(t, x, 0)).len() == 0
+        assert render_cell_bg(t, active_at(t, x, 0)) == (tsvt.COLOR_PALETTE | 1)
+    }
+}
+
+test "render: cursor state in viewport" {
+    let t = terminal(10, 5)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "A\x1b[H")
+    let _ = t.update(mut frame)
+    assert t.cursor().x == 0 && t.cursor().y == 0
+    assert codepoints(t, active_at(t, 0, 0)) == [65]
+    feed(mut t, "\x1b[2;3H")
+    let _ = t.update(mut frame)
+    assert t.cursor().x == 2 && t.cursor().y == 1
+}
+
+/// The style of the cursor follows the SGR state of the next character, as Ghostty's test checks it.
+test "render: cursor style in viewport" {
+    let t = terminal(10, 5)
+    feed(mut t, "A\x1b[H")
+    assert t.cursor().style == tsvt.Style {}
+    feed(mut t, "\x1b[1m")
+    assert (t.cursor().style.attrs & tsvt.ATTR_BOLD) != 0
+    feed(mut t, "\x1b[0m")
+    assert t.cursor().style == tsvt.Style {}
+}
+
+test "render: cursor state out of viewport" {
+    let t = terminal(10, 2)
+    feed(mut t, "A\r\nB\r\nC\r\nD\r\n")
+    assert t.cursor().x == 0 && t.cursor().y == 1
+    assert render_cursor_in_view(t, 0)
+    let top = t.scrollback_rows()
+    assert !render_cursor_in_view(t, top)
+    assert t.cursor().x == 0 && t.cursor().y == 1
+}
+
+test "render: dirty state" {
+    let t = terminal(10, 5)
+    let frame = tsvt.Frame.new()
+    assert t.update(mut frame) == tsvt.Damage.All
+    frame.drawn()
+    assert t.update(mut frame) == tsvt.Damage.Nothing
+    for y in 0..5 { assert !frame.row_changed(y) }
+    feed(mut t, "A")
+    assert t.update(mut frame) == tsvt.Damage.Rows
+    assert frame.row_changed(0)
+    assert !frame.row_changed(1)
+}
+
+test "render: colors" {
+    let t = terminal(10, 5)
+    let frame = tsvt.Frame.new()
+    let _ = t.update(mut frame)
+    feed(mut t, "\x1b]12;#FF0000\x07")
+    let _ = t.update(mut frame)
+    assert t.color(tsvt.ColorSlot.Cursor) is .Some(c) && c.r == 0xFF && c.g == 0 && c.b == 0
+    feed(mut t, "\x1b]4;0;#FFFFFF\x07")
+    let _ = t.update(mut frame)
+    let p0 = t.palette(0)
+    assert p0.r == 0xFF && p0.g == 0xFF && p0.b == 0xFF
+}
+
+test "render: selection single line" {
+    let t = terminal_with(10, 3, 0)
+    let s = tsvt.Selection { start: active_at(t, 0, 1), end: active_at(t, 2, 1), rectangle: false }
+    assert t.selection_columns(s, active_at(t, 0, 0).row) == .None
+    assert t.selection_columns(s, active_at(t, 0, 1).row) == .Some(tsvt.SelectedColumns { first: 0, last: 2 })
+    assert t.selection_columns(s, active_at(t, 0, 2).row) == .None
+}
+
+test "render: selection multiple lines" {
+    let t = terminal_with(10, 3, 0)
+    let s = tsvt.Selection { start: active_at(t, 0, 1), end: active_at(t, 2, 2), rectangle: false }
+    assert t.selection_columns(s, active_at(t, 0, 0).row) == .None
+    assert t.selection_columns(s, active_at(t, 0, 1).row) == .Some(tsvt.SelectedColumns { first: 0, last: 9 })
+    assert t.selection_columns(s, active_at(t, 0, 2).row) == .Some(tsvt.SelectedColumns { first: 0, last: 2 })
+}
+
+test "render: selection starting on wide char spacer tail" {
+    let t = terminal(10, 3)
+    feed(mut t, "a宽b")
+    let s = tsvt.Selection { start: active_at(t, 3, 0), end: active_at(t, 2, 0), rectangle: false }
+    assert t.selection_columns(s, active_at(t, 0, 0).row) == .Some(tsvt.SelectedColumns { first: 1, last: 3 })
+    assert t.selection_columns(s, active_at(t, 0, 1).row) == .None
+}
+
+test "render: selection ending on wide char spacer head" {
+    let t = terminal(10, 3)
+    feed(mut t, "abcdefghi宽\x1b[1;10H")
+    let rect = tsvt.Selection { start: active_at(t, 7, 0), end: active_at(t, 9, 0), rectangle: true }
+    assert t.selection_columns(rect, active_at(t, 0, 0).row) == .Some(tsvt.SelectedColumns { first: 7, last: 9 })
+    assert t.selection_columns(rect, active_at(t, 0, 1).row) == .None
+    let normal = tsvt.Selection { start: active_at(t, 7, 0), end: active_at(t, 9, 0), rectangle: false }
+    assert t.selection_columns(normal, active_at(t, 0, 0).row) == .Some(tsvt.SelectedColumns { first: 7, last: 9 })
+    // Both halves of the character; Ghostty names the first one and its renderer draws the other.
+    assert t.selection_columns(normal, active_at(t, 0, 1).row) == .Some(tsvt.SelectedColumns { first: 0, last: 1 })
+    assert t.selection_columns(normal, active_at(t, 0, 2).row) == .None
+}
+
+test "render: linkCells" {
+    let t = terminal(10, 5)
+    feed(mut t, "\x1b]8;;http://example.com\x1b\\LINK\x1b]8;;\x1b\\")
+    let frame = tsvt.Frame.new()
+    let _ = t.update(mut frame)
+    assert style_at(t, active_at(t, 0, 0)).link != 0
+    assert render_link_cells(t, active_at(t, 0, 0)) == 4
+    for x in 0..4 { assert style_at(t, active_at(t, x, 0)).link != 0 }
+    assert render_link_cells(t, active_at(t, 4, 0)) == 0
+}
+
+/// Ghostty writes the link on the last row of the first page of the second page; here it is on
+/// the last row of a 10-row screen, and four lines after it put it on viewport row 5.
+test "render: linkCells with scrollback spanning pages" {
+    let t = terminal(10, 10)
+    for i in 0..61 { feed(mut t, "\r\n") }
+    feed(mut t, "\x1b]8;;http://example.com\x1b\\LINK\x1b]8;;\x1b\\")
+    for i in 0..4 { feed(mut t, "\r\n") }
+    assert render_link_cells(t, active_at(t, 0, 5)) == 4
+}
+
+test "render: linkCells with invalid viewport point" {
+    let t = terminal(10, 5)
+    let frame = tsvt.Frame.new()
+    let _ = t.update(mut frame)
+    assert render_link_cells(t, active_at(t, 0, 15)) == 0
+    assert render_link_cells(t, active_at(t, 20, 0)) == 0
+}
+
+test "render: placeholders: runs" {
+    check_render_placeholder_case("hello\r\nworld\r\n1\r\n2", [])
+    check_render_placeholder_case("\u{10EEEE}\u{0305}\u{0305}", [render_run(0, 0, 1, 0, 0, 0, 0)])
+    check_render_placeholder_case("\u{10EEEE}\u{0305}\u{0305}\u{10EEEE}\u{0305}\u{030E}", [render_run(0, 0, 1, 0, 0, 0, 0), render_run(0, 1, 1, 0, 0, 0, 2)])
+    check_render_placeholder_case("\u{10EEEE}\u{0305}\u{0305}\u{10EEEE}\u{0305}\u{030D}\u{10EEEE}\u{0305}\u{030E}", [render_run(0, 0, 3, 0, 0, 0, 0)])
+    check_render_placeholder_case("\u{10EEEE}\u{0305}\u{0305}\u{10EEEE}\u{0305}\u{10EEEE}\u{0305}", [render_run(0, 0, 3, 0, 0, 0, 0)])
+    check_render_placeholder_case("\u{10EEEE}\u{10EEEE}\u{10EEEE}", [render_run(0, 0, 3, 0, 0, 0, 0)])
+    check_render_placeholder_case("\x1b[38;5;42mA\u{10EEEE}\u{0305}\u{030D}\u{10EEEE}\u{10EEEE}B\u{10EEEE}\u{10EEEE}", [render_run(0, 1, 3, 42, 0, 0, 1), render_run(0, 5, 2, 42, 0, 0, 0)])
+    check_render_placeholder_case("\u{10EEEE}\u{0305}\u{0305}\u{10EEEE}\u{0305}\u{030D}ABC", [render_run(0, 0, 2, 0, 0, 0, 0)])
+    check_render_placeholder_case("ABC\u{10EEEE}\u{0305}\u{0305}\u{10EEEE}\u{0305}\u{030D}", [render_run(0, 3, 2, 0, 0, 0, 0)])
+    check_render_placeholder_case("\x1b[38;5;42m\u{10EEEE}\u{0305}\u{0305}", [render_run(0, 0, 1, 42, 0, 0, 0)])
+    check_render_placeholder_case("\x1b[38;5;42m\u{10EEEE}\u{0305}\u{0305}\u{030E}\u{10EEEE}\u{0305}\u{10EEEE}\u{0305}\u{030E}\u{0305}", [render_run(0, 0, 2, 0x0200_002A, 0, 0, 0), render_run(0, 2, 1, 42, 0, 0, 2)])
+    check_render_placeholder_case("\x1b[38;5;42m\x1b[58;5;21m\u{10EEEE}\u{0305}\u{0305}\u{10EEEE}\x1b[58;5;22m\u{10EEEE}", [render_run(0, 0, 2, 42, 21, 0, 0), render_run(0, 2, 1, 42, 22, 0, 0)])
+    check_render_placeholder_case("\x1b[38;2;1;2;3m\x1b[58;2;0;0;7m\u{10EEEE}\u{0305}\u{0305}\u{10EEEE}\r\nx\r\n\u{10EEEE}\u{030D}\u{0305}\u{10EEEE}\u{10EEEE}", [render_run(0, 0, 2, 0x0102_03, 7, 0, 0), render_run(2, 0, 3, 0x0102_03, 7, 1, 0)])
+}
+
+/// A virtual placement of 2x2 cells, with placeholder cells on the screen rows 1 and 2 at column 3.
+test "render: placeholders: resolved virtual placements" {
+    let t = terminal(10, 5)
+    t.host.cell_width = 10
+    t.host.cell_height = 10
+    feed(mut t, "\x1b[?2027h")
+    render_apc(mut t, "a=t,i=1,f=24,s=10,v=10;${images2_zeros(100)}")
+    render_virtual(mut t, 1, 2, 2)
+    feed(mut t, "\x1b[38;5;1m\x1b[58;5;1m")
+    render_cursor(mut t, 3, 1)
+    feed(mut t, "\u{10EEEE}\u{0305}\u{0305}\u{10EEEE}")
+    render_cursor(mut t, 3, 2)
+    feed(mut t, "\u{10EEEE}\u{030D}\u{0305}\u{10EEEE}")
+    assert render_images(t).len() == 1
+    let .Some(p) = render_placement(t, 1) else { assert false }
+    assert p.virtual_placement && p.image_id == 1 && p.columns == 2 && p.rows == 2
+    assert render_placeholder_runs(t) == [render_run(1, 3, 2, 1, 1, 0, 0), render_run(2, 3, 2, 1, 1, 1, 0)]
+    assert p.z == -1
+    // Each run draws half of the image: 20 by 10 pixels, the top and then the bottom half of the source.
+    let out: Vec<tsvt.ImagePlacement> = []
+    t.placeholder_images(1, mut out)
+    assert out.len() == 1 && out[0].image_id == 1 && out[0].column == 3 && out[0].row == 1
+    assert out[0].columns == 2 && out[0].rows == 1 && out[0].width == 20 && out[0].height == 10
+    assert out[0].source.x == 0 && out[0].source.y == 0 && out[0].source.width == 10 && out[0].source.height == 5
+    assert out[0].z == -1
+    t.placeholder_images(2, mut out)
+    assert out.len() == 1 && out[0].image_id == 1 && out[0].column == 3 && out[0].row == 2
+    assert out[0].columns == 2 && out[0].rows == 1 && out[0].width == 20 && out[0].height == 10
+    assert out[0].source.x == 0 && out[0].source.y == 5 && out[0].source.width == 10 && out[0].source.height == 5
+    assert out[0].z == -1
+}
+
+/// A child of a virtual placement is placed from the smallest column and row of its placeholder
+/// cells, even though no cell is there.
+test "render: placeholders: relative placement rooted at a virtual placement" {
+    let t = terminal(10, 5)
+    t.host.cell_width = 10
+    t.host.cell_height = 10
+    feed(mut t, "\x1b[?2027h")
+    render_apc(mut t, "a=t,i=1,f=24,s=10,v=10;${images2_zeros(100)}")
+    render_virtual(mut t, 1, 2, 2)
+    feed(mut t, "\x1b[38;5;1m\x1b[58;5;1m")
+    render_cursor(mut t, 3, 1)
+    feed(mut t, "\u{10EEEE}\u{0305}\u{0305}")
+    render_cursor(mut t, 1, 2)
+    feed(mut t, "\u{10EEEE}\u{030D}\u{0305}")
+    render_apc(mut t, "a=p,i=1,p=2,P=1,Q=1,H=1,V=2,c=1,r=1,z=5,C=1")
+    let .Some(child) = render_placement(t, 2) else { assert false }
+    assert child.image_id == 1 && child.column == 2 && child.row == 3
+    assert child.columns == 1 && child.rows == 1 && child.z == 5
+    assert child.width == 10 && child.height == 10
+    render_cursor(mut t, 0, 3)
+    feed(mut t, "\u{10EEEE}\u{0305}\u{0305}")
+    let .Some(moved) = render_placement(t, 2) else { assert false }
+    assert moved.column == 1 && moved.row == 3
+    feed(mut t, "\x1b[2J")
+    assert !render_listed(t, 2)
+}
+
+test "render: fixed: pin placement in viewport" {
+    let t = terminal(10, 10)
+    t.host.cell_width = 10
+    t.host.cell_height = 10
+    render_store(mut t, 1)
+    render_cursor(mut t, 2, 1)
+    render_apc(mut t, "a=p,i=1,p=7,c=3,r=2,X=4,Y=3,z=-5,C=1")
+    let .Some(p) = render_placement(t, 7) else { assert false }
+    assert p.image_id == 1 && p.column == 2 && p.row == 1
+    assert p.columns == 3 && p.rows == 2
+    assert p.x_offset == 4 && p.y_offset == 3 && p.z == -5
+    assert !p.virtual_placement
+    assert p.width == 26 && p.height == 17
+    assert p.source.x == 0 && p.source.y == 0 && p.source.width == 1 && p.source.height == 1
+}
+
+/// A placement of 2 rows that starts on the top row of the screen and is scrolled past it is
+/// reported with its negative row; a viewport at a higher offset is not modelled by tsvt.
+test "render: fixed: pin on a page above the captured rows" {
+    let t = terminal(10, 5)
+    render_store(mut t, 1)
+    render_cursor(mut t, 1, 0)
+    render_apc(mut t, "a=p,i=1,p=1,c=1,r=42,C=1")
+    render_apc(mut t, "a=p,i=1,p=2,c=1,r=40,C=1")
+    render_cursor(mut t, 0, 4)
+    for i in 0..40 { feed(mut t, "\x1bD") }
+    assert render_images(t).len() == 1
+    let .Some(p) = render_placement(t, 1) else { assert false }
+    assert p.column == 1 && p.row == -40 && p.rows == 42
+}
+
+/// Ghostty's storage generation is not visible through tsvt, so only the moved position is checked.
+test "render: fixed: region scroll moves the placement without a generation change" {
+    let t = terminal(10, 6)
+    feed(mut t, "\x1b[?1049h")
+    render_store(mut t, 1)
+    render_fixed(mut t, 1, 2, 3, 1, 1)
+    let .Some(before) = render_placement(t, 1) else { assert false }
+    assert before.row == 3
+    feed(mut t, "\x1b[2;5r")
+    render_cursor(mut t, 0, 4)
+    feed(mut t, "\x1bD")
+    let .Some(p) = render_placement(t, 1) else { assert false }
+    assert p.column == 2 && p.row == 2
+}
+
+test "render: fixed: screen switch rebuilds roots" {
+    let t = terminal(10, 5)
+    render_store(mut t, 1)
+    render_fixed(mut t, 1, 3, 2, 1, 1)
+    let .Some(p) = render_placement(t, 1) else { assert false }
+    assert p.column == 3
+    feed(mut t, "\x1b[?1049h")
+    assert render_images(t).len() == 0
+    feed(mut t, "\x1b[?1049l")
+    let .Some(q) = render_placement(t, 1) else { assert false }
+    assert q.column == 3 && q.row == 2
+}
+
+test "render: fixed: relative child at parent plus positive offsets" {
+    let t = terminal(10, 10)
+    render_store(mut t, 1)
+    render_fixed(mut t, 1, 2, 1, 1, 1)
+    render_relative(mut t, 2, 1, 3, 2, 2, 3)
+    let .Some(parent) = render_placement(t, 1) else { assert false }
+    assert parent.column == 2 && parent.row == 1
+    let .Some(child) = render_placement(t, 2) else { assert false }
+    assert child.image_id == 1 && child.column == 5 && child.row == 3
+    assert child.columns == 2 && child.rows == 3
+}
+
+test "render: fixed: relative child with negative offsets" {
+    let t = terminal(10, 10)
+    render_store(mut t, 1)
+    render_fixed(mut t, 1, 0, 0, 1, 1)
+    render_relative(mut t, 2, 1, -1, -1, 2, 2)
+    let .Some(child) = render_placement(t, 2) else { assert false }
+    assert child.column == -1 && child.row == -1
+    assert child.columns == 2 && child.rows == 2
+}
+
+test "render: fixed: relative chain two levels deep" {
+    let t = terminal(10, 10)
+    render_store(mut t, 1)
+    render_fixed(mut t, 1, 1, 1, 1, 1)
+    render_relative(mut t, 2, 1, 1, 1, 1, 1)
+    render_relative(mut t, 3, 2, 2, 1, 1, 1)
+    let .Some(child) = render_placement(t, 2) else { assert false }
+    assert child.column == 2 && child.row == 2
+    let .Some(grandchild) = render_placement(t, 3) else { assert false }
+    assert grandchild.column == 4 && grandchild.row == 3
+}
+
+/// The parent is 40 rows above the bottom of the screen, its child 41 rows below it, so the child
+/// is on row 1 while the parent is not listed.
+test "render: fixed: relative to a parent above the captured rows" {
+    let t = terminal(10, 5)
+    render_store(mut t, 1)
+    render_fixed(mut t, 1, 1, 0, 1, 1)
+    render_relative(mut t, 2, 1, 2, 41, 1, 1)
+    render_cursor(mut t, 0, 4)
+    for i in 0..40 { feed(mut t, "\x1bD") }
+    assert render_images(t).len() == 1
+    let .Some(p) = render_placement(t, 2) else { assert false }
+    assert p.column == 3 && p.row == 1
+}
+
+test "render: fixed: relative with a broken chain is not drawn" {
+    let t = terminal(10, 5)
+    render_store(mut t, 1)
+    render_fixed(mut t, 1, 1, 1, 1, 1)
+    render_relative(mut t, 2, 99, 1, 1, 1, 1)
+    assert render_images(t).len() == 1
+    assert render_listed(t, 1) && !render_listed(t, 2)
+}
+
+/// The parent and the child move up with the region scroll, and the placement generation changes
+/// with them.
+test "render: fixed: relative moves with its parent on a region scroll" {
+    let t = terminal(10, 6)
+    feed(mut t, "\x1b[?1049h")
+    render_store(mut t, 1)
+    render_fixed(mut t, 1, 2, 3, 1, 1)
+    render_relative(mut t, 2, 1, 1, 1, 1, 1)
+    let .Some(before) = render_placement(t, 2) else { assert false }
+    assert before.row == 4
+    let generation = t.images_revision()
+    feed(mut t, "\x1b[2;5r")
+    render_cursor(mut t, 0, 4)
+    feed(mut t, "\x1bD")
+    let .Some(parent) = render_placement(t, 1) else { assert false }
+    assert parent.column == 2 && parent.row == 2
+    let .Some(child) = render_placement(t, 2) else { assert false }
+    assert child.column == 3 && child.row == 3
+    assert t.images_revision() != generation
+}
+
+test "render: placements_generation: zero without images" {
+    let t = terminal(10, 5)
+    feed(mut t, "hello")
+    let frame = tsvt.Frame.new()
+    let _ = t.update(mut frame)
+    assert t.images_revision() == 0
+    feed(mut t, "world")
+    let _ = t.update(mut frame)
+    assert t.images_revision() == 0
+}
+
+test "render: placements_generation: stable on a quiet update" {
+    let t = terminal(10, 5)
+    render_generation_scene(mut t)
+    let frame = tsvt.Frame.new()
+    let _ = t.update(mut frame)
+    assert render_images(t).len() == 2
+    let generation = t.images_revision()
+    assert generation != 0
+    let _ = t.update(mut frame)
+    assert t.images_revision() == generation
+}
+
+/// Text on row 3, which holds no placeholder, changes no placement.
+test "render: placements_generation: stable across a dirty row with only fixed placements" {
+    let t = terminal(10, 5)
+    render_store(mut t, 1)
+    render_fixed(mut t, 1, 0, 1, 1, 1)
+    let frame = tsvt.Frame.new()
+    let _ = t.update(mut frame)
+    let generation = t.images_revision()
+    render_cursor(mut t, 0, 3)
+    feed(mut t, "x")
+    let _ = t.update(mut frame)
+    assert t.images_revision() == generation
+    let .Some(p) = render_placement(t, 1) else { assert false }
+    assert p.column == 0 && p.row == 1
+}
+
+test "render: placements_generation: stable across a dirty row that has no placeholders while virtual runs exist elsewhere" {
+    let t = terminal(10, 5)
+    render_generation_scene(mut t)
+    render_relative(mut t, 3, 2, 1, 1, 1, 1)
+    let frame = tsvt.Frame.new()
+    let _ = t.update(mut frame)
+    assert render_images(t).len() == 3
+    let generation = t.images_revision()
+    render_cursor(mut t, 0, 3)
+    feed(mut t, "x")
+    let _ = t.update(mut frame)
+    assert t.images_revision() == generation
+    assert render_images(t).len() == 3
+}
+
+/// Overwriting a placeholder cell with text changes the placeholder runs, and Ghostty changes the
+/// generation with them. Only the fixed placement is left among the placements that are not virtual.
+test "render: placements_generation: changes when a placeholder row is overwritten with text" {
+    let t = terminal(10, 5)
+    render_generation_scene(mut t)
+    let generation = t.images_revision()
+    render_cursor(mut t, 3, 1)
+    feed(mut t, "x")
+    // The rows are reported as changed instead; `images_revision` counts changes of the stored images.
+    assert t.images_revision() == generation
+    let fixed: u64 = 0
+    for p in render_images(t) {
+        if !p.virtual_placement {
+            fixed += 1
+            assert p.placement_id == 1
+        }
+    }
+    assert fixed == 1
+}
+
+/// A new placeholder run changes what the placeholders show, so the generation changes with it.
+test "render: placements_generation: changes when a placeholder run is added" {
+    let t = terminal(10, 5)
+    render_generation_scene(mut t)
+    let generation = t.images_revision()
+    feed(mut t, "\x1b[38;5;1m\x1b[58;5;2m")
+    render_cursor(mut t, 5, 2)
+    feed(mut t, "\u{10EEEE}\u{0305}\u{0305}")
+    // The row is reported as changed instead; `images_revision` counts changes of the stored images.
+    assert t.images_revision() == generation
+    assert render_placeholder_runs(t).len() == 2
+}
+
+test "render: placements_generation: changes on a storage mutation" {
+    let t = terminal(10, 5)
+    render_generation_scene(mut t)
+    let generation = t.images_revision()
+    render_fixed(mut t, 4, 5, 0, 1, 1)
+    assert t.images_revision() != generation
+    assert render_images(t).len() == 3
+    let deleted = t.images_revision()
+    render_apc(mut t, "a=d,d=i,i=1,p=4")
+    assert t.images_revision() != deleted
+    assert render_images(t).len() == 2
+    let stored = t.images_revision()
+    render_store(mut t, 2)
+    assert t.images_revision() != stored
+}
+
+test "render: placements_generation: changes on a region scroll that moves a fixed placement" {
+    let t = terminal(10, 6)
+    feed(mut t, "\x1b[?1049h")
+    render_store(mut t, 1)
+    render_fixed(mut t, 1, 2, 3, 1, 1)
+    let generation = t.images_revision()
+    feed(mut t, "\x1b[2;5r")
+    render_cursor(mut t, 0, 4)
+    feed(mut t, "\x1bD")
+    let .Some(p) = render_placement(t, 1) else { assert false }
+    assert p.row == 2
+    assert t.images_revision() != generation
+}

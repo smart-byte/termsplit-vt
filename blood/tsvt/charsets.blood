@@ -1,0 +1,54 @@
+/// Designated character sets, packed into one word that is zero for the defaults.
+///
+/// Bits 0-7 hold the set of G0 to G3, bits 8-9 the slot in GL, bits 10-11 the slot in GR xor 2
+/// (G2 is the default) and bits 12-14 one plus the slot of a pending single shift.
+namespace tsvt
+
+priv const SET_UTF8: u32 = 0
+priv const SET_ASCII: u32 = 1
+priv const SET_BRITISH: u32 = 2
+priv const SET_SPECIAL: u32 = 3
+
+/// Text needs mapping when a single shift is pending or GL holds a set that differs from ASCII.
+@inline
+priv fn charset_changed(mut t: Terminal) {
+    let state = t.screen.charset
+    print_flag(mut t, PRINT_CHARSET, state != 0 && (state >> 12 != 0 || charset_in(state, (state >> 8) & 3) > SET_ASCII))
+}
+
+@inline
+priv fn charset_in(state: u32, slot: u32) -> u32 { (state >> (slot * 2)) & 3 }
+
+priv fn charset_designate(mut t: Terminal, slot: u32, set: u32) {
+    let shift = slot * 2
+    t.screen.charset = (t.screen.charset & ~(3u32 << shift)) | (set << shift)
+    charset_changed(mut t)
+}
+
+priv fn charset_shift_left(mut t: Terminal, slot: u32) {
+    t.screen.charset = (t.screen.charset & ~0x300) | (slot << 8)
+    charset_changed(mut t)
+}
+
+priv fn charset_shift_right(mut t: Terminal, slot: u32) {
+    t.screen.charset = (t.screen.charset & ~0xC00) | ((slot ^ 2) << 10)
+}
+
+priv fn charset_shift_once(mut t: Terminal, slot: u32) {
+    t.screen.charset = (t.screen.charset & ~0x7000) | ((slot + 1) << 12)
+    charset_changed(mut t)
+}
+
+/// Maps `c` through the active set and uses up a pending single shift.
+priv fn charset_print(mut t: Terminal, c: u32) -> u32 {
+    let state = t.screen.charset
+    let single = state >> 12
+    let slot = if single != 0 { single - 1 } else { (state >> 8) & 3 }
+    if single != 0 {
+        t.screen.charset = state & ~0x7000
+        charset_changed(mut t)
+    }
+    let set = charset_in(state, slot)
+    if c > 0xFF || set <= SET_ASCII { return c }
+    charset_map(if set == SET_BRITISH { .British } else { .DecSpecial }, c.to_u8())
+}

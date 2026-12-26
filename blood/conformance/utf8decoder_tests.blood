@@ -1,0 +1,22 @@
+/// Translated from Ghostty terminal/UTF8Decoder.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "UTF8Decoder: ASCII" {
+    let t = terminal(80, 24)
+    feed(mut t, "Hello, World!")
+    assert parser_str(t) == "Hello, World!"
+}
+
+test "UTF8Decoder: Well formed utf-8" {
+    let t = terminal(80, 24)
+    feed(mut t, "😄✤ÁA")
+    assert parser_text(t) == [0x1F604, 0x2724, 0xC1, 0x41]
+}
+
+test "UTF8Decoder: Partially invalid utf-8" {
+    let t = terminal(80, 24)
+    feed_bytes(mut t, b"\xF0\x9F")
+    feed(mut t, "😄")
+    feed_bytes(mut t, b"\xED\xA0\x80")
+    assert parser_text(t) == [0xFFFD, 0x1F604, 0xFFFD, 0xFFFD, 0xFFFD]
+}

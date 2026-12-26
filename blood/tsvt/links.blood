@@ -1,0 +1,198 @@
+/// Hyperlinks (OSC 8). A style refers to a link by number, so cells need no extra storage.
+///
+/// Links with an explicit id and the same target are one link; every other link is its own.
+namespace tsvt
+
+priv const LINK_LIMIT_MIN: u64 = 1024
+/// Memory that links may take: this much for each row of scrollback, which is about a dozen links to
+/// files, but no more than the scrollback itself may take, and never less than the minimum.
+priv const LINK_BYTES_PER_ROW: u64 = 4096
+priv const LINK_BYTES_MIN: u64 = 0x10_0000
+/// What a link takes besides its id and target: its entries here and the style that refers to it, in
+/// tables that have room to grow.
+priv const LINK_BYTES_BASE: u64 = 224
+
+/// A hyperlink (OSC 8).
+pub struct Link {
+    /// Empty when the program gave none.
+    pub id: std.bytes.Bytes
+    pub uri: std.bytes.Bytes
+}
+
+priv struct LinkTable {
+    /// Link `n` is entry `n - 1`. Freed entries have an empty target.
+    items: Vec<Link>
+    free: Vec<u32>
+    /// Explicit links by hash, open addressing; zero marks a free slot.
+    slots: buf<u32>
+    /// Occupied slots.
+    explicit: u64 = 0
+    live: u64 = 0
+    limit: u64 = LINK_LIMIT_MIN
+    /// Memory of the links in `items`, and the most they may take.
+    bytes: u64 = 0
+    most: u64
+    /// While there is no room: links to refuse before unused ones are looked for again.
+    refuse: u64 = 0
+}
+
+priv fn links_new(config: Config) -> LinkTable {
+    let rows = std.num.min(config.scrollback_rows, 0xFFFF_FFFF_FFFF_FFFF / LINK_BYTES_PER_ROW)
+    let most = std.num.max(LINK_BYTES_MIN, std.num.min(rows * LINK_BYTES_PER_ROW, config.scrollback_bytes))
+    LinkTable { items: [], free: [], slots: std.buf.new<u32>(), most }
+}
+
+priv fn link_bytes(id: [u8], uri: [u8]) -> u64 { LINK_BYTES_BASE + id.len() + uri.len() }
+
+@overflow(wrap)
+priv fn link_hash(id: [u8], uri: [u8]) -> u64 {
+    let h: u64 = 0xCBF2_9CE4_8422_2325
+    for b in id { h = (h ^ b.to_u64()) * 0x100_0000_01B3 }
+    h = (h ^ 0xFF) * 0x100_0000_01B3
+    for b in uri { h = (h ^ b.to_u64()) * 0x100_0000_01B3 }
+    h ^ (h >> 32)
+}
+
+/// Opens a link for the following cells. They get none when it is a new one and there is no room for it.
+priv fn link_open(mut t: Terminal, id: [u8], move uri: std.bytes.Bytes) {
+    if t.links.live >= t.links.limit { let _ = links_collect(mut t) }
+    if t.links.bytes + link_bytes(id, uri.view_of()) > t.links.most && !link_known(t.links, id, uri.view_of()) && !links_make_room(mut t) {
+        link_close(mut t)
+        return
+    }
+    t.screen.pen.link = link_intern(mut t.links, id, move uri)
+    pen_changed(mut t)
+}
+
+priv fn link_close(mut t: Terminal) {
+    if t.screen.pen.link == 0 { return }
+    t.screen.pen.link = 0
+    pen_changed(mut t)
+}
+
+/// Where an explicit link is in `slots`, or the free slot it would get. There has to be one.
+priv fn link_slot(table: LinkTable, id: [u8], uri: [u8]) -> u64 {
+    let mask = table.slots.len() - 1
+    let at = link_hash(id, uri) & mask
+    loop {
+        let n = table.slots.get(at)
+        if n == 0 { return at }
+        let i = (n - 1).to_u64()
+        if table.items[i].id.view_of().eq(id) && table.items[i].uri.view_of().eq(uri) { return at }
+        at = (at + 1) & mask
+    }
+}
+
+priv fn link_known(table: LinkTable, id: [u8], uri: [u8]) -> bool {
+    id.len() != 0 && table.slots.len() != 0 && table.slots.get(link_slot(table, id, uri)) != 0
+}
+
+priv fn link_intern(mut table: LinkTable, id: [u8], move uri: std.bytes.Bytes) -> u32 {
+    if id.len() != 0 {
+        if (table.explicit + 1) * 2 > table.slots.len() { links_rehash(mut table) }
+        let at = link_slot(table, id, uri.view_of())
+        let n = table.slots.get(at)
+        if n != 0 { return n }
+        table.slots.set(at, link_next_number(table))
+        table.explicit += 1
+    }
+    table.bytes += link_bytes(id, uri.view_of())
+    let own: std.bytes.Bytes = std.bytes.Bytes.new()
+    own.push_bytes(id)
+    let link = Link { id: move own, uri: move uri }
+    table.live += 1
+    if (try table.free.pop()).ok() is .Some(n) {
+        table.items[(n - 1).to_u64()] = move link
+        return n
+    }
+    table.items.push(move link)
+    table.items.len().to_u32()
+}
+
+priv fn link_next_number(table: LinkTable) -> u32 {
+    if table.free.len() != 0 { table.free[table.free.len() - 1] } else { (table.items.len() + 1).to_u32() }
+}
+
+/// Counts the links and rebuilds the index of explicit ones with room to grow.
+priv fn links_rehash(mut table: LinkTable) {
+    let explicit: u64 = 0
+    table.bytes = 0
+    for link in table.items {
+        if link.id.len() != 0 { explicit += 1 }
+        if link.uri.len() != 0 { table.bytes += link_bytes(link.id.view_of(), link.uri.view_of()) }
+    }
+    let size: u64 = 16
+    while size < (explicit + 1) * 4 { size *= 2 }
+    let slots = std.buf.filled<u32>(size, 0)
+    for i in 0..table.items.len() {
+        if table.items[i].id.len() == 0 { continue }
+        let at = link_hash(table.items[i].id.view_of(), table.items[i].uri.view_of()) & (size - 1)
+        while slots.get(at) != 0 { at = (at + 1) & (size - 1) }
+        slots.set(at, (i + 1).to_u32())
+    }
+    table.slots = move slots
+    table.explicit = explicit
+}
+
+/// Drops unused links and returns whether there is room for others then. The work is paid for by those
+/// that came since the last time or were refused.
+@cold
+priv fn links_make_room(mut t: Terminal) -> bool {
+    if t.links.refuse != 0 {
+        t.links.refuse -= 1
+        return false
+    }
+    let looked = links_collect(mut t)
+    if t.links.bytes <= t.links.most - t.links.most / 8 { return true }
+    t.links.refuse = looked / 8
+    false
+}
+
+/// Frees links that no cell, pen or scrollback row refers to. Returns how many links and styles it
+/// looked at.
+@cold
+priv fn links_collect(mut t: Terminal) -> u64 {
+    styles_collect(mut t)
+    let used = std.buf.filled<bool>(t.links.items.len() + 1, false)
+    used.set(t.screen.pen.link.to_u64(), true)
+    used.set(t.other.pen.link.to_u64(), true)
+    let looked = t.links.items.len()
+    looked += links_mark(mut used, std.buf.view_of(t.styles.items))
+    looked += links_mark_history(mut used, t.screen.history)
+    looked += links_mark_history(mut used, t.other.history)
+    t.links.live = 0
+    t.links.free = []
+    for i in 0..t.links.items.len() {
+        if used.get(i + 1) {
+            t.links.live += 1
+        } else {
+            t.links.items[i] = Link { id: std.bytes.Bytes.new(), uri: std.bytes.Bytes.new() }
+            t.links.free.push((i + 1).to_u32())
+        }
+    }
+    t.links.limit = std.num.max(LINK_LIMIT_MIN, t.links.live * 2)
+    links_rehash(mut t.links)
+    looked
+}
+
+priv fn links_mark_history(mut used: buf<bool>, h: History) -> u64 {
+    let looked = links_mark(mut used, std.buf.view_of(h.page.styles))
+    for i in 0..h.full.len() {
+        if h.full.get(i) is .Some(page) { looked += links_mark(mut used, std.buf.view_of(page.styles)) }
+    }
+    looked
+}
+
+priv fn links_mark(mut used: buf<bool>, styles: [Style]) -> u64 {
+    for style in styles { used.set(style.link.to_u64(), true) }
+    styles.len()
+}
+
+/// The link a style refers to. Ask when it is needed: once no cell uses a link, another one can get its number.
+pub fn Terminal.link(t: Terminal, number: u32) -> Option<view Link> from { t } {
+    if number == 0 { return .None }
+    let link = t.links.items.get_view((number - 1).to_u64())?
+    // Every link has an address; an entry without one waits for its next use.
+    if link.uri.len() == 0 { return .None }
+    .Some(link)
+}

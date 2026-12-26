@@ -1,0 +1,647 @@
+/// Choosing ranges of cells: the geometry of a selection, and the words and lines under a point.
+///
+/// Points are absolute rows (see `Terminal.first_row`) and columns. Both ends of a selection are
+/// cells that it covers. Reading the text of a selection is done elsewhere.
+namespace tsvt
+
+/// Characters that end a word by default: blanks, quotes, brackets, some punctuation and U+2502.
+pub const DEFAULT_WORD_BOUNDARIES: [u32; 20] = [0, 32, 9, 39, 34, 0x2502, 96, 124, 58, 59, 44, 40, 41, 91, 93, 123, 125, 60, 62, 36]
+
+/// Which way a selection runs. The mirrored orders are rectangles whose corners lie on the other
+/// diagonal.
+@derive(Copy, Eq, Show)
+pub enum SelectionOrder {
+    Forward
+    Reverse
+    MirroredForward
+    MirroredReverse
+}
+
+/// The first and the last selected column of one row, both included.
+@derive(Copy, Eq, Show)
+pub struct SelectedColumns {
+    pub first: u64
+    pub last: u64
+}
+
+/// Which way the selection runs, given the order of its ends.
+pub fn Selection.order(s: Selection) -> SelectionOrder {
+    let sy = s.start.row
+    let sx = s.start.x
+    let ey = s.end.row
+    let ex = s.end.x
+    if s.rectangle {
+        if (sy > ey && sx >= ex) || (sy >= ey && sx > ex) { return SelectionOrder.Reverse }
+        if sy > ey && sx < ex { return SelectionOrder.MirroredReverse }
+        if sy < ey && sx > ex { return SelectionOrder.MirroredForward }
+        return SelectionOrder.Forward
+    }
+    if sy < ey || (sy == ey && sx <= ex) { SelectionOrder.Forward } else { SelectionOrder.Reverse }
+}
+
+/// The top left corner. A rectangle's x is clamped to the last column of `cols`.
+pub fn Selection.top_left(s: Selection, cols: u64) -> Point {
+    match s.order() {
+        .Forward => sel_corner(s, s.start, cols),
+        .Reverse => sel_corner(s, s.end, cols),
+        .MirroredForward => Point { row: s.start.row, x: sel_clamp(s.end.x, cols) },
+        .MirroredReverse => Point { row: s.end.row, x: sel_clamp(s.start.x, cols) },
+    }
+}
+
+/// The bottom right corner. A rectangle's x is clamped to the last column of `cols`.
+pub fn Selection.bottom_right(s: Selection, cols: u64) -> Point {
+    match s.order() {
+        .Forward => sel_corner(s, s.end, cols),
+        .Reverse => sel_corner(s, s.start, cols),
+        .MirroredForward => Point { row: s.end.row, x: sel_clamp(s.start.x, cols) },
+        .MirroredReverse => Point { row: s.start.row, x: sel_clamp(s.end.x, cols) },
+    }
+}
+
+priv fn sel_corner(s: Selection, p: Point, cols: u64) -> Point { if s.rectangle { Point { row: p.row, x: sel_clamp(p.x, cols) } } else { p } }
+
+/// The same cells with the start at the top left corner and the end at the bottom right one.
+pub fn Selection.normal(s: Selection, cols: u64) -> Selection {
+    Selection { start: s.top_left(cols), end: s.bottom_right(cols), rectangle: s.rectangle }
+}
+
+/// Whether `p` is one of the selected cells of a `cols` wide terminal.
+pub fn Selection.contains(s: Selection, p: Point, cols: u64) -> bool {
+    let tl = s.top_left(cols)
+    let br = s.bottom_right(cols)
+    if s.rectangle { return p.row >= tl.row && p.row <= br.row && p.x >= tl.x && p.x <= br.x }
+    if tl.row == br.row { return p.row == tl.row && p.x >= tl.x && p.x <= br.x }
+    if p.row == tl.row { return p.x >= tl.x }
+    if p.row == br.row { return p.x <= br.x }
+    p.row > tl.row && p.row < br.row
+}
+
+/// The columns of absolute row `row` to draw as selected, or None when the row is not selected or not
+/// kept. Both halves of a wide character go together, and so do the cell that stays blank at the end
+/// of a wrapped row and the wide character that did not fit into it.
+pub fn Terminal.selection_columns(t: Terminal, s: Selection, row: u64) -> Option<SelectedColumns> {
+    let top = s.top_left(t.cols)
+    let end = s.bottom_right(t.cols)
+    let cells = Row.new()
+    if !s.rectangle && row > end.row && row - end.row == 1 && end.row >= t.first_row() && row_spacer_head(t, end.row - t.first_row(), end.x) {
+        end = Point { row, x: 0 }
+    }
+    if row < top.row || row > end.row || !sel_load(t, row, mut cells) { return .None }
+    let first = if s.rectangle || row == top.row { sel_clamp(top.x, t.cols) } else { 0 }
+    let last = if s.rectangle || row == end.row { sel_clamp(end.x, t.cols) } else { t.cols - 1 }
+    if format_cell(cells, first) & CELL_WIDTH == WIDTH_TAIL { first -= 1 }
+    if format_cell(cells, last) & CELL_WIDTH == WIDTH_WIDE { last += 1 }
+    .Some(SelectedColumns { first, last })
+}
+
+priv fn sel_clamp(x: u64, cols: u64) -> u64 { std.num.min(x, std.num.max(cols, 1) - 1) }
+
+/// Copies absolute row `at` into `row`. False when the row is not kept or not on the terminal.
+priv fn sel_load(t: Terminal, at: u64, mut row: Row) -> bool {
+    let first = t.first_row()
+    if at < first { return false }
+    t.read_row(at - first, mut row)
+}
+
+/// Whether absolute row `at` is on the terminal, its scrollback included.
+priv fn sel_exists(t: Terminal, at: u64) -> bool {
+    at >= t.first_row() && at < t.first_row() + t.scrollback_rows() + t.rows
+}
+
+/// Whether row `at` continues into the row below it.
+priv fn sel_wraps(t: Terminal, at: u64, mut probe: Row) -> bool {
+    sel_load(t, at, mut probe) && probe.flags & ROW_WRAP != 0
+}
+
+/// First codepoint of cell `x` of a copied row, or zero when the cell has no text.
+priv fn sel_codepoint(t: Terminal, row: Row, x: u64, mut scalars: buf<u32>) -> u32 {
+    scalars.clear()
+    t.row_scalars(row, x, mut scalars)
+    if scalars.len() == 0 { 0 } else { scalars.get(0) }
+}
+
+/// `sel_codepoint` for the words: both halves of a wide character count as the character, and so does
+/// the cell that stays blank before one that begins the next row.
+priv fn sel_word_codepoint(t: Terminal, row: Row, at: Point, mut scalars: buf<u32>) -> u32 {
+    let width = if at.x < row.used { row.cells.get(at.x) & CELL_WIDTH } else { 0 }
+    if width == WIDTH_TAIL { return sel_codepoint(t, row, at.x - 1, mut scalars) }
+    if width != WIDTH_HEAD { return sel_codepoint(t, row, at.x, mut scalars) }
+    let next = Row.new()
+    if row_spacer_head(t, at.row - t.first_row(), at.x) && sel_load(t, at.row + 1, mut next) { sel_codepoint(t, next, 0, mut scalars) } else { 0 }
+}
+
+priv fn sel_is_boundary(boundaries: [u32], cp: u32) -> bool {
+    for b in boundaries {
+        if b == cp { return true }
+    }
+    false
+}
+
+/// The word that contains `at`: a run of text whose characters are all boundaries or all not.
+/// The run crosses the ends of soft-wrapped rows only. None when `at` has no text.
+/// `boundaries` lists the codepoints that end a word, see `DEFAULT_WORD_BOUNDARIES`.
+pub fn Terminal.select_word(t: Terminal, at: Point, boundaries: [u32]) -> Option<Selection> {
+    if at.x >= t.cols { return .None }
+    let scalars = std.buf.new<u32>()
+    sel_word_at(t, at, boundaries, mut scalars)
+}
+
+/// The word of the cell `at`, see `Terminal.select_word`. `at.x` must be a column of the terminal.
+priv fn sel_word_at(t: Terminal, at: Point, boundaries: [u32], mut scalars: buf<u32>) -> Option<Selection> {
+    let row = Row.new()
+    if !sel_load(t, at.row, mut row) { return .None }
+    let first = sel_word_codepoint(t, row, at, mut scalars)
+    if first == 0 { return .None }
+    let boundary = sel_is_boundary(boundaries, first)
+    let end = sel_word_forward(t, at, boundaries, boundary, mut scalars)
+    let start = sel_word_backward(t, at, boundaries, boundary, mut scalars)
+    .Some(Selection { start, end, rectangle: false })
+}
+
+/// The word of the first cell, going from `start` towards `end` (both included), that has text.
+/// Cells are tried in that order and the word of each is the one `select_word` gives for it. The
+/// ends may come in either order and lie beyond the last column. None when no cell between them has
+/// text.
+pub fn Terminal.select_word_between(t: Terminal, start: Point, end: Point, boundaries: [u32]) -> Option<Selection> {
+    let forward = !sel_before(end, start)
+    let row = Row.new()
+    let scalars = std.buf.new<u32>()
+    let r = start.row
+    while true {
+        if !sel_load(t, r, mut row) { return .None }
+        let lo: u64 = 0
+        let hi = t.cols
+        if r == start.row { if forward { lo = start.x } else { hi = sel_clamp(start.x, hi) + 1 } }
+        if r == end.row { if forward { hi = sel_clamp(end.x, hi) + 1 } else { lo = end.x } }
+        for k in lo..hi {
+            let at = Point { row: r, x: if forward { k } else { hi - 1 - (k - lo) } }
+            if sel_word_codepoint(t, row, at, mut scalars) != 0 {
+                if sel_word_at(t, at, boundaries, mut scalars) is .Some(s) { return .Some(s) }
+            }
+        }
+        if r == end.row { return .None }
+        if forward { r += 1 } else { r -= 1 }
+    }
+    .None
+}
+
+/// Last cell of the run that starts at `at` and continues forward.
+priv fn sel_word_forward(t: Terminal, at: Point, boundaries: [u32], boundary: bool, mut scalars: buf<u32>) -> Point {
+    let row = Row.new()
+    if !sel_load(t, at.row, mut row) { return at }
+    let r = at.row
+    let x = sel_run_right(t, row, at, boundaries, boundary, mut scalars)
+    let more = x + 1 == t.cols && row.flags & ROW_WRAP != 0
+    while more {
+        more = false
+        if sel_load(t, r + 1, mut row) {
+            let from = Point { row: r + 1, x: 0 }
+            let cp = sel_word_codepoint(t, row, from, mut scalars)
+            if cp != 0 && sel_is_boundary(boundaries, cp) == boundary {
+                r += 1
+                x = sel_run_right(t, row, from, boundaries, boundary, mut scalars)
+                more = x + 1 == t.cols && row.flags & ROW_WRAP != 0
+            }
+        }
+    }
+    Point { row: r, x }
+}
+
+/// The last column of `row`, from `at` on, reached through cells that continue the word.
+priv fn sel_run_right(t: Terminal, row: Row, at: Point, boundaries: [u32], boundary: bool, mut scalars: buf<u32>) -> u64 {
+    let x = at.x
+    let more = x + 1 < t.cols
+    while more {
+        let cp = sel_word_codepoint(t, row, Point { row: at.row, x: x + 1 }, mut scalars)
+        if cp == 0 || sel_is_boundary(boundaries, cp) != boundary {
+            more = false
+        } else {
+            x += 1
+            more = x + 1 < t.cols
+        }
+    }
+    x
+}
+
+/// First cell of the run that ends at `at` and continues backward.
+priv fn sel_word_backward(t: Terminal, at: Point, boundaries: [u32], boundary: bool, mut scalars: buf<u32>) -> Point {
+    let row = Row.new()
+    let cur = at
+    if !sel_load(t, cur.row, mut row) { return cur }
+    loop {
+        let prev_row = cur.row
+        let prev_x = cur.x
+        if cur.x > 0 {
+            prev_x = cur.x - 1
+        } else {
+            if cur.row == 0 { return cur }
+            if !sel_load(t, cur.row - 1, mut row) { return cur }
+            if row.flags & ROW_WRAP == 0 { return cur }
+            prev_row = cur.row - 1
+            prev_x = t.cols - 1
+        }
+        let next = Point { row: prev_row, x: prev_x }
+        let cp = sel_word_codepoint(t, row, next, mut scalars)
+        if cp == 0 || sel_is_boundary(boundaries, cp) != boundary { return cur }
+        cur = next
+    }
+}
+
+/// The cell's semantic bits (see `CELL_SEMANTIC`) in a copied row. Cells past `used` are empty.
+priv fn sel_semantic(row: Row, x: u64) -> u64 {
+    if x >= row.used { 0 } else { row.cells.get(x) & CELL_SEMANTIC }
+}
+
+/// Whether a codepoint (zero for a cell without text) counts for trimming a line. Spaces and tabs
+/// do not.
+priv fn sel_is_ink(cp: u32) -> bool {
+    cp != 0 && cp != 32 && cp != 9
+}
+
+/// Whether cell `x` counts for trimming a line. A space that carries a mark does.
+priv fn sel_cell_is_ink(t: Terminal, row: Row, x: u64, mut scalars: buf<u32>) -> bool {
+    sel_is_ink(sel_codepoint(t, row, x, mut scalars)) || scalars.len() > 1
+}
+
+/// The last cell at or before `to` that is not blank, going back no further than `from`.
+priv fn sel_last_ink(t: Terminal, from: Point, to: Point, mut scalars: buf<u32>) -> Option<Point> {
+    let row = Row.new()
+    let r = to.row
+    loop {
+        if !sel_load(t, r, mut row) { return .None }
+        let x = if r == to.row { to.x + 1 } else { t.cols }
+        while x > 0 {
+            x -= 1
+            if sel_cell_is_ink(t, row, x, mut scalars) { return .Some(Point { row: r, x }) }
+        }
+        if r == from.row { return .None }
+        r -= 1
+    }
+}
+
+/// The first cell at or after `from` that is not blank, going forward no further than `to`.
+priv fn sel_first_ink(t: Terminal, from: Point, to: Point, mut scalars: buf<u32>) -> Option<Point> {
+    let row = Row.new()
+    let r = from.row
+    loop {
+        if !sel_load(t, r, mut row) { return .None }
+        let x = if r == from.row { from.x } else { 0 }
+        let stop = if r == to.row { to.x + 1 } else { t.cols }
+        while x < stop {
+            if sel_cell_is_ink(t, row, x, mut scalars) { return .Some(Point { row: r, x }) }
+            x += 1
+        }
+        if r == to.row { return .None }
+        r += 1
+    }
+}
+
+/// The cell nearest to `at` before it, within rows `top..=at.row`, whose semantic bits equal `want`.
+priv fn sel_semantic_back(t: Terminal, at: Point, top: u64, want: u64) -> Point {
+    let row = Row.new()
+    let best = at
+    let r = at.row
+    let from = at.x
+    loop {
+        if !sel_load(t, r, mut row) { return best }
+        while from > 0 {
+            from -= 1
+            if sel_semantic(row, from) != want { return best }
+            best = Point { row: r, x: from }
+        }
+        if r == top { return best }
+        r -= 1
+        from = t.cols
+    }
+}
+
+/// The cell nearest to `at` after it, within rows `at.row..=bottom`, whose semantic bits equal `want`.
+priv fn sel_semantic_forward(t: Terminal, at: Point, bottom: u64, want: u64) -> Point {
+    let row = Row.new()
+    let best = at
+    let r = at.row
+    let next = at.x + 1
+    loop {
+        if !sel_load(t, r, mut row) { return best }
+        while next < t.cols {
+            if sel_semantic(row, next) != want { return best }
+            best = Point { row: r, x: next }
+            next += 1
+        }
+        if r == bottom { return best }
+        r += 1
+        next = 0
+    }
+}
+
+/// The line that contains `at`: rows joined by soft wraps, from their first column to their last.
+/// With `trim_whitespace`, blanks at both ends are left out, and a line that is only blanks has no
+/// selection. The line stops where the semantic content of `at` (prompt, input or output) ends.
+/// None when `at` is not a point of the terminal.
+pub fn Terminal.select_line(t: Terminal, at: Point, trim_whitespace: bool) -> Option<Selection> {
+    if at.x >= t.cols { return .None }
+    let probe = Row.new()
+    let row = Row.new()
+    if !sel_load(t, at.row, mut row) { return .None }
+    let top = at.row
+    while top > 0 && sel_wraps(t, top - 1, mut probe) { top -= 1 }
+    let bottom = at.row
+    while sel_wraps(t, bottom, mut probe) && sel_exists(t, bottom + 1) { bottom += 1 }
+    let want = sel_semantic(row, at.x)
+    let start = sel_semantic_back(t, at, top, want)
+    let end = sel_semantic_forward(t, at, bottom, want)
+    if !trim_whitespace { return .Some(Selection { start, end, rectangle: false }) }
+    let scalars = std.buf.new<u32>()
+    let first = sel_first_ink(t, start, end, mut scalars) ?? return .None
+    let last = sel_last_ink(t, first, end, mut scalars) ?? return .None
+    .Some(Selection { start: first, end: last, rectangle: false })
+}
+
+/// The last absolute row of the terminal, its scrollback included.
+priv fn sel_last_row(t: Terminal) -> u64 {
+    t.first_row() + t.scrollback_rows() + t.rows - 1
+}
+
+priv fn sel_before(a: Point, b: Point) -> bool {
+    a.row < b.row || (a.row == b.row && a.x < b.x)
+}
+
+/// Prompt rank of absolute row `at`: 2 for a prompt start, 1 for a continuation of one, 0 otherwise.
+/// A row that cannot be read has rank 0.
+priv fn sel_rank(t: Terminal, at: u64, mut probe: Row) -> u64 {
+    if !sel_load(t, at, mut probe) { return 0 }
+    if probe.flags & ROW_PROMPT != 0 { 2 } else if probe.flags & ROW_PROMPT_CONT != 0 { 1 } else { 0 }
+}
+
+/// The row that a walk upwards from the continuation row `r` yields: the top of its run when the
+/// run starts after a row without a prompt, else the prompt start above it. When the run reaches the
+/// top of the terminal, that is `r` itself.
+priv fn sel_continuation_top(t: Terminal, r: u64, mut probe: Row) -> u64 {
+    let first = t.first_row()
+    let at = r
+    loop {
+        if at <= first { return r }
+        let rank = sel_rank(t, at - 1, mut probe)
+        if rank == 0 { return at }
+        if rank == 2 { return at - 1 }
+        at -= 1
+    }
+}
+
+/// The nearest prompt row at or above `from`: a prompt start, or what `sel_continuation_top` makes of
+/// a continuation. None when there is none.
+priv fn sel_prompt_back(t: Terminal, from: u64, mut probe: Row) -> Option<u64> {
+    let first = t.first_row()
+    let r = from
+    loop {
+        let rank = sel_rank(t, r, mut probe)
+        if rank == 2 { return .Some(r) }
+        if rank == 1 { return .Some(sel_continuation_top(t, r, mut probe)) }
+        if r <= first { return .None }
+        r -= 1
+    }
+}
+
+/// The first row at or below `from` that is a prompt start or a continuation, the row a walk
+/// downwards yields. None when there is none.
+priv fn sel_prompt_fwd(t: Terminal, from: u64, mut probe: Row) -> Option<u64> {
+    let last = sel_last_row(t)
+    let r = from
+    loop {
+        if sel_rank(t, r, mut probe) != 0 { return .Some(r) }
+        if r >= last { return .None }
+        r += 1
+    }
+}
+
+/// The row where a walk downwards continues after yielding the prompt row `p`: the first row below
+/// the continuation rows that follow `p`. None when none is left.
+priv fn sel_prompt_after(t: Terminal, p: u64, mut probe: Row) -> Option<u64> {
+    let last = sel_last_row(t)
+    let r = p
+    loop {
+        if r >= last { return .None }
+        r += 1
+        if sel_rank(t, r, mut probe) != 1 { return .Some(r) }
+    }
+}
+
+/// The output block that the prompt row `p` opens: from the first output cell with text up to the last
+/// one before the next prompt. `p` is a continuation row when the rows of the prompt before it are gone.
+priv fn sel_output_block(t: Terminal, p: u64, mut scalars: buf<u32>) -> Option<Selection> {
+    let probe = Row.new()
+    let to = sel_last_row(t)
+    if sel_prompt_after(t, p, mut probe) is .Some(n) {
+        if sel_prompt_fwd(t, n, mut probe) is .Some(q) { to = if sel_prompt_column(t, q, mut probe) == 0 { q - 1 } else { q } }
+    }
+    sel_output_span(t, Point { row: p, x: sel_prompt_column(t, p, mut probe) }, to, mut scalars)
+}
+
+/// Where the first prompt or input cell of row `r` is, zero when it has none. Output can stand before it.
+priv fn sel_prompt_column(t: Terminal, r: u64, mut probe: Row) -> u64 {
+    if !sel_load(t, r, mut probe) { return 0 }
+    for x in 0..probe.used {
+        if sel_semantic(probe, x) != 0 { return x }
+    }
+    0
+}
+
+/// The output text from `from` to the end of row `to_row`: the first output
+/// cell with text, then the last output cell with text before a prompt or input cell. Prompt and
+/// input cells before the first output text are skipped.
+priv fn sel_output_span(t: Terminal, from: Point, to_row: u64, mut scalars: buf<u32>) -> Option<Selection> {
+    let row = Row.new()
+    let found = false
+    let start = from
+    let end = start
+    let r = from.row
+    while r <= to_row {
+        if !sel_load(t, r, mut row) { break }
+        for x in (if r == from.row { from.x } else { 0 })..t.cols {
+            let text = sel_codepoint(t, row, x, mut scalars) != 0
+            let semantic = sel_semantic(row, x)
+            if !found {
+                if text && semantic == 0 {
+                    found = true
+                    start = Point { row: r, x }
+                    end = start
+                }
+            } else {
+                if semantic != 0 { return .Some(Selection { start, end, rectangle: false }) }
+                if text { end = Point { row: r, x } }
+            }
+        }
+        r += 1
+    }
+    if found { .Some(Selection { start, end, rectangle: false }) } else { .None }
+}
+
+/// The output text before the prompt in row `next`, from the top of the terminal to the last cell with
+/// text, searched backwards. None when there is no text.
+priv fn sel_output_head(t: Terminal, next: u64, mut scalars: buf<u32>) -> Option<Selection> {
+    let first = t.first_row()
+    let row = Row.new()
+    let r = next
+    let x = sel_prompt_column(t, next, mut row)
+    loop {
+        if !sel_load(t, r, mut row) { return .None }
+        while x > 0 {
+            x -= 1
+            if sel_codepoint(t, row, x, mut scalars) != 0 {
+                return .Some(Selection { start: Point { row: first, x: 0 }, end: Point { row: r, x }, rectangle: false })
+            }
+        }
+        if r <= first { return .None }
+        r -= 1
+        x = t.cols
+    }
+}
+
+/// The semantic output block around `at`: the output that the nearest prompt above `at` starts, or
+/// else the output above the nearest prompt below it, from the top of the terminal. A blank cell
+/// counts as output, also one beside a prompt. None when `at` is a prompt or input cell, when the
+/// terminal has no prompt, or when the block has no text.
+pub fn Terminal.select_output(t: Terminal, at: Point) -> Option<Selection> {
+    if at.x >= t.cols { return .None }
+    let row = Row.new()
+    let scalars = std.buf.new<u32>()
+    if !sel_load(t, at.row, mut row) { return .None }
+    if sel_semantic(row, at.x) != 0 { return .None }
+    let probe = Row.new()
+    // Output that stands before a prompt belongs to the command above it.
+    let beside = sel_rank(t, at.row, mut probe) != 0 && at.x < sel_prompt_column(t, at.row, mut probe)
+    let above: Option<u64> = if !beside { .Some(at.row) } else if at.row > t.first_row() { .Some(at.row - 1) } else { .None }
+    if above is .Some(r) && sel_prompt_back(t, r, mut probe) is .Some(p) { return sel_output_block(t, p, mut scalars) }
+    let next = sel_prompt_fwd(t, at.row, mut probe) ?? return .None
+    sel_output_head(t, next, mut scalars)
+}
+
+/// The first and the last cell with text other than a space or a tab, over the whole terminal. None
+/// when there is no such cell. Scrollback is included.
+pub fn Terminal.select_all(t: Terminal) -> Option<Selection> {
+    let scalars = std.buf.new<u32>()
+    let to = Point { row: sel_last_row(t), x: t.cols - 1 }
+    let from = Point { row: t.first_row(), x: 0 }
+    let start = sel_first_ink(t, from, to, mut scalars) ?? return .None
+    let end = sel_last_ink(t, start, to, mut scalars) ?? return .None
+    .Some(Selection { start, end, rectangle: false })
+}
+
+/// A keyboard-style move of the end of a selection, see `Terminal.selection_adjust`.
+@derive(Copy, Eq, Show)
+pub enum SelectionStep {
+    /// The previous cell with text, which may be on an earlier row.
+    Left
+    /// The next cell with text, which may be on a later row.
+    Right
+    /// The same column one row up, or column 0 of the top row.
+    Up
+    /// The same column on the next row below that has text, or the last column of the current row.
+    Down
+    /// Column 0 of the top row of the terminal.
+    Home
+    /// The last column of the last row that has text, or the end unchanged when there is none.
+    End
+    /// The same column one screen of rows up, or column 0 of the top row.
+    PageUp
+    /// The same column one screen of rows down, or the end of the last row that has text.
+    PageDown
+    /// Column 0 of the same row.
+    BeginningOfLine
+    /// The last column of the same row.
+    EndOfLine
+}
+
+/// Moves the end of `s` by one `step`, keeping its start and its shape. Movements that find no text
+/// keep the end where it is, except that Up, Down and the line moves still change the column. An end
+/// outside of the terminal counts as the nearest cell.
+pub fn Terminal.selection_adjust(t: Terminal, s: Selection, step: SelectionStep) -> Selection {
+    let end = Point { row: std.num.clamp(s.end.row, t.first_row(), sel_last_row(t)), x: sel_clamp(s.end.x, t.cols) }
+    Selection { start: s.start, end: sel_step_end(t, end, step), rectangle: s.rectangle }
+}
+
+priv fn sel_step_end(t: Terminal, end: Point, step: SelectionStep) -> Point {
+    let first = t.first_row()
+    let last = sel_last_row(t)
+    match step {
+        .Left => sel_text_step(t, end, false),
+        .Right => sel_text_step(t, end, true),
+        .Up => if end.row > first { Point { row: end.row - 1, x: end.x } } else { Point { row: end.row, x: 0 } },
+        .Down => sel_text_row_below(t, end),
+        .Home => Point { row: first, x: 0 },
+        .End => sel_text_row_end(t) ?? end,
+        .PageUp => if end.row >= first + t.rows { Point { row: end.row - t.rows, x: end.x } } else { Point { row: first, x: 0 } },
+        .PageDown => if end.row + t.rows <= last { Point { row: end.row + t.rows, x: end.x } } else { sel_text_row_end(t) ?? end },
+        .BeginningOfLine => Point { row: end.row, x: 0 },
+        .EndOfLine => Point { row: end.row, x: t.cols - 1 },
+    }
+}
+
+/// Whether absolute row `at` has a cell with text. `row` and `scalars` are reused buffers.
+priv fn sel_row_has_text(t: Terminal, at: u64, mut row: Row, mut scalars: buf<u32>) -> bool {
+    if !sel_load(t, at, mut row) { return false }
+    for x in 0..t.cols {
+        if sel_codepoint(t, row, x, mut scalars) != 0 { return true }
+    }
+    false
+}
+
+/// The end moved to the same column of the next row below `end` that has text.
+priv fn sel_text_row_below(t: Terminal, end: Point) -> Point {
+    let row = Row.new()
+    let scalars = std.buf.new<u32>()
+    let last = sel_last_row(t)
+    let r = end.row + 1
+    while r <= last {
+        if sel_row_has_text(t, r, mut row, mut scalars) { return Point { row: r, x: end.x } }
+        r += 1
+    }
+    Point { row: end.row, x: t.cols - 1 }
+}
+
+/// The last column of the last row, going up from the bottom, that has text. None when no row has.
+priv fn sel_text_row_end(t: Terminal) -> Option<Point> {
+    let row = Row.new()
+    let scalars = std.buf.new<u32>()
+    let first = t.first_row()
+    let r = sel_last_row(t)
+    loop {
+        if sel_row_has_text(t, r, mut row, mut scalars) { return .Some(Point { row: r, x: t.cols - 1 }) }
+        if r <= first { return .None }
+        r -= 1
+    }
+}
+
+/// The nearest cell with text after `end` in the given direction, or `end` when there is none.
+priv fn sel_text_step(t: Terminal, end: Point, forward: bool) -> Point {
+    let row = Row.new()
+    let scalars = std.buf.new<u32>()
+    let first = t.first_row()
+    let last = sel_last_row(t)
+    let r = end.row
+    let x = end.x
+    if !sel_load(t, r, mut row) { return end }
+    loop {
+        if forward {
+            if x + 1 < t.cols {
+                x += 1
+            } else {
+                if r >= last { return end }
+                r += 1
+                x = 0
+                if !sel_load(t, r, mut row) { return end }
+            }
+        } else {
+            if x > 0 {
+                x -= 1
+            } else {
+                if r <= first { return end }
+                r -= 1
+                x = t.cols - 1
+                if !sel_load(t, r, mut row) { return end }
+            }
+        }
+        if sel_codepoint(t, row, x, mut scalars) != 0 { return Point { row: r, x } }
+    }
+}

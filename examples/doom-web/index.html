@@ -1,0 +1,433 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title data-text="wall">Doom on 64,000 terminals</title>
+    <meta
+      name="description"
+      content="Play the free game data of Freedoom on 64,000 real terminals in one browser tab. Each pixel is a terminal of its own."
+    />
+    <meta property="og:title" content="Doom on 64,000 terminals" />
+    <meta property="og:type" content="website" />
+    <meta property="og:image" content="https://termsplit.com/vt-card.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/src/look.css" />
+    <style>
+      html,
+      body {
+        overflow: hidden;
+      }
+      body {
+        display: grid;
+        grid-template-rows: minmax(0, 1fr) auto;
+      }
+
+      #stage {
+        position: relative;
+        overflow: hidden;
+        background: #000;
+        cursor: crosshair;
+        touch-action: none;
+      }
+      #stage.panning {
+        cursor: grabbing;
+      }
+      #wall,
+      #labels {
+        position: absolute;
+        top: 0;
+        left: 0;
+      }
+      #wall {
+        transform-origin: 0 0;
+        will-change: transform;
+      }
+      #wall canvas {
+        image-rendering: pixelated;
+      }
+      #labels {
+        pointer-events: none;
+      }
+      .window {
+        position: absolute;
+        overflow: hidden;
+        background: #000;
+        pointer-events: none;
+      }
+      .window.selected {
+        outline: 2px solid var(--accent);
+        pointer-events: auto;
+      }
+      .window > div {
+        transform-origin: 0 0;
+        /* Cuts the terminal's room for a scrollbar, which would end outside of the pixel. */
+        overflow: hidden;
+      }
+
+      #inspector {
+        position: absolute;
+        inset: 0 0 0 auto;
+        z-index: 1;
+        display: flex;
+        flex-direction: column;
+        width: min(372px, 100%);
+        overflow: auto;
+        background: var(--surface);
+        border-left: 1px solid var(--line);
+        cursor: auto;
+      }
+      #inspector > * {
+        padding: 12px 16px;
+      }
+      #inspector header {
+        display: flex;
+        justify-content: space-between;
+        align-items: start;
+        padding: 16px;
+      }
+      #inspector header button {
+        border-color: currentColor;
+        color: inherit;
+      }
+      #inspector h2 {
+        margin: 0;
+        font-size: 22px;
+        font-weight: 565;
+        letter-spacing: -0.02em;
+        line-height: 1.15;
+      }
+      #inspector header p {
+        margin: 3px 0 0;
+      }
+      #inspector .buttons + .buttons {
+        padding-top: 0;
+      }
+      #inspector .buttons button {
+        padding: 0 10px;
+      }
+      #state {
+        display: grid;
+        grid-template-columns: max-content 1fr;
+        gap: 3px 14px;
+        margin: 0;
+        font-variant-numeric: tabular-nums;
+      }
+      #state dt {
+        color: var(--dim);
+      }
+      #state dd {
+        margin: 0;
+      }
+      #bytes {
+        flex: 1;
+        min-height: 0;
+        margin: 0;
+        overflow: hidden;
+        border-top: 1px solid var(--line);
+        color: var(--dim);
+        font: 12px/1.5 var(--mono);
+        white-space: pre;
+        display: flex;
+        flex-direction: column;
+        justify-content: end;
+      }
+      #bytes b {
+        color: var(--accent-light);
+        font-weight: 400;
+      }
+
+      #bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px 20px;
+        /* In a small window the picture keeps half of the height and the bar scrolls. */
+        max-height: 50vh;
+        overflow: auto;
+        padding: 9px 20px 10px;
+        border-top: 1px solid var(--line);
+      }
+      #bar > div,
+      #writes,
+      .pixel-form {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+      }
+      #numbers {
+        gap: 6px 18px;
+      }
+      .number {
+        color: var(--dim);
+        font-size: 12px;
+        line-height: 1.3;
+        white-space: nowrap;
+      }
+      .number output {
+        display: block;
+        color: var(--paper);
+        font-size: 19px;
+        font-weight: 565;
+        font-variant-numeric: tabular-nums;
+        letter-spacing: -0.02em;
+        line-height: 1.2;
+      }
+      #controls {
+        gap: 8px 12px;
+      }
+      #writes,
+      .pixel-form {
+        gap: 7px;
+        color: var(--dim);
+      }
+      .pixel-form input {
+        width: 46px;
+        padding: 0 4px 0 8px;
+        appearance: textfield;
+      }
+      .pixel-form input::-webkit-inner-spin-button {
+        display: none;
+      }
+      #bar #notes {
+        flex: 1 0 100%;
+        justify-content: space-between;
+        gap: 6px 28px;
+        color: var(--dim);
+        font-size: 13px;
+      }
+
+      #start {
+        position: fixed;
+        inset: 0;
+        z-index: 10;
+        display: grid;
+        grid-template-rows: 1fr auto;
+        overflow: auto;
+      }
+      #start-box {
+        display: grid;
+        justify-items: center;
+        align-content: center;
+        gap: 18px;
+        padding: 24px min(24px, 4vw) 12px;
+        text-align: center;
+        text-wrap: balance;
+        overflow-wrap: anywhere;
+      }
+      #start p,
+      #start h1 {
+        margin: 0;
+      }
+      #dots {
+        width: min(100%, 960px);
+        image-rendering: pixelated;
+        /* Its black pixels leave the picture behind it visible. */
+        mix-blend-mode: lighten;
+      }
+      #start-title {
+        margin-top: -14px !important;
+        font-size: clamp(min(32px, 11vw), 4.2vw, 54px);
+        font-weight: 565;
+        letter-spacing: -0.045em;
+        line-height: 1.05;
+      }
+      #start-about,
+      #start-needs,
+      #start-message,
+      #start-error {
+        max-width: 60ch;
+        color: var(--muted);
+        font-size: 17px;
+        line-height: 1.55;
+      }
+      #start-message,
+      #start-error {
+        color: var(--accent-light);
+      }
+      #start-choice {
+        display: grid;
+        align-items: center;
+        min-height: 52px;
+        margin-block: 6px 2px;
+      }
+      #start-choice button {
+        height: 52px;
+        padding: 0 min(26px, 5vw);
+        font-size: 17px;
+      }
+      #start-choice .buttons {
+        gap: 10px;
+      }
+      #start-bar {
+        color: var(--paper);
+        font-size: 17px;
+        font-variant-numeric: tabular-nums;
+      }
+      #start-age {
+        max-width: 60ch;
+        font-size: 15px;
+        line-height: 1.55;
+      }
+      #start-facts {
+        color: var(--dim);
+      }
+      #start-facts p {
+        display: inline;
+      }
+      #start footer {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 6px 28px;
+        padding: 14px 24px 20px;
+      }
+      .scriptless {
+        position: fixed;
+        inset: 0;
+        z-index: 9;
+        display: grid;
+        place-content: center;
+        gap: 12px;
+        margin: 0;
+        padding: 24px;
+        background: #000;
+        text-align: center;
+      }
+      .unseen {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+      }
+    </style>
+  </head>
+  <body>
+    <noscript>
+      <p class="scriptless">
+        <span>The demo needs JavaScript.</span> <span lang="de">Die Demo braucht JavaScript.</span>
+        <a href="licenses.html">Licenses and source</a>
+      </p>
+    </noscript>
+    <section
+      id="start"
+      class="scene"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="start-title"
+      hidden
+    >
+      <div id="start-box">
+        <canvas id="dots" width="320" height="84" aria-hidden="true"></canvas>
+        <h1 id="start-title"></h1>
+        <p id="start-about"></p>
+        <p id="start-needs"></p>
+        <p id="start-message" hidden></p>
+        <p id="start-small" hidden><a href="widgets.html?play&amp;grid=20x20"></a></p>
+        <p id="start-error" role="alert" hidden></p>
+        <p id="start-age" role="note"></p>
+        <div id="start-choice">
+          <div id="start-buttons" class="buttons">
+            <button id="start-play" class="primary" type="button"></button>
+            <button id="start-demo" type="button"></button>
+          </div>
+          <button id="start-retry" class="primary" type="button" hidden></button>
+          <p id="start-bar" hidden></p>
+        </div>
+        <div id="start-facts">
+          <p id="start-download"></p>
+          <p id="start-sound"></p>
+        </div>
+      </div>
+      <footer>
+        <a id="home" href="https://termsplit.com/">TermSplit VT</a>
+        <span id="start-licenses"><a href="licenses.html"></a></span>
+        <a id="language"></a>
+      </footer>
+    </section>
+    <main id="stage">
+      <div id="wall"></div>
+      <canvas id="labels" aria-hidden="true"></canvas>
+      <div id="windows"></div>
+      <aside id="inspector" data-label="inspector" hidden>
+        <header>
+          <div>
+            <h2 id="name"></h2>
+            <p id="device"></p>
+          </div>
+          <button id="leave" data-text="leave">Back to Doom</button>
+        </header>
+        <div id="sizes" class="buttons" role="group" data-label="sizes"></div>
+        <div class="buttons">
+          <button id="freeze" aria-pressed="false" data-text="freeze">Freeze</button>
+          <button id="shell" data-text="shell">Run a shell</button>
+          <button id="nested" data-text="nested">Run Doom</button>
+          <button id="reset" data-text="reset">Reset</button>
+        </div>
+        <p id="keys" data-text="keys">
+          Esc leaves this terminal. Ctrl+[ sends Escape unless the program uses the Kitty keyboard
+          protocol.
+        </p>
+        <dl id="state"></dl>
+        <pre id="bytes" role="region" data-label="bytesRegion"></pre>
+      </aside>
+    </main>
+    <footer id="bar">
+      <div id="numbers" role="group" data-label="numbers">
+        <div class="number">
+          <output id="ptys" aria-live="off">0</output><span data-text="terminals">terminals</span>
+        </div>
+        <div class="number">
+          <output id="fps" aria-live="off">0</output
+          ><span data-text="framesPerSecond">frames per second</span>
+        </div>
+        <div class="number">
+          <output id="written" aria-live="off">0</output
+          ><span data-text="writtenPerFrame">written per frame</span>
+        </div>
+        <div class="number">
+          <output id="rate" aria-live="off">0</output
+          ><span data-text="kbPerSecond">KB per second</span>
+        </div>
+        <div class="number">
+          <output id="kernel" aria-live="off">0</output
+          ><span data-text="msKernel">ms in the kernel</span>
+        </div>
+        <div class="number">
+          <output id="engines" aria-live="off">0</output
+          ><span data-text="msEngines">ms in the engines</span>
+        </div>
+      </div>
+      <div id="controls">
+        <button id="play" class="primary" data-text="newGame">New game</button>
+        <button id="aim" type="button" aria-pressed="false" data-text="aim">Mouse aim (M)</button>
+        <div id="writes" role="group" data-label="writes">
+          <span data-text="write">Write</span>
+          <div class="choice">
+            <button id="changed" aria-pressed="true" data-text="changed">Changed pixels</button>
+            <button id="every" aria-pressed="false" data-text="every">Every pixel</button>
+          </div>
+        </div>
+        <form id="pixel-form" class="pixel-form" data-label="pixelForm">
+          <label for="pixel-x" data-text="column">Column</label>
+          <input id="pixel-x" type="number" min="0" value="160" required />
+          <label for="pixel-y" data-text="row">Row</label>
+          <input id="pixel-y" type="number" min="0" value="100" required />
+          <button id="open-terminal" type="submit" data-text="open">Open</button>
+        </form>
+      </div>
+      <div id="notes">
+        <span id="message" role="status" data-text="notStarted">Not started</span>
+        <button id="stopped" type="button" data-text="retry" hidden>Try again</button>
+        <a id="licenses-link" href="licenses.html" data-text="licenses">Licenses and source</a>
+      </div>
+    </footer>
+    <script type="module" src="/src/wall.ts"></script>
+  </body>
+</html>

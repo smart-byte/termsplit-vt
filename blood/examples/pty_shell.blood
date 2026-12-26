@@ -1,0 +1,95 @@
+/// A process on a pseudo-terminal. `/bin/sh` runs one short script, which prints escape sequences; it is not an
+/// interactive shell session. The terminal reports what the output changed as events, and its reply to a status
+/// request goes back to the process.
+namespace tsvt_examples.pty_shell
+
+/// The program sets a title and a working directory, marks a prompt and rings the bell, asks for the
+/// terminal status and reads back the four bytes of the answer.
+priv const SCRIPT: str = "stty raw -echo; printf '\\033]2;build\\007\\033]7;file:///work\\007\\033]133;A\\007\\a\\033[5n'; dd bs=1 count=4 2>/dev/null >/dev/null; printf 'reply read\\n'"
+
+/// Writes the bytes into the terminal, collecting the events it reports and the replies it makes.
+fn feed(mut t: tsvt.Terminal, mut report: std.bytes.Bytes, mut reply: std.bytes.Bytes, bytes: [u8]) {
+    let at: u64 = 0
+    while at < bytes.len() {
+        at += t.write(bytes[at..bytes.len()])
+        t.take_replies(mut reply)
+        while t.next_event() is .Some(e) {
+            report.push_str(event_text(t, e))
+            report.push_byte('\n')
+        }
+    }
+}
+
+fn event_text(t: tsvt.Terminal, e: tsvt.Event) -> str {
+    match e {
+        .Bell => "bell"
+        .TitleChanged => "title ${std.text.from_utf8_lossy(t.title())}"
+        .DirectoryChanged => "directory ${std.text.from_utf8_lossy(t.working_directory())}"
+        .Prompt(p) => match p.mark {
+            .PromptStart => "prompt start"
+            .InputStart => "prompt input"
+            .OutputStart => "prompt output"
+            .CommandEnd => "prompt end"
+        }
+        _ => "other"
+    }
+}
+
+/// Lines of the events in the order they came, then the reply sent back and the rows on the screen.
+pub fn shell_report() -> str needs { pty.PtySys, std.os.Libc } {
+    let p = pty.Pty.spawn("/bin/sh", ["-c", SCRIPT], pty.SpawnOptions.new(pty.WinSize.new(5, 40))) catch {
+        std.sys.IoError { .. } => return "spawn failed"
+    }
+    let t = tsvt.Terminal.new(tsvt.Config { cols: 40, rows: 5 })
+    let report = std.bytes.Bytes.new()
+    let sent = std.bytes.Bytes.new()
+    let steps: u64 = 0
+    while steps < 100 {
+        steps += 1
+        let chunk = std.bytes.Bytes.new()
+        let got = p.read_within(mut chunk, std.time.millis(2000)) catch {
+            std.sys.IoError { .. } => 0
+        }
+        if got == 0 { break }
+        feed(mut t, mut report, mut sent, chunk.view_of())
+        if sent.len() != 0 {
+            let wrote = try {
+                p.write_all(sent.view_of())?
+                true
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+            if !wrote { break }
+            report.push_str("reply sent ${std.text.from_utf8_lossy(sent.view_of()).replace("\x1b", "ESC")}\n")
+            sent.clear()
+        }
+    }
+    let _ = pty.Pty.close(move p)
+    report.push_str("screen: ${screen_text(t)}\n")
+    std.text.from_utf8_lossy(report.view_of())
+}
+
+/// Text of the rows of the screen, separated by slashes.
+fn screen_text(t: tsvt.Terminal) -> str {
+    let out = std.bytes.Bytes.new()
+    let row = tsvt.Row.new()
+    for y in 0..t.rows {
+        if t.read_row(t.scrollback_rows() + y, mut row) {
+            for x in 0..row.used {
+                let scalars = std.buf.new<u32>()
+                t.row_scalars(row, x, mut scalars)
+                if scalars.len() == 0 { out.push_byte(' ') }
+                for i in 0..scalars.len() { out.push_scalar(scalars.get(i)) }
+            }
+        }
+        out.push_byte('/')
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    provide { pty.PtySys, std.os.Libc } {
+        std.sys.Stdio.write_out(std.bytes.of_str(shell_report()))?
+    }
+    0
+}

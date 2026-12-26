@@ -1,0 +1,568 @@
+/// OSC 72 (Kitty drag and drop) client registration, drag-in state, and the host-side
+/// encoders for drag move, drop, and leave.
+namespace tsvt
+
+priv const KDND_MAX_MIME_LIST_BYTES: u64 = 1048576
+priv const KDND_MAX_ITEMS: u64 = 16
+priv const KDND_MAX_CHUNK_RAW: u64 = 3072
+priv const KDND_MAX_CHUNK_PLAIN: u64 = 4096
+
+/// Operation chosen by the client for a drop. `Cancel` rejects or cancels it.
+@derive(Copy, Eq, Show)
+pub enum DropOperation {
+    Cancel,
+    Copy,
+    Move,
+}
+
+/// Terminal-to-host transition produced by one client command or host call.
+@derive(Copy, Eq, Show)
+pub enum DropEvent {
+    /// The client registered, re-registered, or unregistered.
+    Registration,
+    /// The client answered the current hover offer.
+    Acceptance,
+    /// The drop ended without a transfer, also because another drag took its place or the client
+    /// unregistered.
+    ConcludedCancel,
+    ConcludedCopy,
+    ConcludedMove,
+}
+
+/// Native pointer position and the operations the drag source allows.
+@derive(Copy, Eq, Show)
+pub struct DragMove {
+    /// Zero-based terminal cell column.
+    pub cell_x: u32,
+    /// Zero-based terminal cell row.
+    pub cell_y: u32,
+    /// Pixels relative to the terminal content origin.
+    pub pixel_x: i32,
+    pub pixel_y: i32,
+    pub allow_copy: bool,
+    pub allow_move: bool,
+}
+
+/// One representation captured by a native drop.
+pub struct DropItem {
+    pub mime: str,
+    pub data: std.bytes.Bytes,
+}
+
+/// What a client command produced: reply bytes for the PTY, and what the host needs to know, in order.
+priv struct KdndOutcome {
+    pub reply: std.bytes.Bytes,
+    pub events: Vec<DropEvent>,
+}
+
+/// OSC 72 state for one terminal. `KdndState.new()` allocates nothing.
+priv struct KdndState {
+    live: bool,
+    session: KdndSession,
+}
+
+/// Empty state, which accepts no drops until a client registers.
+fn KdndState.new() -> KdndState {
+    KdndState { live: false, session: kdnd_session_new() }
+}
+
+/// The operation the client accepted for the current drag, or `None` while it is still answering.
+priv fn kdnd_client_accepted(st: KdndState) -> Option<DropOperation> {
+    if st.session.accept_in_progress { return .None }
+    st.session.accepted
+}
+
+@derive(Copy)
+priv enum KdndEventType {
+    AcceptDrops,
+    StopAcceptingDrops,
+    DropMove,
+    DropDropped,
+    RequestData,
+    RequestError,
+    OfferDrag,
+    PresentData,
+    ChangeDragImage,
+    DragOfferEvent,
+    DragOfferError,
+    UriListData,
+    Query,
+}
+
+@derive(Copy)
+priv struct KdndMeta {
+    event: Option<KdndEventType>,
+    more: bool,
+    client_id: u32,
+    operation: u32,
+    cell_x: i32,
+    cell_y: i32,
+    pixel_x: i32,
+    pixel_y: i32,
+}
+
+@derive(Copy)
+priv struct KdndChunking {
+    active: bool,
+    meta: KdndMeta,
+}
+
+priv struct KdndOffered {
+    mimes: Vec<str>,
+    payload: std.bytes.Bytes,
+}
+
+priv struct KdndSession {
+    chunking: KdndChunking,
+    client_id: u32,
+    registered: std.bytes.Bytes,
+    hovered: bool,
+    dropped: bool,
+    accepted: Option<DropOperation>,
+    accept_in_progress: bool,
+    accepted_mimes: std.bytes.Bytes,
+    offered: Option<KdndOffered>,
+    items: Vec<DropItem>,
+}
+
+priv fn kdnd_meta_empty() -> KdndMeta {
+    KdndMeta { event: .None, more: false, client_id: 0, operation: 0, cell_x: 0, cell_y: 0, pixel_x: 0, pixel_y: 0 }
+}
+
+priv fn kdnd_session_new() -> KdndSession {
+    KdndSession {
+        chunking: KdndChunking { active: false, meta: kdnd_meta_empty() },
+        client_id: 0,
+        registered: std.bytes.Bytes.new(),
+        hovered: false,
+        dropped: false,
+        accepted: .None,
+        accept_in_progress: false,
+        accepted_mimes: std.bytes.Bytes.new(),
+        offered: .None,
+        items: [],
+    }
+}
+
+priv fn kdnd_operation_from_protocol(v: u32) -> DropOperation {
+    if v == 1 { return .Copy }
+    if v == 2 { return .Move }
+    .Cancel
+}
+
+priv fn kdnd_event_parse(c: u8) -> Option<KdndEventType> {
+    if c == 'a' { return .Some(.AcceptDrops) }
+    if c == 'A' { return .Some(.StopAcceptingDrops) }
+    if c == 'm' { return .Some(.DropMove) }
+    if c == 'M' { return .Some(.DropDropped) }
+    if c == 'r' { return .Some(.RequestData) }
+    if c == 'R' { return .Some(.RequestError) }
+    if c == 'o' { return .Some(.OfferDrag) }
+    if c == 'p' { return .Some(.PresentData) }
+    if c == 'P' { return .Some(.ChangeDragImage) }
+    if c == 'e' { return .Some(.DragOfferEvent) }
+    if c == 'E' { return .Some(.DragOfferError) }
+    if c == 'k' { return .Some(.UriListData) }
+    if c == 'q' { return .Some(.Query) }
+    .None
+}
+
+/// Unsigned decimal of at most ten digits starting at `p`. On success `p` moves past the digits.
+priv fn kdnd_unsigned(raw: [u8], mut p: u64) -> Option<(u32, u64)> {
+    let start = p
+    let value: u64 = 0
+    while p < raw.len() && p < start + 10 && raw[p] >= '0' && raw[p] <= '9' {
+        value = value * 10 + (raw[p] - '0').to_u64()
+        p += 1
+    }
+    if p == start { return .None }
+    if value > 4294967295 { return .None }
+    .Some((value.to_u32(), p))
+}
+
+/// Strict OSC 72 metadata: unknown keys, malformed fields, and out-of-range values reject the record.
+/// A repeated key keeps its last value.
+priv fn kdnd_meta_parse(raw: [u8]) -> Option<KdndMeta> {
+    let m = kdnd_meta_empty()
+    let p: u64 = 0
+    while p < raw.len() {
+        let key = raw[p]
+        p += 1
+        if !(key == 't' || key == 'm' || key == 'i' || key == 'o' || key == 'x' || key == 'y' || key == 'X' || key == 'Y') {
+            return .None
+        }
+        if p >= raw.len() || raw[p] != '=' { return .None }
+        p += 1
+        if p >= raw.len() { return .None }
+        if key == 't' {
+            m.event = kdnd_event_parse(raw[p])
+            if m.event is .None { return .None }
+            p += 1
+        } else if key == 'm' || key == 'i' || key == 'o' {
+            let .Some((v, next)) = kdnd_unsigned(raw, mut p) else { return .None }
+            p = next
+            if key == 'm' { m.more = v != 0 }
+            else if key == 'i' { m.client_id = v }
+            else { m.operation = v }
+        } else {
+            let negative = raw[p] == '-'
+            if negative { p += 1 }
+            let .Some((mag, next)) = kdnd_unsigned(raw, mut p) else { return .None }
+            p = next
+            // A magnitude above the signed range wraps, as in Kitty.
+            let zero: i32 = 0
+            let value: i32 = if negative { zero.wrapping_sub(mag.to_i32()) } else { mag.to_i32() }
+            if key == 'x' { m.cell_x = value }
+            else if key == 'y' { m.cell_y = value }
+            else if key == 'X' { m.pixel_x = value }
+            else { m.pixel_y = value }
+        }
+        if p >= raw.len() { break }
+        if raw[p] != ':' { return .None }
+        p += 1
+    }
+    .Some(m)
+}
+
+/// Forgets a command of which only some chunks arrived, and the drag over the terminal. The registration
+/// and a drop stay.
+priv fn kdnd_reset(mut st: KdndState) {
+    st.session.chunking = KdndChunking { active: false, meta: kdnd_meta_empty() }
+    kdnd_forget_drag(mut st.session)
+}
+
+/// No drag is over the terminal any more, so the answer to it counts no longer.
+priv fn kdnd_forget_drag(mut s: KdndSession) {
+    s.hovered = false
+    s.offered = .None
+    s.accepted = .None
+    s.accept_in_progress = false
+    s.accepted_mimes.clear()
+}
+
+/// Applies the chunk rule to a command and returns the metadata it stands for.
+/// Continuation chunks keep the first chunk's fields and take `more` from their own record.
+priv fn kdnd_chunk_apply(mut c: KdndChunking, meta: KdndMeta) -> KdndMeta {
+    if c.active {
+        let effective = c.meta
+        effective.more = meta.more
+        c.active = meta.more
+        return effective
+    }
+    if meta.more {
+        c.active = true
+        c.meta = meta
+    }
+    meta
+}
+
+@derive(Copy)
+priv enum KdndEncoding {
+    Plain,
+    Base64,
+}
+
+@derive(Copy)
+priv enum KdndErrorKind {
+    Drop,
+    Drag,
+}
+
+@derive(Copy)
+priv struct KdndKeys {
+    x: i32,
+    y: i32,
+    upper_y: i32,
+}
+
+priv fn kdnd_no_keys() -> KdndKeys {
+    KdndKeys { x: 0, y: 0, upper_y: 0 }
+}
+
+/// Appends one OSC 72 command, split into chunks at the protocol's size limits.
+priv fn kdnd_encode(mut out: std.bytes.Bytes, header: [u8], client_id: u32, data: [u8], encoding: KdndEncoding, end: StringEnd) {
+    let id = std.bytes.Bytes.new()
+    if client_id != 0 {
+        id.push_str(":i=")
+        id.push_u64(client_id.to_u64())
+    }
+    if data.len() == 0 {
+        out.push_str("\x1b]72;")
+        out.push_bytes(header)
+        out.push_bytes(id.view_of())
+        end.write(mut out)
+        return
+    }
+    let limit = if encoding is .Plain { KDND_MAX_CHUNK_PLAIN } else { KDND_MAX_CHUNK_RAW }
+    let offset: u64 = 0
+    while offset < data.len() {
+        let chunk_len = if data.len() - offset < limit { data.len() - offset } else { limit }
+        let stop = offset + chunk_len
+        out.push_str("\x1b]72;")
+        out.push_bytes(header)
+        out.push_bytes(id.view_of())
+        out.push_str(if stop < data.len() { ":m=1;" } else { ":m=0;" })
+        if encoding is .Plain {
+            out.push_bytes(data[offset..stop])
+        } else {
+            b64_encode(data[offset..stop], mut out)
+        }
+        end.write(mut out)
+        offset = stop
+    }
+}
+
+priv fn kdnd_encode_error(mut out: std.bytes.Bytes, kind: KdndErrorKind, keys: KdndKeys, client_id: u32, errno: str, description: str, end: StringEnd) {
+    let header = std.bytes.Bytes.new()
+    header.push_str(if kind is .Drop { "t=R" } else { "t=E" })
+    if keys.x != 0 {
+        header.push_str(":x=")
+        header.push_i64(keys.x.to_i64())
+    }
+    if keys.y != 0 {
+        header.push_str(":y=")
+        header.push_i64(keys.y.to_i64())
+    }
+    if keys.upper_y != 0 {
+        header.push_str(":Y=")
+        header.push_i64(keys.upper_y.to_i64())
+    }
+    let payload = std.bytes.Bytes.new()
+    payload.push_str(errno)
+    if description.len() > 0 {
+        payload.push_byte(':')
+        payload.push_str(description)
+    }
+    kdnd_encode(mut out, header.view_of(), client_id, payload.view_of(), .Plain, end)
+}
+
+priv fn kdnd_reset_drop(mut s: KdndSession) {
+    s.offered = .None
+    s.items.clear()
+    s.accepted_mimes.clear()
+    s.hovered = false
+    s.dropped = false
+    s.accepted = .None
+    s.accept_in_progress = false
+}
+
+priv fn kdnd_register(mut s: KdndSession, payload: [u8], continuation: bool, more: bool) -> Option<DropEvent> {
+    if !continuation { s.registered.clear() }
+    if s.registered.len() + payload.len() > KDND_MAX_MIME_LIST_BYTES { return .None }
+    s.registered.push_bytes(payload)
+    if more { .None } else { .Some(.Registration) }
+}
+
+priv fn kdnd_accept_status(mut s: KdndSession, meta: KdndMeta, payload: [u8]) -> Option<DropEvent> {
+    if !s.accept_in_progress {
+        s.accepted_mimes.clear()
+        s.accept_in_progress = true
+        s.accepted = .Some(kdnd_operation_from_protocol(meta.operation))
+    }
+    if payload.len() > 0 {
+        if s.accepted_mimes.len() + payload.len() > KDND_MAX_MIME_LIST_BYTES {
+            s.accept_in_progress = meta.more
+            return .None
+        }
+        s.accepted_mimes.push_bytes(payload)
+    }
+    if meta.more { return .None }
+    s.accept_in_progress = false
+    if s.accepted_mimes.len() > 0 {
+        let i: u64 = 0
+        while i < s.accepted_mimes.len() {
+            if s.accepted_mimes.byte(i) == ' ' { s.accepted_mimes.set(i, 0) }
+            i += 1
+        }
+        s.accepted_mimes.push_byte(0)
+    }
+    .Some(.Acceptance)
+}
+
+priv fn kdnd_semi_index(body: [u8]) -> u64 {
+    let i: u64 = 0
+    while i < body.len() {
+        if body[i] == ';' { return i }
+        i += 1
+    }
+    body.len()
+}
+
+/// Applies one client OSC 72 command (the bytes after `72;`).
+priv fn kdnd_handle(mut st: KdndState, body: [u8], end: StringEnd) -> KdndOutcome {
+    let semi = kdnd_semi_index(body)
+    let raw = body[0..semi]
+    let payload = if semi < body.len() { body[semi + 1..] } else { body[0..0] }
+    let out = std.bytes.Bytes.new()
+    let .Some(raw_meta) = kdnd_meta_parse(raw) else { return KdndOutcome { reply: out, events: [] } }
+    let continuation = st.live && st.session.chunking.active
+    let meta = if st.live { kdnd_chunk_apply(mut st.session.chunking, raw_meta) } else { raw_meta }
+    let .Some(event_type) = meta.event else { return KdndOutcome { reply: out, events: [] } }
+    let events: Vec<DropEvent> = []
+    if event_type is .AcceptDrops {
+        if meta.cell_x == 1 { return KdndOutcome { reply: out, events: [] } }
+        if !st.live {
+            st.live = true
+            st.session = kdnd_session_new()
+            let _ = kdnd_chunk_apply(mut st.session.chunking, raw_meta)
+        }
+        st.session.client_id = meta.client_id
+        if kdnd_register(mut st.session, payload, continuation, meta.more) is .Some(event) { events.push(event) }
+    } else if event_type is .StopAcceptingDrops {
+        if st.live {
+            if st.session.dropped { events.push(.ConcludedCancel) }
+            st.live = false
+            st.session = kdnd_session_new()
+            events.push(.Registration)
+        }
+    } else if event_type is .DropMove {
+        if st.live && kdnd_accept_status(mut st.session, meta, payload) is .Some(event) { events.push(event) }
+    } else if event_type is .RequestData {
+        if kdnd_data_request(mut st, mut out, meta, end) is .Some(event) { events.push(event) }
+    } else if event_type is .OfferDrag {
+        if meta.cell_x == 0 {
+            kdnd_encode_error(mut out, .Drag, kdnd_no_keys(), meta.client_id, "EPERM", "drag out is not supported by this terminal", end)
+        }
+    } else if event_type is .PresentData || event_type is .ChangeDragImage {
+        kdnd_encode_error(mut out, .Drag, kdnd_no_keys(), meta.client_id, "EPERM", "drag out is not supported by this terminal", end)
+    } else if event_type is .Query {
+        kdnd_encode(mut out, b"t=q", meta.client_id, payload[0..0], .Plain, end)
+    }
+    KdndOutcome { reply: out, events: events }
+}
+
+priv fn kdnd_concluded(op: DropOperation) -> DropEvent {
+    match op {
+        .Cancel => .ConcludedCancel,
+        .Copy => .ConcludedCopy,
+        .Move => .ConcludedMove,
+    }
+}
+
+/// Answers a `r` request: the conclusion of a drop, one of its items, or an error. Only a drop lets a
+/// program read the data, a drag over the terminal does not.
+priv fn kdnd_data_request(mut st: KdndState, mut out: std.bytes.Bytes, meta: KdndMeta, end: StringEnd) -> Option<DropEvent> {
+    let dropped = st.live && st.session.dropped
+    let index = meta.cell_x
+    let remote = meta.cell_y != 0 || meta.pixel_y != 0
+    if index == 0 && !remote {
+        if st.live { kdnd_reset_drop(mut st.session) }
+        return if dropped { .Some(kdnd_concluded(kdnd_operation_from_protocol(meta.operation))) } else { .None }
+    }
+    let client_id: u32 = if st.live { st.session.client_id } else { 0 }
+    let (errno, description): (str, str) = if !dropped {
+        ("EPERM", "drop data can only be requested after a drop")
+    } else if remote {
+        ("EINVAL", "remote drop data is not supported")
+    } else if index < 0 || index.to_u64() > st.session.items.len() {
+        ("ENOENT", "drop data request index out of bounds")
+    } else {
+        ("", "")
+    }
+    if errno != "" {
+        let keys = KdndKeys { x: index, y: if meta.pixel_y != 0 { 0 } else { meta.cell_y }, upper_y: meta.pixel_y }
+        kdnd_encode_error(mut out, .Drop, keys, client_id, errno, description, end)
+        return .None
+    }
+    let header = std.bytes.Bytes.new()
+    header.push_str("t=r:x=")
+    header.push_i64(index.to_i64())
+    let k = index.to_u64() - 1
+    if st.session.items[k].data.len() > 0 {
+        kdnd_encode(mut out, header.view_of(), client_id, st.session.items[k].data.view_of(), .Base64, end)
+    }
+    kdnd_encode(mut out, header.view_of(), client_id, b"", .Base64, end)
+    .None
+}
+
+priv fn kdnd_mimes_equal(a: [str], b: [str]) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i += 1
+    }
+    true
+}
+
+/// Sends one hover or drop report. `dropped` marks the drop as taken and ends the hover. True when the
+/// drag took the place of a drop that the client had not concluded.
+priv fn kdnd_move_event(mut s: KdndSession, mut out: std.bytes.Bytes, event: DragMove, mimes: [str], dropped: bool) -> bool {
+    let discards = s.dropped && !s.hovered
+    if !s.hovered {
+        kdnd_reset_drop(mut s)
+        s.hovered = true
+    }
+    if dropped {
+        s.dropped = true
+        s.hovered = false
+    }
+    let stale = if s.offered is .Some(o) { !kdnd_mimes_equal(o.mimes, mimes) } else { true }
+    if stale { s.offered = .Some(kdnd_offer(mimes)) }
+    let ops: u32 = (if event.allow_copy { 1 } else { 0 }) | (if event.allow_move { 2 } else { 0 })
+    let header = std.bytes.Bytes.new()
+    header.push_str(if dropped { "t=M" } else { "t=m" })
+    header.push_str(":x=")
+    header.push_u64(event.cell_x.to_u64())
+    header.push_str(":y=")
+    header.push_u64(event.cell_y.to_u64())
+    header.push_str(":X=")
+    header.push_i64(event.pixel_x.to_i64())
+    header.push_str(":Y=")
+    header.push_i64(event.pixel_y.to_i64())
+    header.push_str(":o=")
+    header.push_u64(ops.to_u64())
+    if s.offered is .Some(o) {
+        kdnd_encode(mut out, header.view_of(), s.client_id, o.payload.view_of(), .Plain, .St)
+    }
+    discards
+}
+
+priv fn kdnd_offer(mimes: [str]) -> KdndOffered {
+    let copies: Vec<str> = []
+    let payload = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < mimes.len() {
+        copies.push(mimes[i].clone())
+        payload.push_str(mimes[i])
+        payload.push_byte(' ')
+        i += 1
+    }
+    KdndOffered { mimes: copies, payload: payload }
+}
+
+/// Reports a drag over the terminal. `None` when no client is registered, otherwise whether a drop
+/// that the client had not concluded was discarded.
+priv fn kdnd_drag_move(mut st: KdndState, event: DragMove, mimes: [str], mut out: std.bytes.Bytes) -> Option<bool> {
+    if !st.live { return .None }
+    .Some(kdnd_move_event(mut st.session, mut out, event, mimes, false))
+}
+
+/// Reports a drop and keeps up to sixteen representations until the client concludes it. The result
+/// is that of `kdnd_drag_move`.
+priv fn kdnd_drag_drop(mut st: KdndState, event: DragMove, move items: Vec<DropItem>, mut out: std.bytes.Bytes) -> Option<bool> {
+    if !st.live { return .None }
+    items.truncate(KDND_MAX_ITEMS)
+    let mimes: Vec<str> = []
+    let i: u64 = 0
+    while i < items.len() {
+        mimes.push(items[i].mime.clone())
+        i += 1
+    }
+    let discarded = kdnd_move_event(mut st.session, mut out, event, mimes, true)
+    st.session.items = items
+    .Some(discarded)
+}
+
+/// Reports that the drag left the terminal, clearing the hover. Returns `false` when no client is registered.
+priv fn kdnd_drag_leave(mut st: KdndState, mut out: std.bytes.Bytes) -> bool {
+    if !st.live { return false }
+    if st.session.dropped { return true }
+    let was_hovered = st.session.hovered
+    kdnd_forget_drag(mut st.session)
+    if was_hovered {
+        let empty = std.bytes.Bytes.new()
+        kdnd_encode(mut out, b"t=m:x=-1:y=-1", st.session.client_id, empty.view_of(), .Plain, .St)
+    }
+    true
+}

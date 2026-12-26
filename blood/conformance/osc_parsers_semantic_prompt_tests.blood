@@ -1,0 +1,398 @@
+/// Translated from Ghostty terminal/osc/parsers/semantic_prompt.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "osc/parsers/semantic_prompt: OSC 133: end_input_start_output" {
+    let ps = osc1_marks("\x1b]133;C\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.OutputStart
+    assert osc1_text(ps[0].aid) == .None
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: end_input_start_output extra contents" {
+    assert osc1_marks("\x1b]133;Cextra\x07").len() == 0
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: end_input_start_output with options" {
+    let ps = osc1_marks("\x1b]133;C;aid=foo\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.OutputStart
+    assert osc1_text(ps[0].aid) == .Some("foo")
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: end_input_start_output with cmdline" {
+    let ps = osc1_marks("\x1b]133;C;cmdline=echo bobr kurwa\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.OutputStart
+    assert osc1_text(ps[0].command) == .Some("echo bobr kurwa")
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: end_input_start_output with cmdline 3" {
+    let ps = osc1_marks("\x1b]133;C;cmdline=echo bobr\\nkurwa\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.OutputStart
+    assert osc1_text(ps[0].command) == .Some("echo bobr\nkurwa")
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: end_input_start_output with cmdline 4" {
+    let ps = osc1_marks("\x1b]133;C;cmdline=$$'echo bobr kurwa'\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.OutputStart
+    assert osc1_text(ps[0].command) == .Some("echo bobr kurwa")
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: end_input_start_output with cmdline 5" {
+    let ps = osc1_marks("\x1b]133;C;cmdline='echo bobr kurwa'\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.OutputStart
+    assert osc1_text(ps[0].command) == .Some("echo bobr kurwa")
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: end_input_start_output with cmdline 6" {
+    let ps = osc1_marks("\x1b]133;C;cmdline='echo bobr kurwa\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.OutputStart
+    assert osc1_text(ps[0].command) == .None
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: end_input_start_output with cmdline 7" {
+    let ps = osc1_marks("\x1b]133;C;cmdline=$$'echo bobr kurwa\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.OutputStart
+    assert osc1_text(ps[0].command) == .None
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: end_input_start_output with cmdline 8" {
+    let ps = osc1_marks("\x1b]133;C;cmdline=$$'\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.OutputStart
+    assert osc1_text(ps[0].command) == .None
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: end_input_start_output with cmdline 9" {
+    let ps = osc1_marks("\x1b]133;C;cmdline=\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.OutputStart
+    assert osc1_text(ps[0].command) == .Some("")
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: end_input_start_output with cmdline_url 1" {
+    let ps = osc1_marks("\x1b]133;C;cmdline_url=echo bobr kurwa\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.OutputStart
+    assert osc1_text(ps[0].command) == .Some("echo bobr kurwa")
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: end_input_start_output with cmdline_url 2" {
+    let ps = osc1_marks("\x1b]133;C;cmdline_url=echo bobr%20kurwa\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.OutputStart
+    assert osc1_text(ps[0].command) == .Some("echo bobr kurwa")
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: end_input_start_output with cmdline_url 3" {
+    let ps = osc1_marks("\x1b]133;C;cmdline_url=echo bobr%3bkurwa\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.OutputStart
+    assert osc1_text(ps[0].command) == .Some("echo bobr;kurwa")
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: end_input_start_output with cmdline_url 4" {
+    let ps = osc1_marks("\x1b]133;C;cmdline_url=echo bobr%3kurwa\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.OutputStart
+    assert osc1_text(ps[0].command) == .None
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: end_input_start_output with cmdline_url 5" {
+    let ps = osc1_marks("\x1b]133;C;cmdline_url=echo bobr%kurwa\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.OutputStart
+    assert osc1_text(ps[0].command) == .None
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: end_input_start_output with cmdline_url 6" {
+    let ps = osc1_marks("\x1b]133;C;cmdline_url=echo bobr kurwa%20\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.OutputStart
+    assert osc1_text(ps[0].command) == .Some("echo bobr kurwa ")
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: end_input_start_output with cmdline_url 7" {
+    let ps = osc1_marks("\x1b]133;C;cmdline_url=echo bobr kurwa%2\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.OutputStart
+    assert osc1_text(ps[0].command) == .None
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: end_input_start_output with cmdline_url 8" {
+    let ps = osc1_marks("\x1b]133;C;cmdline_url=echo bobr kurwa%\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.OutputStart
+    assert osc1_text(ps[0].command) == .None
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: fresh_line" {
+    let t = terminal(80, 24)
+    feed(mut t, "abc\x1b]133;L\x07")
+    assert t.cursor().x == 0 && t.cursor().y == 1
+    assert events(mut t).len() == 0
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: fresh_line extra contents" {
+    let t = terminal(80, 24)
+    feed(mut t, "abc\x1b]133;Lol\x07")
+    assert t.cursor().x == 3 && t.cursor().y == 0
+    feed(mut t, "\x1b]133;L;aid=foo\x07")
+    assert t.cursor().x == 3 && t.cursor().y == 0
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: fresh_line_new_prompt" {
+    let ps = osc1_marks("\x1b]133;A\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.PromptStart
+    assert osc1_text(ps[0].aid) == .None
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: fresh_line_new_prompt with aid" {
+    let ps = osc1_marks("\x1b]133;A;aid=14\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.PromptStart
+    assert osc1_text(ps[0].aid) == .Some("14")
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: fresh_line_new_prompt with '=' in aid" {
+    let ps = osc1_marks("\x1b]133;A;aid=a=b\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.PromptStart
+    assert osc1_text(ps[0].aid) == .Some("a=b")
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: fresh_line_new_prompt with trailing ;" {
+    let ps = osc1_marks("\x1b]133;A;\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.PromptStart
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: fresh_line_new_prompt with bare key" {
+    let ps = osc1_marks("\x1b]133;A;barekey\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.PromptStart
+    assert osc1_text(ps[0].aid) == .None
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: fresh_line_new_prompt with multiple options" {
+    let ps = osc1_marks("\x1b]133;A;aid=foo;cl=line\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.PromptStart
+    assert osc1_text(ps[0].aid) == .Some("foo")
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: prompt_start" {
+    let ps = osc1_marks("\x1b]133;P\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.PromptStart
+    assert ps[0].kind == .None
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: prompt_start with k=i" {
+    let ps = osc1_marks("\x1b]133;P;k=i\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.PromptStart
+    assert ps[0].kind == .Some(tsvt.PromptKind.Initial)
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: prompt_start with k=r" {
+    let ps = osc1_marks("\x1b]133;P;k=r\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.PromptStart
+    assert ps[0].kind == .Some(tsvt.PromptKind.Right)
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: prompt_start with k=c" {
+    let ps = osc1_marks("\x1b]133;P;k=c\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.PromptStart
+    assert ps[0].kind == .Some(tsvt.PromptKind.Continuation)
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: prompt_start with k=s" {
+    let ps = osc1_marks("\x1b]133;P;k=s\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.PromptStart
+    assert ps[0].kind == .Some(tsvt.PromptKind.Secondary)
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: prompt_start with invalid k" {
+    let ps = osc1_marks("\x1b]133;P;k=x\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.PromptStart
+    assert ps[0].kind == .None
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: prompt_start extra contents" {
+    assert osc1_marks("\x1b]133;Pextra\x07").len() == 0
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: new_command" {
+    let ps = osc1_marks("\x1b]133;N\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.PromptStart
+    assert osc1_text(ps[0].aid) == .None
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: new_command with aid" {
+    let ps = osc1_marks("\x1b]133;N;aid=foo\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.PromptStart
+    assert osc1_text(ps[0].aid) == .Some("foo")
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: new_command with multiple options" {
+    let ps = osc1_marks("\x1b]133;N;aid=foo;cl=line\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.PromptStart
+    assert osc1_text(ps[0].aid) == .Some("foo")
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: new_command extra contents" {
+    assert osc1_marks("\x1b]133;Nextra\x07").len() == 0
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: end_prompt_start_input" {
+    let ps = osc1_marks("\x1b]133;B\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.InputStart
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: end_prompt_start_input extra contents" {
+    assert osc1_marks("\x1b]133;Bextra\x07").len() == 0
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: end_prompt_start_input with options" {
+    let ps = osc1_marks("\x1b]133;B;aid=foo\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.InputStart
+    assert osc1_text(ps[0].aid) == .Some("foo")
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: end_prompt_start_input_terminate_eol" {
+    let ps = osc1_marks("\x1b]133;I\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.InputStart
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: end_prompt_start_input_terminate_eol extra contents" {
+    assert osc1_marks("\x1b]133;Iextra\x07").len() == 0
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: end_prompt_start_input_terminate_eol with options" {
+    let ps = osc1_marks("\x1b]133;I;aid=foo\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.InputStart
+    assert osc1_text(ps[0].aid) == .Some("foo")
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: end_command" {
+    let ps = osc1_marks("\x1b]133;D\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.CommandEnd
+    assert ps[0].exit_code == .None
+    assert osc1_text(ps[0].aid) == .None
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: end_command extra contents" {
+    assert osc1_marks("\x1b]133;Dextra\x07").len() == 0
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: end_command with exit code 0" {
+    let ps = osc1_marks("\x1b]133;D;0\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.CommandEnd
+    assert ps[0].exit_code == .Some(0)
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: end_command with exit code and aid" {
+    let ps = osc1_marks("\x1b]133;D;12;aid=foo\x07")
+    assert ps.len() == 1
+    assert ps[0].mark == tsvt.PromptMark.CommandEnd
+    assert osc1_text(ps[0].aid) == .Some("foo")
+    assert ps[0].exit_code == .Some(12)
+}
+
+test "osc/parsers/semantic_prompt: Option.read aid" {
+    assert osc1_text(osc1_marks("\x1b]133;A;aid=test123\x07")[0].aid) == .Some("test123")
+    assert osc1_text(osc1_marks("\x1b]133;A;cl=line;aid=myaid;k=i\x07")[0].aid) == .Some("myaid")
+    assert osc1_text(osc1_marks("\x1b]133;A;cl=line;k=i\x07")[0].aid) == .None
+    assert osc1_text(osc1_marks("\x1b]133;A;aid=\x07")[0].aid) == .Some("")
+    assert osc1_text(osc1_marks("\x1b]133;A;k=i;aid=last\x07")[0].aid) == .Some("last")
+    assert osc1_text(osc1_marks("\x1b]133;A;aid=first;k=i\x07")[0].aid) == .Some("first")
+    assert osc1_text(osc1_marks("\x1b]133;A;\x07")[0].aid) == .None
+    assert osc1_text(osc1_marks("\x1b]133;A;aid\x07")[0].aid) == .None
+    assert osc1_text(osc1_marks("\x1b]133;A;;;aid=value;;\x07")[0].aid) == .Some("value")
+}
+
+test "osc/parsers/semantic_prompt: Option.read prompt_kind" {
+    assert osc1_marks("\x1b]133;A;k=i\x07")[0].kind == .Some(tsvt.PromptKind.Initial)
+    assert osc1_marks("\x1b]133;A;k=r\x07")[0].kind == .Some(tsvt.PromptKind.Right)
+    assert osc1_marks("\x1b]133;A;k=c\x07")[0].kind == .Some(tsvt.PromptKind.Continuation)
+    assert osc1_marks("\x1b]133;A;k=s\x07")[0].kind == .Some(tsvt.PromptKind.Secondary)
+    assert osc1_marks("\x1b]133;A;k=x\x07")[0].kind == .None
+    assert osc1_marks("\x1b]133;A;k=ii\x07")[0].kind == .None
+    assert osc1_marks("\x1b]133;A;k=\x07")[0].kind == .None
+}
+
+test "osc/parsers/semantic_prompt: Option.read exit_code" {
+    assert osc1_marks("\x1b]133;D;42\x07")[0].exit_code == .Some(42)
+    assert osc1_marks("\x1b]133;D;0\x07")[0].exit_code == .Some(0)
+    assert osc1_marks("\x1b]133;D;-1\x07")[0].exit_code == .Some(-1)
+    assert osc1_marks("\x1b]133;D;abc\x07")[0].exit_code == .None
+    assert osc1_marks("\x1b]133;D;127;aid=foo\x07")[0].exit_code == .Some(127)
+}
+
+test "osc/parsers/semantic_prompt: Option.read err" {
+    assert osc1_text(osc1_marks("\x1b]133;D;1;err=some_error\x07")[0].error) == .Some("some_error")
+    assert osc1_text(osc1_marks("\x1b]133;D;1\x07")[0].error) == .None
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: exit codes reject digit separators" {
+    assert osc1_marks("\x1b]133;D;-4_2;aid=foo\x07")[0].exit_code == .None
+}
+
+/// The click mode that a terminal of 10 by 5 has after `seq`.
+priv fn semantic_click_after(seq: str) -> tsvt.PromptClick {
+    let t = terminal(10, 5)
+    feed(mut t, seq)
+    t.prompt_click()
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: fresh_line_new_prompt with cl=line" {
+    assert semantic_click_after("\x1b]133;A;cl=line\x07") == tsvt.PromptClick.Keys(tsvt.PromptClickKeys.Line)
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: fresh_line_new_prompt with cl=m" {
+    assert semantic_click_after("\x1b]133;A;cl=m\x07") == tsvt.PromptClick.Keys(tsvt.PromptClickKeys.Multiple)
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: fresh_line_new_prompt with invalid cl" {
+    assert semantic_click_after("\x1b]133;A;cl=invalid\x07") == tsvt.PromptClick.Off
+}
+
+test "osc/parsers/semantic_prompt: OSC 133: new_command with cl=line" {
+    assert semantic_click_after("\x1b]133;N;cl=line\x07") == tsvt.PromptClick.Keys(tsvt.PromptClickKeys.Line)
+}
+
+test "osc/parsers/semantic_prompt: Option.read cl" {
+    assert semantic_click_after("\x1b]133;A;cl=line\x07") == tsvt.PromptClick.Keys(tsvt.PromptClickKeys.Line)
+    assert semantic_click_after("\x1b]133;A;cl=m\x07") == tsvt.PromptClick.Keys(tsvt.PromptClickKeys.Multiple)
+    assert semantic_click_after("\x1b]133;A;cl=v\x07") == tsvt.PromptClick.Keys(tsvt.PromptClickKeys.ConservativeVertical)
+    assert semantic_click_after("\x1b]133;A;cl=w\x07") == tsvt.PromptClick.Keys(tsvt.PromptClickKeys.SmartVertical)
+    assert semantic_click_after("\x1b]133;A;cl=invalid\x07") == tsvt.PromptClick.Off
+    assert semantic_click_after("\x1b]133;A;aid=foo\x07") == tsvt.PromptClick.Off
+}
+
+test "osc/parsers/semantic_prompt: Option.read click_events" {
+    assert semantic_click_after("\x1b]133;A;click_events=yes\x07") == tsvt.PromptClick.Off
+    assert semantic_click_after("\x1b]133;A;click_events=0\x07") == tsvt.PromptClick.Off
+    assert semantic_click_after("\x1b]133;A;click_events=1\x07") == tsvt.PromptClick.Events(tsvt.PromptClickEvents.Absolute)
+    assert semantic_click_after("\x1b]133;A;click_events=2\x07") == tsvt.PromptClick.Events(tsvt.PromptClickEvents.Relative)
+}

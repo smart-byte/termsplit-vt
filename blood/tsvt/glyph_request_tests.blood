@@ -1,0 +1,111 @@
+namespace tsvt
+
+test "verbs are selected by the first byte and need a separator" {
+    assert glyph_verb(b"s;") is .Some(GlyphVerb.Support)
+    assert glyph_verb(b"q;cp=E0A0") is .Some(GlyphVerb.Query)
+    assert glyph_verb(b"r;cp=E0A0;QQ==") is .Some(GlyphVerb.Register)
+    assert glyph_verb(b"c;cp=e0a0") is .Some(GlyphVerb.Clear)
+    assert glyph_verb(b"x;") is .None
+    assert glyph_verb(b"sX") is .None
+    assert glyph_verb(b"s") is .None
+    assert glyph_verb(b"") is .None
+}
+
+test "payload separator is the last semicolon after the verb" {
+    assert glyph_payload_separator(b"r;cp=e0a0;QQ==") is .Some(9)
+    assert glyph_payload_separator(b"r;cp=e0a0;") is .Some(9)
+    assert glyph_payload_separator(b"r;cp=e0a0") is .None
+    assert glyph_payload_separator(b"r;") is .None
+    assert glyph_payload_separator(b"r;foo") is .None
+    assert glyph_payload_separator(b"r") is .None
+}
+
+test "parse_unsigned honors radix, sign, digit validity and maximum" {
+    assert glyph_parse_unsigned(b"E0A0", 16, 0x1f_ffff) is .Some(0xe0a0)
+    assert glyph_parse_unsigned(b"+1000", 10, 0xffff_ffff) is .Some(1000)
+    assert glyph_parse_unsigned(b"0000000000e0a0", 16, 0x1f_ffff) is .Some(0xe0a0)
+    assert glyph_parse_unsigned(b"200000", 16, 0x1f_ffff) is .None
+    assert glyph_parse_unsigned(b"+", 10, 0xffff_ffff) is .None
+    assert glyph_parse_unsigned(b"", 10, 0xffff_ffff) is .None
+    assert glyph_parse_unsigned(b"++1", 10, 0xffff_ffff) is .None
+    assert glyph_parse_unsigned(b"1a", 10, 0xffff_ffff) is .None
+    assert glyph_parse_unsigned(b"4294967296", 10, 0xffff_ffff) is .None
+    assert glyph_parse_unsigned(b"4294967295", 10, 0xffff_ffff) is .Some(4294967295)
+}
+
+test "codepoint option is hexadecimal and last occurrence wins" {
+    assert glyph_option_codepoint(b"cp=E0A0") is .Some(0xe0a0)
+    assert glyph_option_codepoint(b"cp=zz") is .None
+    assert glyph_option_codepoint(b"cp=") is .None
+    assert glyph_option_codepoint(b"cp=200000") is .None
+    assert glyph_option_codepoint(b"cp=41;cp=e0a0") is .Some(0xe0a0)
+    assert glyph_option_codepoint(b"cp=e0a0;cp=zz") is .None
+    assert glyph_option_codepoint(b"foo") is .None
+}
+
+test "reply policy maps 0 and 2 and treats everything else as all" {
+    assert glyph_option_reply(b"") is GlyphReply.All
+    assert glyph_option_reply(b"reply=0") is GlyphReply.Silent
+    assert glyph_option_reply(b"reply=2") is GlyphReply.Failures
+    assert glyph_option_reply(b"reply=9") is GlyphReply.All
+    assert glyph_option_reply(b"reply=1;reply=2") is GlyphReply.Failures
+}
+
+test "format width and size defaults and invalid names" {
+    assert glyph_option_format(b"") is .Some(GlyphFormat.Glyf)
+    assert glyph_option_format(b"fmt=colrv1") is .Some(GlyphFormat.ColrV1)
+    assert glyph_option_format(b"fmt=unknown") is .None
+    assert glyph_option_width(b"") is .Some(GlyphWidth.Narrow)
+    assert glyph_option_width(b"width=2") is .Some(GlyphWidth.Wide)
+    assert glyph_option_width(b"width=3") is .None
+    assert glyph_option_size(b"") is .Some(GlyphSize.Height)
+    assert glyph_option_size(b"size=contain") is .Some(GlyphSize.Contain)
+    assert glyph_option_size(b"size=invalid") is .None
+}
+
+test "decimal options default when absent and reject malformed values" {
+    assert glyph_option_decimal(b"", b"upm", 1000) is .Some(1000)
+    assert glyph_option_decimal(b"upm=2048", b"upm", 1000) is .Some(2048)
+    assert glyph_option_decimal(b"upm=", b"upm", 1000) is .None
+    assert glyph_option_decimal(b"upm=-1", b"upm", 1000) is .None
+    assert glyph_option_decimal(b"aw=4294967296", b"aw", 1000) is .None
+}
+
+test "align accepts two names and rejects extra or missing parts" {
+    let .Some(end_baseline) = glyph_option_align(b"align=end,baseline") else {
+        assert false
+        return
+    }
+    assert end_baseline.horizontal is GlyphHorizontal.End
+    assert end_baseline.vertical is GlyphVertical.Baseline
+    let .Some(default_align) = glyph_option_align(b"") else { return }
+    assert default_align.horizontal is GlyphHorizontal.Center && default_align.vertical is GlyphVertical.Center
+    assert glyph_option_align(b"align=start") is .None
+    assert glyph_option_align(b"align=start,") is .None
+    assert glyph_option_align(b"align=start,center,end") is .None
+    assert glyph_option_align(b"align=center,middle") is .None
+}
+
+test "pad parses four fractions and degenerate pads become zero" {
+    let .Some(pad) = glyph_option_pad(b"pad=0.1,0.2,0.3,0.4") else {
+        assert false
+        return
+    }
+    assert pad.top == 0.1 && pad.right == 0.2 && pad.bottom == 0.3 && pad.left == 0.4
+    let .Some(zero) = glyph_option_pad(b"pad=0.4,0.2,0.6,0.1") else {
+        assert false
+        return
+    }
+    assert zero.top == 0.0 && zero.left == 0.0
+    assert glyph_option_pad(b"pad=0,1.2,0,0") is .None
+    assert glyph_option_pad(b"pad=0,0,0") is .None
+    assert glyph_option_pad(b"pad=0,0,0,0,0") is .None
+    assert glyph_option_pad(b"pad=invalid") is .None
+    assert glyph_option_pad(b"pad=1e-1,0,0,0") is .None
+    assert glyph_option_pad(b"pad=0,nan,0,0") is .None
+    let .Some(short) = glyph_option_pad(b"pad=0,.5,0,+0.25") else {
+        assert false
+        return
+    }
+    assert short.right == 0.5 && short.left == 0.25
+}

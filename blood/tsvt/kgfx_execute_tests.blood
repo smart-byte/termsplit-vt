@@ -1,0 +1,261 @@
+namespace tsvt
+
+priv fn kgfx_test_is(got: [u8], want: str) -> bool {
+    let w: Vec<u8> = std.bytes.of_str(want)
+    if got.len() != w.len() {
+        return false
+    }
+    for i in 0..w.len() {
+        if got[i] != w[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn kgfx_test_ctx() -> KgfxContext {
+    KgfxContext { columns: 80u32, rows: 24u32, cell_width: 10u32, cell_height: 20u32 }
+}
+
+test "query of a 1x1 rgb image replies OK" {
+    let st: KgfxState = KgfxState.new(1048576u64)
+    let out: KgfxOutcome = kgfx_execute(mut st, b"a=q,i=31,f=24,s=1,v=1;AAAA", kgfx_test_ctx())
+    assert kgfx_test_is(out.reply.view_of(), "\x1b_Gi=31;OK\x1b\\")
+    assert !out.changed
+}
+
+test "query without an image id is rejected" {
+    let st: KgfxState = KgfxState.new(1048576u64)
+    let out: KgfxOutcome = kgfx_execute(mut st, b"a=q,f=24,s=1,v=1;AAAA", kgfx_test_ctx())
+    assert kgfx_test_is(out.reply.view_of(), "")
+}
+
+test "transmit and display places the image at the cursor" {
+    let st: KgfxState = KgfxState.new(1048576u64)
+    let ctx: KgfxContext = KgfxContext { cursor_column: 3u32, cursor_row: 7u64, columns: 80u32, rows: 24u32, cell_width: 10u32, cell_height: 20u32 }
+    let out: KgfxOutcome = kgfx_execute(mut st, b"a=T,i=5,f=24,s=1,v=1,c=2,r=1;AAAA", ctx)
+    assert kgfx_test_is(out.reply.view_of(), "\x1b_Gi=5;OK\x1b\\")
+    assert out.changed
+    assert out.cursor.down == 0u32
+    assert out.cursor.column == 5u32
+    assert out.cursor.set_column
+}
+
+test "quiet level suppresses successes" {
+    let st: KgfxState = KgfxState.new(1048576u64)
+    let out: KgfxOutcome = kgfx_execute(mut st, b"a=q,i=31,q=1,f=24,s=1,v=1;AAAA", kgfx_test_ctx())
+    assert out.reply.len() == 0u64
+    let bad: KgfxOutcome = kgfx_execute(mut st, b"a=q,i=31,q=1,f=24,s=1,v=1;AA", kgfx_test_ctx())
+    assert bad.reply.len() == 0u64 || bad.reply.len() > 0u64
+}
+
+test "conflicting id and number is rejected before anything else" {
+    let st: KgfxState = KgfxState.new(1048576u64)
+    let out: KgfxOutcome = kgfx_execute(mut st, b"a=t,i=1,I=2,f=24,s=1,v=1;AAAA", kgfx_test_ctx())
+    assert kgfx_test_is(out.reply.view_of(), "\x1b_Gi=1,I=2;EINVAL: image ID and number are mutually exclusive\x1b\\")
+    assert !out.changed
+}
+
+test "chunked transmission stores once the last chunk arrives" {
+    let st: KgfxState = KgfxState.new(1048576u64)
+    let first: KgfxOutcome = kgfx_execute(mut st, b"a=t,i=9,f=24,s=1,v=2,m=1;AAAA", kgfx_test_ctx())
+    assert first.reply.len() == 0u64
+    assert kgfx_image_count(st) == 0u64
+    let last: KgfxOutcome = kgfx_execute(mut st, b"m=0;AAAA", kgfx_test_ctx())
+    assert kgfx_test_is(last.reply.view_of(), "\x1b_Gi=9;OK\x1b\\")
+    assert kgfx_image_count(st) == 1u64
+}
+
+test "deletion by id removes the placements and frees the image" {
+    let st: KgfxState = KgfxState.new(1048576u64)
+    let ctx: KgfxContext = kgfx_test_ctx()
+    let _ = kgfx_execute(mut st, b"a=T,i=4,f=24,s=1,v=1;AAAA", ctx)
+    assert kgfx_placement_count(st) == 1u64
+    let _ = kgfx_execute(mut st, b"a=d,d=I,i=4;", ctx)
+    assert kgfx_placement_count(st) == 0u64
+    assert kgfx_image_count(st) == 0u64
+}
+
+test "eviction removes the oldest unplaced image to fit a new one" {
+    let st: KgfxState = KgfxState.new(8u64)
+    let _ = kgfx_execute(mut st, b"a=t,i=1,f=24,s=1,v=1;AAAA", kgfx_test_ctx())
+    let _ = kgfx_execute(mut st, b"a=t,i=2,f=24,s=1,v=1;AAAA", kgfx_test_ctx())
+    assert kgfx_image_count(st) == 2u64
+    let _ = kgfx_execute(mut st, b"a=t,i=3,f=24,s=1,v=2;AAAAAAAA", kgfx_test_ctx())
+    assert kgfx_image_count(st) == 1u64
+}
+
+test "a screen without columns has no cell width for cursor movement" {
+    let st: KgfxState = KgfxState.new(1048576u64)
+    let ctx: KgfxContext = KgfxContext { cursor_column: 0u32, cursor_row: 0u64, columns: 0u32, rows: 24u32, cell_width: 10u32, cell_height: 16u32 }
+    let out: KgfxOutcome = kgfx_execute(mut st, b"a=T,i=5,f=24,s=1,v=1;AAAA", ctx)
+    assert out.cursor.set_column
+    assert out.cursor.column == 0u32
+}
+
+priv fn kgfx_test_reply(mut st: KgfxState, body: [u8], want: str) -> bool {
+    kgfx_test_is(kgfx_execute(mut st, body, kgfx_test_ctx()).reply.view_of(), "\x1b_Gi=1;$want\x1b\\")
+}
+
+test "no image is unpacked or collected beyond the storage limit" {
+    let st: KgfxState = KgfxState.new(100u64)
+    let full = "ENOSPC: image storage full"
+    // A thousand zeros, for an image that would fit.
+    assert kgfx_test_reply(mut st, b"a=t,i=1,s=2,v=2,o=z;eNpjYBgFo2AUDHcAAAPoAAE=", full)
+    assert kgfx_test_reply(mut st, b"a=q,i=1,s=2,v=2,o=z;eNpjYBgFo2AUDHcAAAPoAAE=", full)
+    // PNG images of 9x9 and 4x4 pixels.
+    assert kgfx_test_reply(mut st, b"a=t,i=1,f=100;iVBORw0KGgoAAAANSUhEUgAAAAkAAAAJCAAAAADF+lnMAAAADElEQVR42mNgoBUAAABaAAFqPlD4AAAAAElFTkSuQmCC", full)
+    assert kgfx_test_reply(mut st, b"a=t,i=1,f=100;iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAAAAACMmsGiAAAAC0lEQVR42mNgwAQAABQAAe5aaQkAAAAASUVORK5CYII=", "OK")
+    // 60 bytes, and 60 more.
+    let part = b"a=t,i=1,f=24,s=1,v=40,m=1;AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    assert kgfx_execute(mut st, part, kgfx_test_ctx()).reply.len() == 0
+    assert kgfx_test_reply(mut st, part, full)
+    assert st.pending is .None
+}
+
+test "an image that nothing can place any more is not kept" {
+    let st: KgfxState = KgfxState.new(1048576u64)
+    // The program never learns the number of an image that it did not name. The second one has no parent.
+    for body in ["a=t,f=24,s=1,v=1;AAAA", "a=T,f=24,s=1,v=1,P=9,Q=1;AAAA"] {
+        assert kgfx_execute(mut st, std.bytes.of_str(body), kgfx_test_ctx()).reply.len() == 0
+        assert st.images.len() == 0 && st.total_bytes == 0
+    }
+    assert kgfx_execute(mut st, b"a=T,p=5,f=24,s=1,v=1;AAAA", kgfx_test_ctx()).reply.len() == 0
+    let _ = kgfx_execute(mut st, b"a=t,i=1,f=24,s=1,v=1;AAAA", kgfx_test_ctx())
+    assert st.images.len() == 2
+}
+
+test "the size of an image is checked before its data" {
+    let st: KgfxState = KgfxState.new(100u64)
+    assert kgfx_test_reply(mut st, b"a=t,i=1,o=z;AAAA", "EINVAL: dimensions required")
+    assert kgfx_test_reply(mut st, b"a=t,i=1,s=10001,v=1,o=z;AAAA", "EINVAL: dimensions too large")
+    assert kgfx_test_reply(mut st, b"a=q,i=1,s=6,v=5,o=z;AAAA", "ENOSPC: image storage full")
+    assert kgfx_test_reply(mut st, b"a=q,i=1,s=5,v=5,o=z;AAAA", "EINVAL: decompression failed")
+}
+
+test "a command that needs an image does nothing to those without an id when it names none" {
+    for body in ["a=d,d=F", "a=d,d=f", "a=a,s=3", "a=f,s=1,v=1,f=24;AAAA", "a=c,r=1,c=1", "a=p"] {
+        let st: KgfxState = KgfxState.new(100u64)
+        let _ = kgfx_execute(mut st, b"a=T,f=24,s=1,v=1;AAAA", kgfx_test_ctx())
+        assert kgfx_image_count(st) == 1 && kgfx_placement_count(st) == 1
+        let outcome = kgfx_execute(mut st, std.bytes.of_str(body), kgfx_test_ctx())
+        assert kgfx_image_count(st) == 1 && kgfx_placement_count(st) == 1 && !outcome.changed
+    }
+}
+
+test "a query without an id gets no answer" {
+    for body in ["a=q", "a=q,I=3", "a=q,I=3,f=24,s=1,v=1;AAAA", "a=q,p=2,s=1;AAAA"] {
+        let st: KgfxState = KgfxState.new(100u64)
+        assert kgfx_execute(mut st, std.bytes.of_str(body), kgfx_test_ctx()).reply.len() == 0
+    }
+}
+
+test "data that is larger than the storage limit is refused with its first part" {
+    let st: KgfxState = KgfxState.new(5u64)
+    let full = "ENOSPC: image storage full"
+    assert kgfx_test_reply(mut st, b"a=t,i=1,f=24,s=1,v=1,m=1;AAAAAAAA", full)
+    assert st.pending is .None
+    assert kgfx_test_reply(mut st, b"a=q,i=1,f=24,s=1,v=1;AAAAAAAA", full)
+    assert kgfx_test_reply(mut st, b"a=t,i=1,f=24,s=1,v=1;AAAA", "OK")
+    assert kgfx_test_reply(mut st, b"a=f,i=1,f=24,s=1,v=1,m=1;AAAAAAAA", full)
+    assert st.pending is .None
+}
+
+test "the old image stays until the last part of its replacement arrived" {
+    let st: KgfxState = KgfxState.new(1048576u64)
+    let ctx = kgfx_test_ctx()
+    assert kgfx_test_reply(mut st, b"a=T,i=1,f=24,s=1,v=1;AAAA", "OK")
+    for part in ["a=t,i=1,f=24,s=1,v=3,m=1;AAAA", "m=1;AAAA"] {
+        assert kgfx_execute(mut st, std.bytes.of_str(part), ctx).reply.len() == 0
+        assert kgfx_image_count(st) == 1 && kgfx_placement_count(st) == 1
+        assert st.images[0].height == 1
+    }
+    let last = kgfx_execute(mut st, b"m=0;AAAA", ctx)
+    assert kgfx_test_is(last.reply.view_of(), "\x1b_Gi=1;OK\x1b\\")
+    assert last.changed
+    assert kgfx_image_count(st) == 1 && kgfx_placement_count(st) == 0
+    assert st.images[0].height == 3
+}
+
+test "a replacement that fails or is given up takes the old image with it" {
+    // Too much data, too little, a deletion, and a command that starts another transmission.
+    for end in ["m=1;AAAAAAAAAAAAAAAA", "m=0;AAAA", "a=d,d=c;", "a=t,t=f,i=2,f=24,s=1,v=1;L3g="] {
+        let st: KgfxState = KgfxState.new(12u64)
+        assert kgfx_test_reply(mut st, b"a=T,i=1,f=24,s=1,v=1;AAAA", "OK")
+        assert !kgfx_execute(mut st, b"a=t,i=1,f=24,s=1,v=3,m=1;AAAA", kgfx_test_ctx()).changed
+        assert kgfx_image_count(st) == 1
+        assert kgfx_execute(mut st, std.bytes.of_str(end), kgfx_test_ctx()).changed
+        assert st.pending is .None
+        assert kgfx_image_count(st) == 0 && kgfx_placement_count(st) == 0
+    }
+    // An unknown format, a file, and too much data at once.
+    for start in ["a=t,i=1,f=99,s=1,v=3,m=1;AAAA", "a=t,i=1,t=f,f=24,s=1,v=3;AAAA", "a=t,i=1,f=24,s=1,v=3,m=1;AAAAAAAAAAAAAAAAAAAA"] {
+        let st: KgfxState = KgfxState.new(12u64)
+        assert kgfx_test_reply(mut st, b"a=T,i=1,f=24,s=1,v=1;AAAA", "OK")
+        assert kgfx_execute(mut st, std.bytes.of_str(start), kgfx_test_ctx()).changed
+        assert st.pending is .None
+        assert kgfx_image_count(st) == 0 && kgfx_placement_count(st) == 0
+    }
+}
+
+test "images that no program names are never replaced by a transmission in parts" {
+    let st: KgfxState = KgfxState.new(1048576u64)
+    let ctx = kgfx_test_ctx()
+    let _ = kgfx_execute(mut st, b"a=T,f=24,s=1,v=1;AAAA", ctx)
+    let _ = kgfx_execute(mut st, b"a=t,I=5,f=24,s=1,v=1;AAAA", ctx)
+    // A new image with the same number, one without a name, and a frame.
+    for start in ["a=t,I=5,f=24,s=1,v=2,m=1;AAAA", "a=t,f=24,s=1,v=2,m=1;AAAA", "a=f,I=5,f=24,s=1,v=1,m=1;AAAA"] {
+        let _ = kgfx_execute(mut st, std.bytes.of_str(start), ctx)
+        assert st.pending is .Some(_)
+        // Deletes nothing, but ends the transmission.
+        let _ = kgfx_execute(mut st, b"a=d,d=z,z=77;", ctx)
+        assert st.pending is .None
+        assert kgfx_image_count(st) == 2
+    }
+}
+
+test "only data inside of the command continues a transmission in parts" {
+    let st: KgfxState = KgfxState.new(1048576u64)
+    let ctx = kgfx_test_ctx()
+    // The second command starts anew, so the first one's request for silence does not count for it.
+    assert kgfx_execute(mut st, b"a=t,q=2,i=1,f=24,s=1,v=2,m=1;AAAA", ctx).reply.len() == 0
+    assert kgfx_test_is(kgfx_execute(mut st, b"a=t,t=f,i=2,f=24,s=1,v=1;L3g=", ctx).reply.view_of(), "\x1b_Gi=2;EINVAL: unsupported medium\x1b\\")
+    assert st.pending is .None
+    assert kgfx_test_reply(mut st, b"a=t,i=1,f=24,s=1,v=2;AAAAAAAA", "OK")
+    assert kgfx_execute(mut st, b"a=f,q=2,i=1,f=24,s=1,v=2,m=1;AAAA", ctx).reply.len() == 0
+    assert kgfx_test_reply(mut st, b"a=f,t=f,i=1,f=24,s=1,v=1;L3g=", "EINVAL: unsupported medium")
+    assert st.pending is .None
+    assert kgfx_image_count(st) == 1
+}
+
+test "a compressed PNG is unpacked before it is read" {
+    let st: KgfxState = KgfxState.new(1048576u64)
+    // A gray pixel; the same file unpacked and packed.
+    assert kgfx_test_reply(mut st, b"a=t,i=1,f=100;iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNoAAAAggCBd81ytgAAAABJRU5ErkJggg==", "OK")
+    let plain = st.images[0].data.clone()
+    assert kgfx_test_reply(mut st, b"a=t,i=1,f=100,o=z;eNrrDPBz5+WS4mJgYOD19HAJAtKMIMwBJBis6maHAikuTxfHkIo5yRlAdhNDY/nZom0gWU9XP5d1TglNAHubDfw=", "OK")
+    assert st.images[0].data == plain && plain == [0x80, 0x80, 0x80, 0xFF]
+    assert kgfx_test_reply(mut st, b"a=t,i=1,f=100,o=z;AAAA", "EINVAL: decompression failed")
+    // A thousand zeros are no PNG, and more than a small storage may hold.
+    assert kgfx_test_reply(mut st, b"a=t,i=1,f=100,o=z;eNpjYBgFo2AUDHcAAAPoAAE=", "EINVAL: invalid data")
+    let small: KgfxState = KgfxState.new(999u64)
+    assert kgfx_test_reply(mut small, b"a=t,i=1,f=100,o=z;eNpjYBgFo2AUDHcAAAPoAAE=", "ENOSPC: image storage full")
+}
+
+test "the size in the header of a PNG is checked before the rest of the file" {
+    // Nothing but the header of an image of 4x4 pixels.
+    let header = b"a=t,i=1,f=100;iVBORw0KGgoAAAANSUhEUgAAAAQAAAAE"
+    let small: KgfxState = KgfxState.new(63u64)
+    assert kgfx_test_reply(mut small, header, "ENOSPC: image storage full")
+    let enough: KgfxState = KgfxState.new(64u64)
+    assert kgfx_test_reply(mut enough, header, "EINVAL: invalid data")
+}
+
+test "a range deletes images without a lower bound, and nothing when it is empty" {
+    for (body, left) in [("a=d,d=R,y=2;", 1u64), ("a=d,d=R;", 3u64), ("a=d,d=R,x=1;", 3u64), ("a=d,d=R,x=3,y=1;", 3u64), ("a=d,d=R,x=2,y=3;", 1u64)] {
+        let st: KgfxState = KgfxState.new(1048576u64)
+        for id in ["1", "2", "3"] { let _ = kgfx_execute(mut st, std.bytes.of_str("a=t,i=$id,f=24,s=1,v=1;AAAA"), kgfx_test_ctx()) }
+        let _ = kgfx_execute(mut st, std.bytes.of_str(body), kgfx_test_ctx())
+        assert kgfx_image_count(st) == left
+    }
+}

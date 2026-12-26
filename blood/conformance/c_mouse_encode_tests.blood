@@ -1,0 +1,67 @@
+/// Translated from Ghostty terminal/c/mouse_encode.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "c/mouse_encode: set_from_terminal" {
+    let t = terminal(80, 24)
+    assert t.mouse_events() == .None
+    assert t.mouse_format() == .X10
+}
+
+test "c/mouse_encode: encode: sgr press left" {
+    let out = input_mouse_encoded(input_mouse(.Press, .Some(.Left), 0.0, 0.0), input_mouse_options(.Any, .Sgr), tsvt.MouseState { last_cell: .Untracked })
+    assert input_is(out, b"\x1b[<0;1;1M")
+}
+
+test "c/mouse_encode: encode: motion dedupe and reset" {
+    let state = tsvt.MouseState { last_cell: .Tracked(.None) }
+    let sgr = input_mouse_options(.Any, .Sgr)
+    let motion = input_mouse(.Motion, .Some(.Left), 5.0, 6.0)
+    assert input_mouse_encoded_state(motion, sgr, mut state).len() > 0
+    assert input_mouse_encoded_state(motion, sgr, mut state).len() == 0
+    state = tsvt.MouseState { last_cell: .Tracked(.None) }
+    assert input_mouse_encoded_state(motion, sgr, mut state).len() > 0
+}
+
+test "c/mouse_encode: encode: motion dedupe survives unchanged syncs" {
+    for set_size in [false, true] {
+        let t = terminal(80, 24)
+        feed(mut t, "\x1b[?1003h\x1b[?1006h")
+        let size = input_mouse_size(1000, 1)
+        let state = tsvt.MouseState { last_cell: .Tracked(.None) }
+        let reports: u64 = 0
+        for x in [5.1f32, 5.5f32, 5.9f32] {
+            let options = tsvt.MouseOptions { event_mode: t.mouse_events(), format: t.mouse_format(), size }
+            if set_size { options.size = input_mouse_size(1000, 1) }
+            let out = input_mouse_encoded_state(input_mouse(.Motion, .Some(.Left), x, 6.5), options, mut state)
+            if out.len() > 0 { reports += 1 }
+        }
+        assert reports == 1
+    }
+}
+
+/// A motion in the same cell is reported again after a mode, format or size change.
+test "c/mouse_encode: encode: motion reported after a mode, format or size change" {
+    for change in [0u64, 1u64, 2u64] {
+        let t = terminal(80, 24)
+        feed(mut t, "\x1b[?1003h\x1b[?1006h")
+        let size = input_mouse_size(1000, 1)
+        let state = tsvt.MouseState { last_cell: .Tracked(.None) }
+        let motion = input_mouse(.Motion, .Some(.Left), 5.5, 6.5)
+        for expect_report in [true, false] {
+            let options = tsvt.MouseOptions { event_mode: t.mouse_events(), format: t.mouse_format(), size }
+            assert (input_mouse_encoded_state(motion, options, mut state).len() > 0) == expect_report
+        }
+        if change == 0 { feed(mut t, "\x1b[?1002h") }
+        if change == 1 { feed(mut t, "\x1b[?1006l") }
+        if change == 2 { size = tsvt.MouseSize { screen_width: 999, screen_height: 1000, cell_width: 1, cell_height: 1, padding_top: 0, padding_bottom: 0, padding_right: 0, padding_left: 0 } }
+        let options = tsvt.MouseOptions { event_mode: t.mouse_events(), format: t.mouse_format(), size }
+        assert input_mouse_encoded_state(motion, options, mut state).len() > 0
+    }
+}
+
+/// The size query has no counterpart in tsvt: `mouse_encode` always returns the bytes.
+test "c/mouse_encode: encode: querying required size doesn't update dedupe state" {
+    let state = tsvt.MouseState { last_cell: .Tracked(.None) }
+    let options = tsvt.MouseOptions { event_mode: .Any, format: .Sgr, size: input_mouse_size(1000, 1) }
+    assert input_mouse_encoded_state(input_mouse(.Motion, .Some(.Left), 5.0, 6.0), options, mut state).len() > 0
+}

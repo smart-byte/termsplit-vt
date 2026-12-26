@@ -1,0 +1,27 @@
+/// Values shared by every module of the terminal engine.
+namespace tsvt
+
+/// Direct 24-bit color.
+@derive(Copy, Eq, Show, Default)
+pub struct Rgb {
+    pub r: u8 = 0
+    pub g: u8 = 0
+    pub b: u8 = 0
+}
+
+/// How a control string ended; replies end the same way.
+@derive(Copy, Eq, Show)
+pub enum StringEnd {
+    /// `BEL` (0x07).
+    Bel
+    /// `ESC \`.
+    St
+}
+
+/// Appends the terminator bytes of a reply.
+pub fn StringEnd.write(end: StringEnd, mut out: std.bytes.Bytes) {
+    match end {
+        .Bel => out.push_byte(0x07)
+        .St => out.push_bytes(b"\x1b\\")
+    }
+}

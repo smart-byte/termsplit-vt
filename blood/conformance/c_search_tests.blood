@@ -1,0 +1,97 @@
+/// Translated from Ghostty terminal/c/search.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "c/search: search lifecycle and run to complete" {
+    let t = terminal(10, 4)
+    feed(mut t, "Fizz\r\nBuzz\r\nFizz\r\nBang")
+    let s = search_new("Fizz")
+    assert s.count() == 0
+    search_all(mut s, t)
+    assert s.count() == 2
+}
+
+test "c/search: search feed after write updates results" {
+    let t = terminal(10, 4)
+    feed(mut t, "Fizz")
+    let s = search_new("Fizz")
+    search_all(mut s, t)
+    assert s.count() == 1
+    feed(mut t, "\r\nFizz")
+    search_all(mut s, t)
+    assert s.count() == 2
+}
+
+test "c/search: search alt screen flip and return retains results" {
+    let t = terminal(10, 4)
+    feed(mut t, "Fizz\r\nFizz")
+    let s = search_new("Fizz")
+    search_all(mut s, t)
+    assert s.count() == 2
+    feed(mut t, "\x1b[?1049h")
+    search_all(mut s, t)
+    assert s.count() == 0
+    feed(mut t, "Fizz")
+    search_all(mut s, t)
+    assert s.count() == 1
+    feed(mut t, "\x1b[?1049l")
+    search_all(mut s, t)
+    assert s.count() == 2
+}
+
+test "c/search: search select wraps in both directions" {
+    let t = terminal(10, 4)
+    feed(mut t, "Fizz\r\nBuzz\r\nFizz")
+    let s = search_new("Fizz")
+    search_all(mut s, t)
+    assert s.selected() is .None
+    assert s.select_next()
+    assert search_is(s.selected(), screen_at(t, 0, 2), screen_at(t, 3, 2))
+    assert s.select_next()
+    assert search_is(s.selected(), screen_at(t, 0, 0), screen_at(t, 3, 0))
+    assert s.select_next()
+    assert search_is(s.selected(), screen_at(t, 0, 2), screen_at(t, 3, 2))
+    assert s.select_previous()
+    assert search_is(s.selected(), screen_at(t, 0, 0), screen_at(t, 3, 0))
+}
+
+test "c/search: search select with no matches returns no value" {
+    let t = terminal(10, 4)
+    let s = search_new("Fizz")
+    search_all(mut s, t)
+    assert !s.select_next()
+    assert !s.select_previous()
+}
+
+test "c/search: search selection dropped when reset prunes results" {
+    let t = terminal(10, 4)
+    feed(mut t, "Fizz\r\nBuzz")
+    let s = search_new("Fizz")
+    search_all(mut s, t)
+    assert s.select_next()
+    feed(mut t, "\r\nBang")
+    search_all(mut s, t)
+    assert s.selected() is .Some(_)
+    feed(mut t, "\x1bc")
+    search_all(mut s, t)
+    assert s.count() == 0
+    assert s.selected() is .None
+}
+
+test "c/search: search matches buffer semantics" {
+    let t = terminal(10, 4)
+    feed(mut t, "Fizz\r\nBuzz\r\nFizz")
+    let s = search_new("Fizz")
+    search_all(mut s, t)
+    assert s.count() == 2
+    assert search_is(search_newest(s, 0), screen_at(t, 0, 2), screen_at(t, 3, 2))
+    assert search_is(search_newest(s, 1), screen_at(t, 0, 0), screen_at(t, 3, 0))
+}
+
+test "c/search: search without a needle is idle" {
+    let t = terminal(10, 4)
+    feed(mut t, "Fizz")
+    let s = search_new("")
+    search_all(mut s, t)
+    assert s.count() == 0
+    assert !s.select_next()
+}

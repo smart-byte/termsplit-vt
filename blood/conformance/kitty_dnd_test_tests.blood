@@ -1,0 +1,249 @@
+/// Translated from Ghostty terminal/kitty/dnd_test.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "kitty/dnd_test: dnd: query response" {
+    let t = drop_terminal(80, 24)
+    feed(mut t, "\x1b]72;t=q\x1b\\")
+    assert kitty_drops(mut t) == ""
+    assert replies(mut t) == "\x1b]72;t=q\x1b\\"
+}
+
+test "kitty/dnd_test: dnd: query response echoes client id" {
+    let t = drop_terminal(80, 24)
+    feed(mut t, "\x1b]72;t=q:i=31\x1b\\")
+    assert replies(mut t) == "\x1b]72;t=q:i=31\x1b\\"
+}
+
+test "kitty/dnd_test: dnd: register and unregister" {
+    let t = drop_terminal(80, 24)
+    feed(mut t, "\x1b]72;t=a;text/plain text/uri-list\x1b\\")
+    assert kitty_drops(mut t) == "registration,"
+    assert replies(mut t) == ""
+    feed(mut t, "\x1b]72;t=a:x=1;1:deadbeef\x1b\\")
+    assert kitty_drops(mut t) == ""
+    assert replies(mut t) == ""
+    feed(mut t, "\x1b]72;t=a;image/png\x1b\\")
+    assert kitty_drops(mut t) == "registration,"
+    feed(mut t, "\x1b]72;t=a\x1b\\")
+    assert kitty_drops(mut t) == "registration,"
+    feed(mut t, "\x1b]72;t=A\x1b\\")
+    assert kitty_drops(mut t) == "registration,"
+    assert replies(mut t) == ""
+    feed(mut t, "\x1b]72;t=A\x1b\\")
+    assert kitty_drops(mut t) == ""
+    assert replies(mut t) == ""
+}
+
+test "kitty/dnd_test: dnd: no state before registration" {
+    let t = drop_terminal(80, 24)
+    feed(mut t, "\x1b]72;t=m:o=1;text/plain\x1b\\")
+    feed(mut t, "\x1b]72;t=r\x1b\\")
+    assert kitty_drops(mut t) == ""
+    assert replies(mut t) == ""
+    feed(mut t, "\x1b]72;t=r:x=1\x1b\\")
+    assert replies(mut t) == "\x1b]72;t=R:x=1:m=0;EPERM:drop data can only be requested after a drop\x1b\\"
+}
+
+test "kitty/dnd_test: dnd: move event carries position, operations, and mime list" {
+    let t = drop_terminal(80, 24)
+    feed(mut t, "\x1b]72;t=a;text/plain\x1b\\")
+    let _ = events(mut t)
+    assert t.drag_move(tsvt.DragMove { cell_x: 5, cell_y: 3, pixel_x: 100, pixel_y: 60, allow_copy: true, allow_move: false }, ["text/plain", "text/uri-list"])
+    assert replies(mut t) == "\x1b]72;t=m:x=5:y=3:X=100:Y=60:o=1:m=0;text/plain text/uri-list \x1b\\"
+    assert kitty_drops(mut t) == ""
+}
+
+test "kitty/dnd_test: dnd: move event echoes registration client id" {
+    let t = drop_terminal(80, 24)
+    feed(mut t, "\x1b]72;t=a:i=7;\x1b\\")
+    let _ = t.drag_move(tsvt.DragMove { cell_x: 1, cell_y: 2, pixel_x: 8, pixel_y: 16, allow_copy: true, allow_move: true }, ["text/plain"])
+    assert replies(mut t) == "\x1b]72;t=m:x=1:y=2:X=8:Y=16:o=3:i=7:m=0;text/plain \x1b\\"
+}
+
+test "kitty/dnd_test: dnd: re-registration updates client id in place" {
+    let t = drop_terminal(80, 24)
+    feed(mut t, "\x1b]72;t=a:i=7;\x1b\\")
+    feed(mut t, "\x1b]72;t=a:i=9;\x1b\\")
+    let _ = t.drag_move(tsvt.DragMove { cell_x: 0, cell_y: 0, pixel_x: 0, pixel_y: 0, allow_copy: true, allow_move: false }, ["text/plain"])
+    assert replies(mut t) == "\x1b]72;t=m:x=0:y=0:X=0:Y=0:o=1:i=9:m=0;text/plain \x1b\\"
+}
+
+test "kitty/dnd_test: dnd: mime list sent on every move" {
+    let t = drop_terminal(80, 24)
+    feed(mut t, "\x1b]72;t=a\x1b\\")
+    let origin = tsvt.DragMove { cell_x: 0, cell_y: 0, pixel_x: 0, pixel_y: 0, allow_copy: true, allow_move: false }
+    let _ = t.drag_move(origin, ["text/plain"])
+    let _ = replies(mut t)
+    let _ = t.drag_move(origin, ["text/plain"])
+    assert replies(mut t) == "\x1b]72;t=m:x=0:y=0:X=0:Y=0:o=1:m=0;text/plain \x1b\\"
+}
+
+test "kitty/dnd_test: dnd: leave event" {
+    let t = drop_terminal(80, 24)
+    feed(mut t, "\x1b]72;t=a\x1b\\")
+    let origin = tsvt.DragMove { cell_x: 0, cell_y: 0, pixel_x: 0, pixel_y: 0, allow_copy: true, allow_move: false }
+    let _ = t.drag_move(origin, ["text/plain"])
+    let _ = replies(mut t)
+    assert t.drag_leave()
+    assert replies(mut t) == "\x1b]72;t=m:x=-1:y=-1\x1b\\"
+}
+
+test "kitty/dnd_test: dnd: client acceptance recorded" {
+    let t = drop_terminal(80, 24)
+    feed(mut t, "\x1b]72;t=a\x1b\\")
+    assert kitty_drops(mut t) == "registration,"
+    assert t.drag_accepted() == .None
+    feed(mut t, "\x1b]72;t=m:o=1;text/plain\x1b\\")
+    assert kitty_drops(mut t) == "acceptance,"
+    assert replies(mut t) == ""
+    assert t.drag_accepted() == .Some(tsvt.DropOperation.Copy)
+    feed(mut t, "\x1b]72;t=m:o=0\x1b\\")
+    assert kitty_drops(mut t) == "acceptance,"
+    assert t.drag_accepted() == .Some(tsvt.DropOperation.Cancel)
+}
+
+test "kitty/dnd_test: dnd: chunked client acceptance" {
+    let t = drop_terminal(80, 24)
+    feed(mut t, "\x1b]72;t=a\x1b\\")
+    assert kitty_drops(mut t) == "registration,"
+    feed(mut t, "\x1b]72;t=m:o=2:m=1;text/pl\x1b\\")
+    assert kitty_drops(mut t) == ""
+    assert t.drag_accepted() == .None
+    feed(mut t, "\x1b]72;t=m:m=1;ain text\x1b\\")
+    assert kitty_drops(mut t) == ""
+    feed(mut t, "\x1b]72;t=m:m=0;/html\x1b\\")
+    assert kitty_drops(mut t) == "acceptance,"
+    assert t.drag_accepted() == .Some(tsvt.DropOperation.Move)
+}
+
+test "kitty/dnd_test: dnd: leave without hover sends nothing" {
+    let t = drop_terminal(80, 24)
+    feed(mut t, "\x1b]72;t=a\x1b\\")
+    assert t.drag_leave()
+    assert replies(mut t) == ""
+}
+
+test "kitty/dnd_test: dnd: data request with no drop" {
+    let t = drop_terminal(80, 24)
+    feed(mut t, "\x1b]72;t=a\x1b\\")
+    let _ = t.drag_move(tsvt.DragMove { cell_x: 0, cell_y: 0, pixel_x: 0, pixel_y: 0, allow_copy: true, allow_move: false }, ["text/plain"])
+    let _ = replies(mut t)
+    feed(mut t, "\x1b]72;t=r:x=1\x1b\\")
+    assert replies(mut t) == "\x1b]72;t=R:x=1:m=0;EPERM:drop data can only be requested after a drop\x1b\\"
+}
+
+test "kitty/dnd_test: dnd: leave after drop is ignored" {
+    let t = drop_terminal(80, 24)
+    feed(mut t, "\x1b]72;t=a;text/plain\x1b\\")
+    let data = std.bytes.Bytes.new()
+    data.push_str("hi")
+    let items: Vec<tsvt.DropItem> = [tsvt.DropItem { mime: "text/plain", data: data }]
+    let _ = t.drag_drop(tsvt.DragMove { cell_x: 0, cell_y: 0, pixel_x: 0, pixel_y: 0, allow_copy: true, allow_move: false }, move items)
+    let _ = replies(mut t)
+    let _ = t.drag_leave()
+    assert replies(mut t) == ""
+    feed(mut t, "\x1b]72;t=r:x=1\x1b\\")
+    assert replies(mut t) == "\x1b]72;t=r:x=1:m=0;aGk=\x1b\\\x1b]72;t=r:x=1\x1b\\"
+}
+
+test "kitty/dnd_test: dnd: new drag discards an unconcluded drop" {
+    let t = drop_terminal(80, 24)
+    feed(mut t, "\x1b]72;t=a;text/plain\x1b\\")
+    let items: Vec<tsvt.DropItem> = [tsvt.DropItem { mime: "text/plain", data: std.bytes.Bytes.new() }]
+    let origin = tsvt.DragMove { cell_x: 0, cell_y: 0, pixel_x: 0, pixel_y: 0, allow_copy: true, allow_move: false }
+    let _ = t.drag_drop(origin, move items)
+    let _ = replies(mut t)
+    let _ = events(mut t)
+    feed(mut t, "\x1b]72;t=r:x=1\x1b\\")
+    let _ = replies(mut t)
+    let _ = t.drag_move(origin, ["text/plain"])
+    let _ = replies(mut t)
+    feed(mut t, "\x1b]72;t=r:x=1\x1b\\")
+    assert replies(mut t) == "\x1b]72;t=R:x=1:m=0;EPERM:drop data can only be requested after a drop\x1b\\"
+}
+
+test "kitty/dnd_test: dnd: remote transfer requests refused" {
+    let t = drop_terminal(80, 24)
+    feed(mut t, "\x1b]72;t=a;text/plain text/uri-list\x1b\\")
+    let items: Vec<tsvt.DropItem> = [tsvt.DropItem { mime: "text/plain", data: std.bytes.Bytes.new() }, tsvt.DropItem { mime: "text/uri-list", data: std.bytes.Bytes.new() }]
+    let _ = t.drag_drop(tsvt.DragMove { cell_x: 0, cell_y: 0, pixel_x: 0, pixel_y: 0, allow_copy: true, allow_move: false }, move items)
+    let _ = replies(mut t)
+    feed(mut t, "\x1b]72;t=r:x=2:y=1\x1b\\")
+    assert replies(mut t) == "\x1b]72;t=R:x=2:y=1:m=0;EINVAL:remote drop data is not supported\x1b\\"
+    feed(mut t, "\x1b]72;t=r:Y=2:x=1\x1b\\")
+    assert replies(mut t) == "\x1b]72;t=R:x=1:Y=2:m=0;EINVAL:remote drop data is not supported\x1b\\"
+}
+
+test "kitty/dnd_test: dnd: unregister ends a held drop" {
+    let t = drop_terminal(80, 24)
+    feed(mut t, "\x1b]72;t=a;text/plain\x1b\\")
+    let items: Vec<tsvt.DropItem> = []
+    let _ = t.drag_drop(tsvt.DragMove { cell_x: 0, cell_y: 0, pixel_x: 0, pixel_y: 0, allow_copy: true, allow_move: false }, move items)
+    let _ = events(mut t)
+    feed(mut t, "\x1b]72;t=A\x1b\\")
+    assert kitty_drops(mut t) == "concluded-cancel,registration,"
+}
+
+test "kitty/dnd_test: dnd: chunked registration reuses first chunk metadata" {
+    let t = drop_terminal(80, 24)
+    feed(mut t, "\x1b]72;t=a:i=4:m=1;text/pla\x1b\\")
+    assert kitty_drops(mut t) == ""
+    feed(mut t, "\x1b]72;t=q:m=0;in\x1b\\")
+    assert kitty_drops(mut t) == "registration,"
+    assert replies(mut t) == ""
+    let _ = t.drag_move(tsvt.DragMove { cell_x: 0, cell_y: 0, pixel_x: 0, pixel_y: 0, allow_copy: true, allow_move: false }, ["text/plain"])
+    assert replies(mut t) == "\x1b]72;t=m:x=0:y=0:X=0:Y=0:o=1:i=4:m=0;text/plain \x1b\\"
+    feed(mut t, "\x1b]72;t=q\x1b\\")
+    assert replies(mut t) == "\x1b]72;t=q\x1b\\"
+}
+
+test "kitty/dnd_test: dnd: malformed metadata ignored" {
+    let t = drop_terminal(80, 24)
+    feed(mut t, "\x1b]72;t=a:zz=1\x1b\\")
+    assert kitty_drops(mut t) == ""
+    assert replies(mut t) == ""
+    feed(mut t, "\x1b]72;x=1\x1b\\")
+    assert kitty_drops(mut t) == ""
+    assert replies(mut t) == ""
+}
+
+test "kitty/dnd_test: dnd: bel terminator echoed in responses" {
+    let t = drop_terminal(80, 24)
+    feed(mut t, "\x1b]72;t=q\x07")
+    assert replies(mut t) == "\x1b]72;t=q\x07"
+}
+
+test "kitty/dnd_test: dnd: over-cap registration list never completes" {
+    let t = drop_terminal(80, 24)
+    let big = std.bytes.Bytes.new()
+    for _ in 0..1048577 { big.push_byte('a') }
+    feed(mut t, "\x1b]72;t=a;${std.text.from_utf8_lossy(big.view_of())}\x1b\\")
+    assert kitty_drops(mut t) == ""
+    assert t.drag_move(tsvt.DragMove { cell_x: 0, cell_y: 0, pixel_x: 0, pixel_y: 0, allow_copy: true, allow_move: false }, ["text/plain"])
+}
+
+test "kitty/dnd_test: dnd: drag out refused without drag support" {
+    let t = drop_terminal(80, 24)
+    feed(mut t, "\x1b]72;t=o:x=1\x1b\\")
+    feed(mut t, "\x1b]72;t=o:x=2\x1b\\")
+    assert kitty_drops(mut t) == ""
+    assert replies(mut t) == ""
+    feed(mut t, "\x1b]72;t=o:x=1\x1b\\")
+    feed(mut t, "\x1b]72;t=o:o=3;text/plain\x1b\\")
+    assert replies(mut t) == "\x1b]72;t=E:m=0;EPERM:drag out is not supported by this terminal\x1b\\"
+    feed(mut t, "\x1b]72;t=P:x=-1:i=9\x1b\\")
+    assert replies(mut t) == "\x1b]72;t=E:i=9:m=0;EPERM:drag out is not supported by this terminal\x1b\\"
+    feed(mut t, "\x1b]72;t=a\x1b\\")
+    assert kitty_drops(mut t) == "registration,"
+}
+
+test "kitty/dnd_test: dnd: drops ignored without drop support" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]72;t=a;text/plain\x1b\\")
+    assert kitty_drops(mut t) == ""
+    assert replies(mut t) == ""
+    feed(mut t, "\x1b]72;t=r:x=1\x1b\\")
+    assert kitty_drops(mut t) == "" && replies(mut t) == ""
+    feed(mut t, "\x1b]72;t=q\x1b\\")
+    assert replies(mut t) == ""
+}

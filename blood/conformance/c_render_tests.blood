@@ -1,0 +1,75 @@
+/// Translated from Ghostty terminal/c/render.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "c/render: render: row get selection" {
+    let t = terminal_with(10, 3, 0)
+    let s = tsvt.Selection { start: active_at(t, 2, 1), end: active_at(t, 4, 1), rectangle: false }
+    assert t.selection_columns(s, active_at(t, 0, 0).row) == .None
+    assert t.selection_columns(s, active_at(t, 0, 1).row) == .Some(tsvt.SelectedColumns { first: 2, last: 4 })
+    assert t.selection_columns(s, active_at(t, 0, 2).row) == .None
+}
+
+/// The raw words of the cells and their view are the C library's; the characters are checked.
+test "c/render: render: row get cells_raw" {
+    let t = terminal(10, 3)
+    feed(mut t, "AB")
+    assert codepoints(t, active_at(t, 0, 0)) == [65]
+    assert codepoints(t, active_at(t, 1, 0)) == [66]
+}
+
+test "c/render: render: row cells get selected" {
+    let t = terminal(10, 3)
+    let s = tsvt.Selection { start: active_at(t, 2, 1), end: active_at(t, 4, 1), rectangle: false }
+    assert !s.contains(active_at(t, 0, 0), 10)
+    for x in 0..10 {
+        assert s.contains(active_at(t, x, 1), 10) == (x >= 2 && x <= 4)
+    }
+}
+
+test "c/render: render: row cells get has_styling" {
+    let t = terminal(10, 3)
+    feed(mut t, "A\x1b[31mB")
+    assert style_at(t, active_at(t, 0, 0)) == tsvt.Style {}
+    assert style_at(t, active_at(t, 1, 0)) != tsvt.Style {}
+}
+
+/// The palette is the one of the default table; the cursor color is not set.
+test "c/render: render: colors data get" {
+    let t = terminal(80, 24)
+    assert t.color(tsvt.ColorSlot.Cursor) == .None
+    for i in 0..256 {
+        let c = t.palette(i.to_u8())
+        let got: u64 = (c.r.to_u64() << 16) | (c.g.to_u64() << 8) | c.b.to_u64()
+        assert got == render_default_rgb(i)
+    }
+}
+
+test "c/render: render: row cells bg_color no background" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello")
+    assert render_cell_bg(t, active_at(t, 0, 0)) == tsvt.COLOR_NONE
+}
+
+test "c/render: render: row cells bg_color from style" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[48;2;10;20;30mA")
+    assert render_cell_bg(t, active_at(t, 0, 0)) == (tsvt.COLOR_RGB | 0x0A141E)
+}
+
+test "c/render: render: row cells bg_color from content tag" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[48;2;10;20;30m\x1b[2K")
+    assert render_cell_bg(t, active_at(t, 0, 0)) == (tsvt.COLOR_RGB | 0x0A141E)
+}
+
+test "c/render: render: row cells fg_color no foreground" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello")
+    assert style_at(t, active_at(t, 0, 0)).fg == tsvt.COLOR_NONE
+}
+
+test "c/render: render: row cells fg_color from style" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[38;2;10;20;30mA")
+    assert style_at(t, active_at(t, 0, 0)).fg == (tsvt.COLOR_RGB | 0x0A141E)
+}

@@ -1,0 +1,27 @@
+/// Tests of the facade's table: what JavaScript reaches by number.
+namespace tsvt_wasm
+
+test "a scrollback row says whether it continues the line above" {
+    let table = table_new([7u8; 16])
+    table.slots.push([browser_new(4, 2, 100, NO_COLOR, NO_COLOR, NO_COLOR, [], b"test")])
+    browser_write(mut table.slots[0][0], b"abcdefgh\r\n\r\n")
+    let row = [0u32; 24]
+    assert table_pack(mut table, 0, 0, true, mut row) == 4
+    assert !table.slots[0][0].scrollback_wrapped
+    assert table_pack(mut table, 0, 1, true, mut row) == 4
+    assert table.slots[0][0].scrollback_wrapped
+}
+
+test "a row says whether it is a prompt or the continuation of one, on screen and in scrollback" {
+    let table = table_new([7u8; 16])
+    table.slots.push([browser_new(20, 3, 100, NO_COLOR, NO_COLOR, NO_COLOR, [], b"test")])
+    browser_write(mut table.slots[0][0], b"\x1b]133;A\x07$ one\r\nx\r\n\x1b]133;A\x07$ two\r\ny\r\nz\r\nw\r\n")
+    assert table_semantic(mut table, 0, 0, true) == 1
+    assert table_semantic(mut table, 0, 1, true) == 2
+    assert table_semantic(mut table, 0, 2, true) == 1
+    assert table_semantic(mut table, 0, 3, true) == 2
+    assert table_semantic(mut table, 0, 4, true) == 0
+    assert table_semantic(mut table, 0, 0, false) == 2
+    browser_write(mut table.slots[0][0], b"\x1b]133;A\x07$ three")
+    assert table_semantic(mut table, 0, 2, false) == 1
+}

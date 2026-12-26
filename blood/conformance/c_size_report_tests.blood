@@ -1,0 +1,18 @@
+/// Translated from Ghostty terminal/c/size_report.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "c/size_report: encode mode 2048" {
+    let t = terminal(80, 24)
+    t.host.cell_width = 9
+    t.host.cell_height = 18
+    feed(mut t, "\x1b[?2048h")
+    assert replies(mut t) == "\x1b[48;24;80;432;720t"
+}
+
+test "c/size_report: encode csi 14 t" {
+    let t = terminal(80, 24)
+    t.host.cell_width = 9
+    t.host.cell_height = 18
+    feed(mut t, "\x1b[14t")
+    assert replies(mut t) == "\x1b[4;432;720t"
+}

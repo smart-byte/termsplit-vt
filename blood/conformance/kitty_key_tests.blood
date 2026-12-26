@@ -1,0 +1,28 @@
+/// Translated from Ghostty terminal/kitty/key.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+/// Ghostty's FlagStack is private; the stack is checked through the Kitty keyboard sequences
+/// that push, pop and set it, and through the flags that the terminal reports.
+test "kitty/key: FlagStack: push pop" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[>1u")
+    assert t.key_options().flags == tsvt.KeyFlags { disambiguate: true }
+    feed(mut t, "\x1b[<u")
+    assert t.key_options().flags == tsvt.KeyFlags {}
+}
+
+test "kitty/key: FlagStack: pop big number" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[<100u")
+    assert t.key_options().flags == tsvt.KeyFlags {}
+}
+
+test "kitty/key: FlagStack: set" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[=1;1u")
+    assert t.key_options().flags == tsvt.KeyFlags { disambiguate: true }
+    feed(mut t, "\x1b[=2;2u")
+    assert t.key_options().flags == tsvt.KeyFlags { disambiguate: true, report_events: true }
+    feed(mut t, "\x1b[=2;3u")
+    assert t.key_options().flags == tsvt.KeyFlags { disambiguate: true }
+}

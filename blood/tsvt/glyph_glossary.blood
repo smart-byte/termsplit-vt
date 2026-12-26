@@ -1,0 +1,372 @@
+/// Renderer-neutral glyph glossary: registration validation, the bounded FIFO store, request
+/// execution and reply formatting.
+namespace tsvt
+
+/// Most registrations a glossary retains. The oldest one is evicted first.
+priv const GLYPH_GLOSSARY_MAX_ENTRIES: u64 = 1024
+
+/// Most bytes of outlines a glossary retains: a request of 700 bytes can describe an outline of
+/// 65536 points. The oldest glyphs are evicted first.
+priv const GLYPH_GLOSSARY_MAX_BYTES: u64 = 0x100_0000
+
+/// Authored design-space metrics of one glyph.
+@derive(Copy, Eq, Show)
+pub struct GlyphDesign {
+    pub units_per_em: u32 = 1000
+    /// Authored advance width in design units.
+    pub advance_width: u32 = 1000
+    /// Authored line height in design units.
+    pub line_height: u32 = 1000
+}
+
+/// Renderer-neutral size rule retained by an entry.
+@derive(Copy, Eq, Show)
+pub enum GlyphConstraintSize {
+    /// Keep the renderer's base transform.
+    Base
+    /// Aspect-preserving fit into both dimensions.
+    Cover
+    /// Independent stretch in both dimensions.
+    Stretch
+}
+
+/// Where a glyph goes that does not fill its cells.
+@derive(Copy, Eq, Show)
+pub enum GlyphConstraintAlign {
+    Start
+    Center
+    End
+}
+
+/// Normalized size, alignment and insets for a renderer. Baseline placement maps to `Start`.
+@derive(Copy, Show)
+pub struct GlyphConstraint {
+    pub size: GlyphConstraintSize = GlyphConstraintSize.Base
+    pub align_horizontal: GlyphConstraintAlign = GlyphConstraintAlign.Center
+    pub align_vertical: GlyphConstraintAlign = GlyphConstraintAlign.Center
+    /// Top inset relative to cell height.
+    pub pad_top: f64 = 0.0
+    /// Right inset relative to render-span width.
+    pub pad_right: f64 = 0.0
+    /// Bottom inset relative to cell height.
+    pub pad_bottom: f64 = 0.0
+    /// Left inset relative to render-span width.
+    pub pad_left: f64 = 0.0
+}
+
+/// Why a registration could not become an entry. Every variant maps to a wire reason.
+@derive(Copy, Eq, Show)
+priv enum GlyphEntryError {
+    /// An option is malformed or zero where it must be positive.
+    InvalidOptions
+    /// The format is valid but not supported (COLR).
+    UnsupportedFormat
+    /// The payload failed to decode.
+    Payload(GlyphPayloadError)
+}
+
+/// One validated registration.
+pub struct GlyphEntry {
+    pub outline: GlyphOutline
+    pub design: GlyphDesign
+    pub width: GlyphWidth
+    pub constraint: GlyphConstraint
+}
+
+/// Validates one registration request's options and payload.
+///
+/// Checks run in protocol order: format, metrics, width, sizing, placement, insets, then
+/// the format support and the payload. The first failure is the reported one.
+fn GlyphEntry.from_register(opts: [u8], payload: [u8]) -> Result<GlyphEntry, GlyphEntryError> {
+    let format = glyph_option_format(opts) ?? return .Err(.InvalidOptions)
+    let units_per_em = glyph_option_decimal(opts, b"upm", 1000) ?? return .Err(.InvalidOptions)
+    let advance_width = glyph_option_decimal(opts, b"aw", units_per_em) ?? return .Err(.InvalidOptions)
+    let line_height = glyph_option_decimal(opts, b"lh", units_per_em) ?? return .Err(.InvalidOptions)
+    if units_per_em == 0 || advance_width == 0 || line_height == 0 { return .Err(.InvalidOptions) }
+    let width = glyph_option_width(opts) ?? return .Err(.InvalidOptions)
+    let constraint = glyph_constraint(opts)?
+    if format is .ColrV0 || format is .ColrV1 { return .Err(.UnsupportedFormat) }
+    let outline = match glyph_decode_payload(payload) {
+        .Ok(outline) => outline
+        .Err(error) => return .Err(.Payload(error))
+    }
+    .Ok(GlyphEntry {
+        outline: outline,
+        design: GlyphDesign { units_per_em: units_per_em, advance_width: advance_width, line_height: line_height },
+        width: width,
+        constraint: constraint,
+    })
+}
+
+priv fn glyph_constraint(opts: [u8]) -> Result<GlyphConstraint, GlyphEntryError> {
+    let size = glyph_option_size(opts) ?? return .Err(.InvalidOptions)
+    let align = glyph_option_align(opts) ?? return .Err(.InvalidOptions)
+    let pad = glyph_option_pad(opts) ?? return .Err(.InvalidOptions)
+    let constraint_size = if size is .Contain || size is .Cover {
+        GlyphConstraintSize.Cover
+    } else if size is .Stretch {
+        GlyphConstraintSize.Stretch
+    } else {
+        GlyphConstraintSize.Base
+    }
+    let horizontal = if align.horizontal is .Start {
+        GlyphConstraintAlign.Start
+    } else if align.horizontal is .End {
+        GlyphConstraintAlign.End
+    } else {
+        GlyphConstraintAlign.Center
+    }
+    let vertical = if align.vertical is .End {
+        GlyphConstraintAlign.End
+    } else if align.vertical is .Center {
+        GlyphConstraintAlign.Center
+    } else {
+        GlyphConstraintAlign.Start
+    }
+    .Ok(GlyphConstraint {
+        size: constraint_size,
+        align_horizontal: horizontal,
+        align_vertical: vertical,
+        pad_top: pad.top,
+        pad_right: pad.right,
+        pad_bottom: pad.bottom,
+        pad_left: pad.left,
+    })
+}
+
+/// Storage slot: a codepoint with its entry.
+pub struct GlyphSlot {
+    pub codepoint: u32
+    pub entry: GlyphEntry
+}
+
+/// Rejection of a codepoint outside the three Unicode private-use ranges.
+@derive(Copy, Eq, Show)
+priv enum GlyphNamespaceError {
+    OutOfNamespace
+}
+
+/// Bounded glyph store in oldest-to-newest order, with unique codepoints.
+pub struct GlyphGlossary {
+    slots: Vec<GlyphSlot>
+    bytes: u64
+}
+
+/// An empty glossary. It allocates nothing until the first registration.
+fn GlyphGlossary.new() -> GlyphGlossary {
+    GlyphGlossary { slots: [], bytes: 0 }
+}
+
+/// Number of registered glyphs.
+pub fn GlyphGlossary.len(g: GlyphGlossary) -> u64 {
+    g.slots.len()
+}
+
+/// Whether `cp` has a registered glyph. Any codepoint is accepted, including ones outside
+/// the private-use ranges, which are never stored.
+pub fn GlyphGlossary.contains(g: GlyphGlossary, cp: u32) -> bool {
+    glyph_find(g, cp).is_some()
+}
+
+/// Codepoint of the slot at `index` (oldest first). Requires `index < len`.
+pub fn GlyphGlossary.codepoint_at(g: GlyphGlossary, index: u64) -> u32 {
+    g.slots[index].codepoint
+}
+
+/// Slot registered for `cp`, lent to the caller. `None` when `cp` has no glyph.
+pub fn GlyphGlossary.get_view(g: GlyphGlossary, cp: u32) -> Option<view GlyphSlot> from { g } {
+    let index = glyph_find(g, cp)?
+    g.slots.get_view(index)
+}
+
+/// Stores an entry for `cp`. A replacement moves to the newest position. When the glossary is full,
+/// the oldest glyphs are evicted.
+fn GlyphGlossary.register(mut g: GlyphGlossary, cp: u32, move entry: GlyphEntry) -> Result<(), GlyphNamespaceError> {
+    if !glyph_is_private_use(cp) { return .Err(.OutOfNamespace) }
+    if glyph_find(g, cp) is .Some(index) {
+        glyph_remove_at(mut g, index)
+    }
+    g.bytes += glyph_bytes(entry)
+    g.slots.push(GlyphSlot { codepoint: cp, entry: entry })
+    while g.slots.len() > GLYPH_GLOSSARY_MAX_ENTRIES || g.bytes > GLYPH_GLOSSARY_MAX_BYTES { glyph_remove_at(mut g, 0) }
+    .Ok(())
+}
+
+/// Removes the glyph for a private-use `cp`. Removing an absent glyph succeeds.
+fn GlyphGlossary.delete(mut g: GlyphGlossary, cp: u32) -> Result<(), GlyphNamespaceError> {
+    if !glyph_is_private_use(cp) { return .Err(.OutOfNamespace) }
+    if glyph_find(g, cp) is .Some(index) {
+        glyph_remove_at(mut g, index)
+    }
+    .Ok(())
+}
+
+/// Removes every glyph and releases the slot storage.
+fn GlyphGlossary.clear_all(mut g: GlyphGlossary) {
+    g = GlyphGlossary.new()
+}
+
+/// Removes the slot at `index`, keeping the order of the others.
+priv fn glyph_remove_at(mut g: GlyphGlossary, index: u64) {
+    if (try g.slots.remove(index)).ok() is .Some(slot) { g.bytes -= glyph_bytes(slot.entry) }
+}
+
+priv fn glyph_bytes(entry: GlyphEntry) -> u64 {
+    entry.outline.points.len() * 12 + entry.outline.contours.len() * 2
+}
+
+priv fn glyph_find(g: GlyphGlossary, cp: u32) -> Option<u64> {
+    let i: u64 = 0
+    while i < g.slots.len() {
+        if g.slots[i].codepoint == cp { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn glyph_is_private_use(cp: u32) -> bool {
+    (cp >= 0xe000 && cp <= 0xf8ff) || (cp >= 0xf0000 && cp <= 0xffffd) || (cp >= 0x100000 && cp <= 0x10fffd)
+}
+
+/// Executes one request body against the glossary and appends its reply to `out`.
+///
+/// Returns whether the request was a well-formed registration or clear. Those requests
+/// invalidate renderer state even when they fail, so this follows the terminal's dirty
+/// flag rather than whether an entry was stored. Malformed requests and out-of-range
+/// bodies append nothing and return `false`.
+priv fn glyph_execute(mut g: GlyphGlossary, body: [u8], mut out: std.bytes.Bytes) -> bool {
+    if body.len() > GLYPH_REQUEST_MAX_BYTES { return false }
+    if body.len() == 1 {
+        let padded: [u8; 2] = [body[0], ';']
+        return glyph_run(mut g, padded, mut out)
+    }
+    glyph_run(mut g, body, mut out)
+}
+
+priv fn glyph_run(mut g: GlyphGlossary, raw: [u8], mut out: std.bytes.Bytes) -> bool {
+    let verb = glyph_verb(raw) ?? return false
+    match verb {
+        .Support => {
+            glyph_push_reply_head(mut out)
+            out.push_str("s;fmt=glyf")
+            StringEnd.write(.St, mut out)
+            false
+        }
+        .Query => {
+            let cp = glyph_option_codepoint(raw[2..]) ?? return false
+            glyph_push_reply_head(mut out)
+            out.push_str("q;cp=")
+            glyph_push_hex(mut out, cp)
+            out.push_str(";status=")
+            if g.contains(cp) { out.push_str("glossary") }
+            StringEnd.write(.St, mut out)
+            false
+        }
+        .Register => glyph_register(mut g, raw, mut out),
+        .Clear => glyph_clear(mut g, raw, mut out),
+    }
+}
+
+priv fn glyph_register(mut g: GlyphGlossary, raw: [u8], mut out: std.bytes.Bytes) -> bool {
+    let separator = glyph_payload_separator(raw) ?? return false
+    let opts = raw[2..separator]
+    let payload = raw[separator + 1..]
+    let reply = glyph_option_reply(opts)
+    let cp: u32 = glyph_option_codepoint(opts) ?? 0
+    let result: Result<(), str> = match glyph_option_codepoint(opts) {
+        .Some(cp) => glyph_register_result(mut g, cp, opts, payload)
+        .None => .Err("malformed_payload")
+    }
+    match result {
+        .Ok(()) => {
+            if reply is .All {
+                glyph_push_register_reply(mut out, cp, 0, "")
+            }
+        }
+        .Err(reason) => {
+            if !(reply is .Silent) {
+                glyph_push_register_reply(mut out, cp, 1, reason)
+            }
+        }
+    }
+    true
+}
+
+/// Applies one registration. Returns the failure reason as its wire name.
+priv fn glyph_register_result(mut g: GlyphGlossary, cp: u32, opts: [u8], payload: [u8]) -> Result<(), str> {
+    let entry = match GlyphEntry.from_register(opts, payload) {
+        .Ok(entry) => entry
+        .Err(error) => return .Err(glyph_entry_reason(error))
+    }
+    match GlyphGlossary.register(mut g, cp, entry) {
+        .Ok(()) => .Ok(())
+        .Err(_) => .Err("out_of_namespace")
+    }
+}
+
+priv fn glyph_entry_reason(error: GlyphEntryError) -> str {
+    match error {
+        .InvalidOptions => "malformed_payload"
+        .UnsupportedFormat => "malformed_payload"
+        .Payload(e) => glyph_payload_reason(e)
+    }
+}
+
+priv fn glyph_payload_reason(error: GlyphPayloadError) -> str {
+    match error {
+        .TooLarge => "payload_too_large"
+        .Malformed => "malformed_payload"
+        .Composite => "composite_unsupported"
+        .Hinting => "hinting_unsupported"
+    }
+}
+
+priv fn glyph_clear(mut g: GlyphGlossary, raw: [u8], mut out: std.bytes.Bytes) -> bool {
+    let opts = raw[2..]
+    glyph_push_reply_head(mut out)
+    out.push_str("c;status=")
+    match glyph_option_codepoint(opts) {
+        .Some(cp) => match GlyphGlossary.delete(mut g, cp) {
+            .Ok(()) => out.push_str("0")
+            .Err(_) => out.push_str("1;reason=out_of_namespace")
+        }
+        .None => if glyph_option_span(opts, b"cp") is .Some(_) {
+            out.push_str("1;reason=malformed_payload")
+        } else {
+            GlyphGlossary.clear_all(mut g)
+            out.push_str("0")
+        }
+    }
+    StringEnd.write(.St, mut out)
+    true
+}
+
+priv fn glyph_push_reply_head(mut out: std.bytes.Bytes) {
+    out.push_bytes(b"\x1b_25a1;")
+}
+
+/// Appends `r;cp=<hex>;status=<status>` with an optional reason, then the string terminator.
+priv fn glyph_push_register_reply(mut out: std.bytes.Bytes, cp: u32, status: u8, reason: str) {
+    glyph_push_reply_head(mut out)
+    out.push_str("r;cp=")
+    glyph_push_hex(mut out, cp)
+    out.push_str(";status=")
+    out.push_u64(status.to_u64())
+    if reason.len() > 0 {
+        out.push_str(";reason=")
+        out.push_str(reason)
+    }
+    StringEnd.write(.St, mut out)
+}
+
+/// Lowercase hexadecimal without leading zeros.
+priv fn glyph_push_hex(mut out: std.bytes.Bytes, value: u32) {
+    let shift: u32 = 28
+    while shift > 0 && ((value >> shift) & 0xf) == 0 { shift -= 4 }
+    let more = true
+    while more {
+        let nibble = ((value >> shift) & 0xf).to_u8()
+        out.push_byte(if nibble < 10 { '0' + nibble } else { 'a' + nibble - 10 })
+        if shift == 0 { more = false } else { shift -= 4 }
+    }
+}

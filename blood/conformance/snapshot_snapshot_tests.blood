@@ -1,0 +1,81 @@
+/// Translated from Ghostty terminal/snapshot/snapshot.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "snapshot/snapshot: complete snapshot round trip with history and alternate screen" {
+    let src = terminal_with(5, 2, 10)
+    feed(mut src, "1\r\n2\r\n3\r\n4\r\n5")
+    feed(mut src, "\x1B]2;complete snapshot\x1B\\\x1B]7;file:///tmp/snapshot\x1B\\")
+    feed(mut src, "\x1b[?1049h")
+    let restored = capi_restore(mut src)
+    assert restored.is_alternate()
+    assert restored.working_directory() == b"file:///tmp/snapshot"
+    assert restored.title() == b"complete snapshot"
+    assert restored.scrollback_rows() == src.scrollback_rows()
+}
+
+test "snapshot/snapshot: complete snapshot restores a canonical Stream continuation" {
+    let src = terminal(8, 2)
+    feed(mut src, "A\x1b[31")
+    let restored = capi_restore(mut src)
+    feed(mut src, "mB")
+    feed(mut restored, "mB")
+    assert plain_string(restored) == plain_string(src)
+    assert plain_string(restored) == "AB"
+}
+
+test "snapshot/snapshot: complete snapshot restores a pending wrap away from the last column" {
+    let margin = "\x1b[?69h\x1b[3;12s\x1b[1;3Hten chars!"
+    check_capi_wrap_case(margin, "X")
+    check_capi_wrap_case("\x1b[?69h\x1b[3;12s\x1b[1;3Hten chars!\x1b7\r\n", "\x1b8X")
+    check_capi_wrap_case("\x1b[?69h\x1b[3;12s\x1b[1;3Hten chars!\x1b[?69l", "X")
+    check_capi_wrap_case("\x1b[?69h\x1b[3;12s\x1b[1;3Hten chars!\x1b7\x1b[1;20s\x1b8", "X")
+}
+
+test "snapshot/snapshot: complete snapshot preserves every supported continuation cut" {
+    check_capi_cut_case(b"plain \xF0\x9F\x98\x84 utf8")
+    check_capi_cut_case(b"bad \xE0\xA0\xF0\x9F\x98\x84 utf8")
+    check_capi_cut_case(b"\x1b[1\x07;2mstyled\x1b[0m")
+    check_capi_cut_case(b"\x1b]2;window title\x1b\\text")
+    check_capi_cut_case(b"\x1bP$qm\x1b\\text")
+    check_capi_cut_case(b"\x1b_Ga=q;payload\x1b\\text")
+    check_capi_cut_case(b"\x1b_25a1;s\x1b\\text")
+    check_capi_cut_case(b"\x1b]2;first\x1b\\\x1b_Gsecond")
+    check_capi_cut_case(b"\x1b[12\x9D2;title\x1b\\text")
+    check_capi_cut_case(b"\x1b_hello\x9b31mtext")
+    check_capi_cut_case(b"\x1b_Ga=q\x90$qm\x1b\\text")
+    check_capi_cut_case(b"\x1b_hello\x9d2;title\x07text")
+    check_capi_cut_case(b"\x1b[12\x18text\x1b[1\x1Atext")
+}
+
+test "snapshot/snapshot: complete snapshot preserves Kitty virtual placeholders" {
+    let src = terminal(2, 1)
+    feed(mut src, "\x1b_Ga=t,i=1,f=24,s=1,v=1;AAAA\x1b\\")
+    feed(mut src, "\x1b_Ga=p,i=1,p=1,U=1,c=2,r=1;\x1b\\")
+    feed(mut src, "\x1b[38;5;1m\u{10EEEE}\u{0305}\u{0305}")
+    let restored = capi_restore(mut src)
+    assert codepoints(restored, active_at(restored, 0, 0)) == codepoints(src, active_at(src, 0, 0))
+    assert codepoints(restored, active_at(restored, 0, 0))[0] == 0x10EEEE
+    assert restored.row_flags(0) & tsvt.ROW_PLACEHOLDER == tsvt.ROW_PLACEHOLDER
+    let runs: Vec<tsvt.PlaceholderRun> = []
+    restored.placeholder_runs(0, mut runs)
+    let source_runs: Vec<tsvt.PlaceholderRun> = []
+    src.placeholder_runs(0, mut source_runs)
+    assert runs.len() == source_runs.len()
+}
+
+test "snapshot/snapshot: complete snapshot rejects ordering and invalid markers" {
+    let src = terminal(2, 1)
+    feed(mut src, "A")
+    let out = std.bytes.Bytes.new()
+    src.snapshot(mut out)
+    let target = terminal(3, 2)
+    feed(mut target, "xyz")
+    let bad = b"XXXX"
+    let refused = match target.restore(bad[..]) { .Err(_) => true, .Ok(_) => false }
+    assert refused
+    assert plain_string(target) == "xyz" && target.cols() == 3 && target.rows() == 2
+    let cut = out.view_of()[0..4]
+    let short = match target.restore(cut) { .Err(_) => true, .Ok(_) => false }
+    assert short
+    assert plain_string(target) == "xyz" && target.cols() == 3 && target.rows() == 2
+}

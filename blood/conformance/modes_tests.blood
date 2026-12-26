@@ -1,0 +1,72 @@
+/// Translated from Ghostty terminal/modes.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "modes: getReport known DEC mode" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[?1$$p")
+    assert replies(mut t) == "\x1b[?1;2$$y"
+    feed(mut t, "\x1b[?1h\x1b[?1$$p")
+    assert replies(mut t) == "\x1b[?1;1$$y"
+}
+
+test "modes: getReport known ANSI mode" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[4$$p")
+    assert replies(mut t) == "\x1b[4;2$$y"
+    feed(mut t, "\x1b[4h\x1b[4$$p")
+    assert replies(mut t) == "\x1b[4;1$$y"
+}
+
+test "modes: getReport DECECM permanently reset" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[?117$$p")
+    assert replies(mut t) == "\x1b[?117;4$$y"
+}
+
+test "modes: getReport unsupported ANSI modes permanently reset" {
+    let t = terminal(80, 24)
+    for num in ["1", "5", "7", "10", "11", "13", "14", "15", "16", "17", "18", "19"] {
+        feed(mut t, "\x1b[${num}$$p")
+        assert replies(mut t) == "\x1b[${num};4$$y"
+    }
+    feed(mut t, "\x1b[9$$p")
+    assert replies(mut t) == "\x1b[9;0$$y"
+}
+
+test "modes: getReport unknown mode" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[?9999$$p")
+    assert replies(mut t) == "\x1b[?9999;0$$y"
+}
+
+test "modes: Report.encode DEC mode set" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[?1h\x1b[?1$$p")
+    assert replies(mut t) == "\x1b[?1;1$$y"
+}
+
+test "modes: Report.encode DEC mode reset" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[?1l\x1b[?1$$p")
+    assert replies(mut t) == "\x1b[?1;2$$y"
+}
+
+test "modes: Report.encode ANSI mode" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[4h\x1b[4$$p")
+    assert replies(mut t) == "\x1b[4;1$$y"
+}
+
+test "modes: Report.encode not recognized" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[?9999$$p")
+    assert replies(mut t) == "\x1b[?9999;0$$y"
+}
+
+test "modes: getReport large unknown modes" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[32772$$p")
+    assert replies(mut t) == "\x1b[32772;0$$y"
+    feed(mut t, "\x1b[?32885$$p")
+    assert replies(mut t) == "\x1b[?32885;0$$y"
+}

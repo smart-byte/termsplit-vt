@@ -1,0 +1,169 @@
+/// Tests of scrolling: index, reverse index, SU, SD, IL and DL, scrolling regions and scrollback.
+namespace tsvt
+
+test "reverse index on the top row scrolls the screen down" {
+    let t = test_terminal(2, 2, "a\r\nb\x1b[H\x1bM")
+    assert test_screen(t) == "\na"
+}
+
+test "reverse index away from the top row moves the cursor up" {
+    let t = test_terminal(3, 3, "\x1b[2;2H\x1bM")
+    assert t.cursor().x == 1 && t.cursor().y == 0
+}
+
+test "index on the bottom row scrolls the screen up and keeps the scrolled row in scrollback" {
+    let t = test_terminal(2, 2, "ab\r\ncd\x1bD")
+    assert test_screen(t) == "cd"
+    assert test_row(t, 0) == "ab"
+}
+
+test "SU scrolls the screen up and keeps the scrolled rows in scrollback" {
+    let t = test_terminal(2, 3, "ab\r\ncd\r\nef\x1b[2S")
+    assert test_screen(t) == "ef"
+    assert t.scrollback_rows() == 2
+    assert test_row(t, 0) == "ab"
+    assert test_row(t, 1) == "cd"
+}
+
+test "SD scrolls the screen down and drops the rows at the bottom" {
+    let t = test_terminal(2, 3, "ab\r\ncd\r\nef\x1b[2T")
+    assert test_screen(t) == "\n\nab"
+    assert t.scrollback_rows() == 0
+}
+
+test "IL inserts a blank row at the cursor row and drops the row at the bottom" {
+    let t = test_terminal(2, 3, "ab\r\ncd\r\nef\x1b[2;1H\x1b[1L")
+    assert test_screen(t) == "ab\n\ncd"
+    assert t.cursor().x == 0 && t.cursor().y == 1
+}
+
+test "DL deletes the cursor row and fills the bottom with a blank row" {
+    let t = test_terminal(2, 3, "ab\r\ncd\r\nef\x1b[2;1H\x1b[1M")
+    assert test_screen(t) == "ab\nef"
+}
+
+test "IL with a count larger than the rows below the cursor clears them" {
+    let t = test_terminal(2, 3, "ab\r\ncd\r\nef\x1b[2;1H\x1b[9L")
+    assert test_screen(t) == "ab"
+}
+
+test "IL and DL above the top margin do nothing" {
+    let t = test_terminal(2, 3, "ab\r\ncd\r\nef\x1b[2;3r\x1b[1;1H\x1b[1L")
+    assert test_screen(t) == "ab\ncd\nef"
+}
+
+test "IL inside a scrolling region moves only the rows of the region" {
+    let t = test_terminal(2, 4, "1\r\n2\r\n3\r\n4\x1b[2;3r\x1b[2;1H\x1b[1L")
+    assert test_screen(t) == "1\n\n2\n4"
+}
+
+test "DL inside a scrolling region moves only the rows of the region" {
+    let t = test_terminal(2, 4, "1\r\n2\r\n3\r\n4\x1b[2;3r\x1b[2;1H\x1b[1M")
+    assert test_screen(t) == "1\n3\n\n4"
+}
+
+test "IL and DL with left and right margins change only the columns between them" {
+    let t = test_terminal(5, 3, "abcde\r\nfghij\r\nklmno\x1b[?69h\x1b[2;4s\x1b[2;3H\x1b[1L")
+    assert test_screen(t) == "abcde\nf   j\nkghio"
+}
+
+test "IND at the bottom margin scrolls only the scrolling region" {
+    let t = test_terminal(2, 4, "1\r\n2\r\n3\r\n4\x1b[2;3r\x1b[3;1H\x1bD")
+    assert test_screen(t) == "1\n3\n\n4"
+    assert t.cursor().y == 2
+}
+
+test "reverse index at the top margin scrolls only the scrolling region" {
+    let t = test_terminal(2, 4, "1\r\n2\r\n3\r\n4\x1b[2;3r\x1b[2;1H\x1bM")
+    assert test_screen(t) == "1\n\n2\n4"
+}
+
+test "index with the cursor below the bottom margin does not scroll" {
+    let t = test_terminal(2, 4, "1\r\n2\r\n3\r\n4\x1b[2;3r\x1b[4;1H\x1bD")
+    assert test_screen(t) == "1\n2\n3\n4"
+}
+
+test "SU with a count larger than the region empties the region" {
+    let t = test_terminal(2, 4, "1\r\n2\r\n3\r\n4\x1b[2;3r\x1b[9S")
+    assert test_screen(t) == "1\n\n\n4"
+}
+
+test "SU inside a scrolling region below the top moves no line into scrollback" {
+    let t = test_terminal(2, 4, "1\r\n2\r\n3\r\n4\x1b[2;3r\x1b[1S")
+    assert test_screen(t) == "1\n3\n\n4"
+    assert t.scrollback_rows() == 0
+}
+
+test "a scrolling region that starts at the top keeps the scrolled rows in scrollback" {
+    let t = test_terminal(2, 4, "1\r\n2\r\n3\r\n4\x1b[1;3r\x1b[1S")
+    assert test_screen(t) == "2\n3\n\n4"
+    assert t.scrollback_rows() == 1
+    assert test_row(t, 0) == "1"
+}
+
+test "a cursor below the bottom margin is not moved by a scroll of the region" {
+    let t = test_terminal(2, 4, "1\r\n2\r\n3\r\n4\x1b[2;3r\x1b[4;1H\x1b[1S")
+    assert t.cursor().y == 3
+}
+
+test "scrollback keeps only the configured number of rows" {
+    let t = Terminal.new(Config { cols: 3, rows: 2, scrollback_rows: 2 })
+    test_feed(mut t, "1\r\n2\r\n3\r\n4\r\n5")
+    assert test_screen(t) == "4\n5"
+    assert t.scrollback_rows() == 2
+    assert test_row(t, 0) == "2"
+    assert test_row(t, 1) == "3"
+}
+
+test "output on the alternate screen never enters scrollback" {
+    let t = test_terminal(2, 2, "\x1b[?1049h1\r\n2\r\n3\r\n4")
+    assert t.is_alternate()
+    assert test_screen(t) == "3\n4"
+    assert t.scrollback_rows() == 0
+}
+
+test "a scroll fills the new blank row with the background color" {
+    let t = test_terminal(2, 2, "ab\x1b[42m\x1b[1;1H\x1bM")
+    assert t.cell(0, 0) == TAG_BG_PALETTE | 2
+}
+
+test "IL fills the inserted rows with the background color" {
+    let t = test_terminal(2, 2, "ab\x1b[42m\x1b[1;1H\x1b[1L")
+    assert t.cell(0, 0) == TAG_BG_PALETTE | 2
+}
+
+test "a line that scrolls out of the margins in part does not join the rows that meet" {
+    let joined = FormatOptions { unwrap: true }
+    for scroll in ["\x1b[3;1H\n", "\x1b[3;1H\nz\r\n", "\x1b[3;1Hy\r\nz\r\n", "\x1b[S", "\x1b[2;1H\x1b[M"] {
+        let t = test_terminal(3, 4, "abcdef\r\nXYZ\x1b[2;3r$scroll")
+        assert line_at(t.screen, 0) & ROW_WRAP == 0
+        assert line_at(t.screen, 1) & ROW_CONTINUED == 0
+    }
+    let t = test_terminal(3, 3, "abcdef\r\nXYZ\x1b[2;3r\x1b[3;1H\n")
+    assert fmt_text(t, joined) == "abc\nXYZ"
+}
+
+test "a line that goes on under the margins ends where they scroll" {
+    for (kept, top) in [(0u64, 1u64), (100, 1), (0, 2), (100, 2)] {
+        for scroll in ["\n", "\x1b[S", "\x1b[2S"] {
+            let t = Terminal.new(Config { cols: 3, rows: 4, scrollback_rows: kept })
+            test_feed(mut t, "1\r\n2\r\nabcdef\x1b[$top;3r\x1b[3;1H$scroll")
+            let y: u64 = if scroll == "\x1b[2S" { 0 } else { 1 }
+            if top == 1 || y == 1 { assert line_at(t.screen, y) & ROW_WRAP == 0 }
+            assert line_at(t.screen, 3) & ROW_CONTINUED == 0
+        }
+    }
+}
+
+test "text that wraps at the bottom margin stays one line" {
+    for (kept, top) in [(0u64, 1u64), (100, 1), (0, 2), (100, 2)] {
+        let t = Terminal.new(Config { cols: 3, rows: 4, scrollback_rows: kept })
+        test_feed(mut t, "1\r\n2\r\nabcdef\x1b[$top;3r\x1b[3;1Hghijkl")
+        assert test_row(t, t.scrollback_rows() + 1) == "ghi"
+        assert test_row(t, t.scrollback_rows() + 2) == "jkl"
+        assert line_at(t.screen, 1) & ROW_WRAP != 0
+        assert line_at(t.screen, 2) & ROW_CONTINUED != 0
+        assert line_at(t.screen, 2) & ROW_WRAP == 0
+        assert line_at(t.screen, 3) & ROW_CONTINUED == 0
+    }
+}

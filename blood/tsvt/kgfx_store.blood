@@ -1,0 +1,985 @@
+/// Kitty graphics state: stored images, placements, chunked transfer, quota eviction.
+namespace tsvt
+
+/// First identifier handed out to images that the client did not name.
+priv const KGFX_FIRST_IMPLICIT_ID: u32 = 2147483647u32
+
+/// Placements one screen holds. Lookups are linear, and output from programs is untrusted.
+priv const KGFX_MAX_PLACEMENTS: u64 = 4096
+
+/// Images one screen holds, for the same reason. The storage limit counts pixels only.
+priv const KGFX_MAX_IMAGES: u64 = 4096
+
+/// Stored image. `data` holds the pixels as transmitted: 3 bytes per pixel for `Rgb`,
+/// 4 for `Rgba`. A renderer expands `Rgb` itself.
+priv struct KgfxImage {
+    pub id: u32
+    pub number: u32
+    pub width: u32
+    pub height: u32
+    pub format: ImageFormat
+    pub data: Vec<u8>
+    pub transient: bool
+    pub placement_count: u32
+    /// Changes with the pixels to draw.
+    pub generation: u64
+    /// The `generation` it was stored with, which orders the images by age and names this one.
+    pub stored: u64
+    pub implicit_id: bool
+    pub animation: KgfxAnimation
+}
+
+/// Placement identity inside one screen: the image, the placement id and whether the id was assigned by the engine.
+@derive(Copy, Eq, Hash, Show)
+priv struct KgfxKey {
+    pub image_id: u32 = 0
+    pub placement_id: u32 = 0
+    pub internal: bool = false
+}
+
+/// One placement of an image. `row` is absolute and anchors the top edge; `column` is zero-based.
+/// A relative placement (`relative`) has no anchor of its own: it sits at `parent` plus its offsets.
+@derive(Copy, Eq, Show)
+priv struct KgfxPlacement {
+    pub image_id: u32
+    pub placement_id: u32
+    pub internal: bool
+    pub row: u64
+    pub column: u32
+    pub virtual_placement: bool
+    pub x_offset: u32
+    pub y_offset: u32
+    pub source_x: u32
+    pub source_y: u32
+    pub source_width: u32
+    pub source_height: u32
+    pub columns: u32
+    pub rows: u32
+    pub z: i32
+    pub relative: bool = false
+    pub parent: KgfxKey = KgfxKey {}
+    pub horizontal_offset: i32 = 0
+    pub vertical_offset: i32 = 0
+    /// Size of the image in pixels. An image that takes the place of another drops its placements.
+    pub image_width: u32 = 0
+    pub image_height: u32 = 0
+}
+
+/// Keys of an `a=f` in progress, with the image it targets by its `stored`.
+priv struct KgfxFrameLoad {
+    pub keys: KgfxFrameTransmit
+    pub image_stored: u64
+}
+
+/// Chunked transmission in progress (`m=1`). Holds the first command's identifiers and quiet level.
+/// `frame` is set for an `a=f`; then `image_id` is the resolved identifier of its image.
+priv struct KgfxPending {
+    pub transmission: KgfxTransmission
+    pub display: Option<KgfxDisplay>
+    pub quiet: KgfxQuiet
+    pub data: std.bytes.Bytes
+    pub image_id: u32
+    pub image_number: u32
+    pub placement_id: u32
+    pub frame: Option<KgfxFrameLoad>
+}
+
+/// All graphics state of one screen. Empty and allocation-free until a command stores something.
+priv struct KgfxState {
+    pub max_bytes: u64
+    total_bytes: u64
+    generation: u64
+    next_implicit_id: u32
+    next_internal: u32
+    images: Vec<KgfxImage>
+    placements: Vec<KgfxPlacement>
+    /// Keys of placements removed since the last `kgfx_reap_orphans`; their relative children follow.
+    orphaned: Vec<KgfxKey>
+    /// Advances on every change to the stored images or placements.
+    revision: u64
+    pending: Option<KgfxPending>
+}
+
+/// Failures of storing an image.
+@derive(Copy, Eq, Show)
+priv enum KgfxStoreError {
+    /// The image does not fit even after evicting every other image.
+    StorageFull,
+    /// The placement count of the image reached its ceiling.
+    PlacementLimit,
+}
+
+/// Creates an empty state that keeps at most `max_bytes` of image data.
+fn KgfxState.new(max_bytes: u64) -> KgfxState {
+    KgfxState {
+            max_bytes: max_bytes,
+            total_bytes: 0,
+            generation: 0,
+            next_implicit_id: KGFX_FIRST_IMPLICIT_ID,
+            next_internal: 0,
+            images: Vec.new<KgfxImage>(),
+            placements: Vec.new<KgfxPlacement>(),
+            orphaned: Vec.new<KgfxKey>(),
+            revision: 0,
+            pending: .None,
+    }
+}
+
+priv fn kgfx_image_index(st: KgfxState, image_id: u32) -> Option<u64> {
+    let i: u64 = 0
+    while i < st.images.len() {
+        if st.images[i].id == image_id {
+            return .Some(i)
+        }
+        i = i + 1
+    }
+    .None
+}
+
+/// Newest image with the given client number, if any. Zero is the number of the images that have none.
+priv fn kgfx_image_index_by_number(st: KgfxState, number: u32) -> Option<u64> {
+    if number == 0 { return .None }
+    let best: Option<u64> = .None
+    let best_stored: u64 = 0
+    let i: u64 = 0
+    while i < st.images.len() {
+        if st.images[i].number == number && (best is .None || st.images[i].stored > best_stored) {
+            best = .Some(i)
+            best_stored = st.images[i].stored
+        }
+        i = i + 1
+    }
+    best
+}
+
+priv fn kgfx_touch(mut st: KgfxState) {
+    st.revision = st.revision + 1
+}
+
+/// Removes the placement at `index` and releases its image's count. Its key is queued so that
+/// `kgfx_reap_orphans` removes the relative placements that chain through it.
+priv fn kgfx_remove_placement_at(mut st: KgfxState, index: u64) {
+    kgfx_touch(mut st)
+    let gone: KgfxPlacement = st.placements[index]
+    let image_id: u32 = gone.image_id
+    st.orphaned.push(KgfxKey { image_id: gone.image_id, placement_id: gone.placement_id, internal: gone.internal })
+    try { let _ = st.placements.swap_remove(index)? } catch { _ => assert false }
+    if kgfx_image_index(st, image_id) is .Some(at) {
+        if st.images[at].placement_count > 0 {
+            st.images[at].placement_count = st.images[at].placement_count - 1
+        }
+    }
+}
+
+/// Removes the image at `index` and returns its bytes, frames included, to the budget.
+priv fn kgfx_remove_image_at(mut st: KgfxState, index: u64) {
+    kgfx_touch(mut st)
+    st.total_bytes = st.total_bytes - kgfx_image_bytes(st.images[index])
+    try { let _ = st.images.swap_remove(index)? } catch { _ => assert false }
+}
+
+/// Index of the stored placement with this identity, or `None`.
+priv fn kgfx_placement_index(st: KgfxState, key: KgfxKey) -> Option<u64> {
+    let i: u64 = 0
+    while i < st.placements.len() {
+        if st.placements[i].image_id == key.image_id && st.placements[i].placement_id == key.placement_id && st.placements[i].internal == key.internal {
+            return .Some(i)
+        }
+        i = i + 1
+    }
+    .None
+}
+
+/// Removes the relative placements that chain through a removed placement, and those chaining
+/// through them. Each removal releases its image's count and frees the image when `free` is set.
+/// Work follows the queued keys, so a command that removes nothing scans nothing.
+priv fn kgfx_reap_orphans(mut st: KgfxState, free: bool) {
+    while st.orphaned.len() > 0 {
+        let last: u64 = st.orphaned.len() - 1
+        let key: KgfxKey = st.orphaned[last]
+        st.orphaned.truncate(last)
+        let p: u64 = 0
+        while p < st.placements.len() {
+            if st.placements[p].relative && st.placements[p].parent == key {
+                let image_id: u32 = st.placements[p].image_id
+                kgfx_remove_placement_at(mut st, p)
+                kgfx_free_if_unused(mut st, image_id, free)
+            } else {
+                p = p + 1
+            }
+        }
+    }
+}
+
+priv fn kgfx_bump_generation(mut st: KgfxState) -> u64 {
+    st.generation = st.generation + 1
+    st.generation
+}
+
+/// Eviction priority: transient images go first, then unplaced ones (lower goes first).
+priv fn kgfx_eviction_priority(img: KgfxImage) -> u64 {
+    let transient_rank: u64 = if img.transient { 0u64 } else { 1u64 }
+    let placed_rank: u64 = if img.placement_count > 0 { 2u64 } else { 0u64 }
+    transient_rank + placed_rank
+}
+
+/// Frees images other than `excluded` until `required` bytes are released. Returns whether it
+/// released enough; evictions that happened stay evicted on failure.
+priv fn kgfx_evict_bytes(mut st: KgfxState, required: u64, excluded: u32) -> bool {
+    let evicted: u64 = 0
+    while evicted < required {
+        let found: bool = false
+        let pick: u64 = 0
+        let pick_pri: u64 = 0
+        let pick_gen: u64 = 0
+        let pick_id: u32 = 0
+        let i: u64 = 0
+        while i < st.images.len() {
+            let img_id: u32 = st.images[i].id
+            if img_id != excluded {
+                let pri: u64 = kgfx_eviction_priority(st.images[i])
+                let gen: u64 = st.images[i].stored
+                let better: bool = !found || pri < pick_pri || (pri == pick_pri && (gen < pick_gen || (gen == pick_gen && img_id < pick_id)))
+                if better {
+                    found = true
+                    pick = i
+                    pick_pri = pri
+                    pick_gen = gen
+                    pick_id = img_id
+                }
+            }
+            i = i + 1
+        }
+        if !found {
+            break
+        }
+        let image_id: u32 = st.images[pick].id
+        let bytes: u64 = kgfx_image_bytes(st.images[pick])
+        let p: u64 = 0
+        while p < st.placements.len() {
+            if st.placements[p].image_id == image_id {
+                kgfx_remove_placement_at(mut st, p)
+            } else {
+                p = p + 1
+            }
+        }
+        kgfx_remove_image_at(mut st, pick)
+        evicted = evicted + bytes
+    }
+    kgfx_reap_orphans(mut st, false)
+    evicted >= required
+}
+
+/// Stores an image, replacing any image with the same id and evicting others when the budget is
+/// exceeded. Replacing drops the old image's placements. The caller assigns `id` beforehand.
+priv fn kgfx_store_image(mut st: KgfxState, move image: KgfxImage) -> Result<(), KgfxStoreError> {
+    let new_len: u64 = image.data.len()
+    if new_len > st.max_bytes {
+        return .Err(KgfxStoreError.StorageFull)
+    }
+    let old_index: Option<u64> = kgfx_image_index(st, image.id)
+    let old_len: u64 = if old_index is .Some(at) { kgfx_image_bytes(st.images[at]) } else { 0 }
+    let prospective: u64 = st.total_bytes - old_len + new_len
+    let required: u64 = if prospective > st.max_bytes { prospective - st.max_bytes } else { 0u64 }
+    if old_index is .None && st.images.len() >= KGFX_MAX_IMAGES { required = std.num.max(required, 1u64) }
+    if required > 0u64 && !kgfx_evict_bytes(mut st, required, image.id) {
+        return .Err(KgfxStoreError.StorageFull)
+    }
+    if kgfx_image_index(st, image.id) is .Some(at) {
+        let p: u64 = 0
+        while p < st.placements.len() {
+            if st.placements[p].image_id == image.id {
+                kgfx_remove_placement_at(mut st, p)
+            } else {
+                p = p + 1
+            }
+        }
+        kgfx_remove_image_at(mut st, at)
+        kgfx_reap_orphans(mut st, false)
+    }
+    let stored: KgfxImage = image
+    stored.placement_count = 0
+    stored.generation = kgfx_bump_generation(mut st)
+    stored.stored = stored.generation
+    kgfx_touch(mut st)
+    st.total_bytes = st.total_bytes + new_len
+    st.images.push(stored)
+    .Ok(())
+}
+
+/// Picks the identifier of an image the client did not name. One with a number (`explicit`) gets the
+/// lowest id that is free, others count up from `KGFX_FIRST_IMPLICIT_ID`.
+priv fn kgfx_next_image_id(mut st: KgfxState, explicit: bool) -> u32 {
+    if explicit {
+        let taken = std.buf.filled<bool>(st.images.len() + 2, false)
+        for image in st.images {
+            if image.id.to_u64() < taken.len() { taken.set(image.id.to_u64(), true) }
+        }
+        let id: u64 = 1
+        while taken.get(id) { id += 1 }
+        return id.to_u32()
+    }
+    let id: u32 = st.next_implicit_id
+    while id == 0u32 || kgfx_image_index(st, id) is .Some(_) { id = id.wrapping_add(1u32) }
+    st.next_implicit_id = id.wrapping_add(1u32)
+    id
+}
+
+/// Most relative placements one parent chain may hold, counting the child (the protocol's required minimum).
+priv const KGFX_PARENT_CHAIN_LIMIT: u64 = 8
+
+/// Whether `a` comes before `b` when the protocol names an image without a placement: those with an
+/// id of the program come first, then the lowest id.
+priv fn kgfx_preferred(a: KgfxPlacement, b: KgfxPlacement) -> bool {
+    if a.internal == b.internal { a.placement_id < b.placement_id } else { b.internal }
+}
+
+/// Resolves the parent of a relative placement the way the protocol does: `parent_placement` zero
+/// picks the preferred placement of the parent image. The
+/// child is `child_placement` of `child_image` when that id is nonzero. Errors are the protocol replies.
+priv fn kgfx_resolve_parent(st: KgfxState, child_image: u32, child_placement: u32, parent_image: u32, parent_placement: u32) -> Result<KgfxKey, str> {
+    if kgfx_image_index(st, parent_image) is .None {
+        return .Err("ENOPARENT: parent image not found")
+    }
+    let parent: KgfxKey = KgfxKey { image_id: parent_image, placement_id: parent_placement, internal: false }
+    if parent_placement > 0u32 {
+        if kgfx_placement_index(st, parent) is .None {
+            return .Err("ENOPARENT: parent placement not found")
+        }
+    } else {
+        let best: Option<u64> = .None
+        for i in 0..st.placements.len() {
+            if st.placements[i].image_id != parent_image { continue }
+            if best is .Some(b) && !kgfx_preferred(st.placements[i], st.placements[b]) { continue }
+            best = .Some(i)
+        }
+        let at = best ?? return .Err("ENOPARENT: parent placement not found")
+        parent = KgfxKey { image_id: parent_image, placement_id: st.placements[at].placement_id, internal: st.placements[at].internal }
+    }
+    if child_placement > 0u32 && parent.image_id == child_image && !parent.internal && parent.placement_id == child_placement {
+        return .Err("EINVAL: placement cannot be its own parent")
+    }
+    let depth: u64 = 1
+    let cur: KgfxKey = parent
+    while true {
+        if child_placement > 0u32 && cur.image_id == child_image && !cur.internal && cur.placement_id == child_placement {
+            return .Err("ECYCLE: parent chain creates a cycle")
+        }
+        let at: u64 = kgfx_placement_index(st, cur) ?? return .Err("ENOENT: parent chain ancestor not found")
+        let pl: KgfxPlacement = st.placements[at]
+        if !pl.relative {
+            break
+        }
+        if depth >= KGFX_PARENT_CHAIN_LIMIT {
+            return .Err("ETOODEEP: parent chain too deep")
+        }
+        depth = depth + 1
+        cur = pl.parent
+    }
+    .Ok(parent)
+}
+
+/// Adds a placement. Placement id 0 creates a fresh internal placement; a named id replaces the
+/// placement with that id on the same image.
+priv fn kgfx_store_placement(mut st: KgfxState, image_id: u32, placement_id: u32, placement: KgfxPlacement) -> Result<(), KgfxStoreError> {
+    let internal: bool = placement_id == 0u32
+    let key_id: u32 = placement_id
+    if internal {
+        key_id = st.next_internal
+        st.next_internal = st.next_internal.wrapping_add(1u32)
+    }
+    let p: u64 = 0
+    while p < st.placements.len() {
+        let same: bool = !internal && st.placements[p].image_id == image_id && !st.placements[p].internal && st.placements[p].placement_id == key_id
+        if same {
+            let fresh: KgfxPlacement = placement
+            fresh.image_id = image_id
+            fresh.placement_id = key_id
+            fresh.internal = false
+            fresh.image_width = st.placements[p].image_width
+            fresh.image_height = st.placements[p].image_height
+            st.placements[p] = fresh
+            kgfx_touch(mut st)
+            return .Ok(())
+        }
+        p = p + 1
+    }
+    let at: u64 = kgfx_image_index(st, image_id) ?? return .Err(KgfxStoreError.StorageFull)
+    if st.placements.len() >= KGFX_MAX_PLACEMENTS {
+        return .Err(KgfxStoreError.PlacementLimit)
+    }
+    st.images[at].placement_count = st.images[at].placement_count + 1u32
+    let fresh: KgfxPlacement = placement
+    fresh.image_id = image_id
+    fresh.placement_id = key_id
+    fresh.internal = internal
+    fresh.image_width = st.images[at].width
+    fresh.image_height = st.images[at].height
+    st.placements.push(fresh)
+    kgfx_touch(mut st)
+    .Ok(())
+}
+
+/// Terminal geometry the placements are resolved against. Cell sizes of 0 mean unknown.
+@derive(Copy, Eq, Show)
+priv struct KgfxGrid {
+    pub columns: u32 = 0
+    pub rows: u32 = 0
+    pub cell_width: u32 = 0
+    pub cell_height: u32 = 0
+    /// Absolute row of the first visible row.
+    pub active_top: u64 = 0
+}
+
+/// Inclusive cell rectangle in absolute rows.
+@derive(Copy, Eq, Show)
+priv struct KgfxRect {
+    pub left: u32 = 0
+    pub top: u64 = 0
+    pub right: u32 = 0
+    pub bottom: u64 = 0
+}
+
+/// Source rectangle inside the image, in pixels.
+@derive(Copy, Eq, Show)
+pub struct ImageSource {
+    pub x: u32 = 0
+    pub y: u32 = 0
+    pub width: u32 = 0
+    pub height: u32 = 0
+}
+
+priv fn kgfx_sat_u32(v: u64) -> u32 {
+    if v > 4294967295u64 { 4294967295u32 } else { v.to_u32() }
+}
+
+priv fn kgfx_add_u64_saturating(a: u64, b: u64) -> u64 {
+    if b > 18446744073709551615u64 - a { 18446744073709551615u64 } else { a + b }
+}
+
+priv fn kgfx_div_ceil_or_zero(n: u32, d: u32) -> u32 {
+    if d == 0u32 { 0u32 } else { ((n.to_u64() + d.to_u64() - 1u64) / d.to_u64()).to_u32() }
+}
+
+/// Rounded `value * num / den`, saturated to `u32`; zero when `den` is zero.
+priv fn kgfx_scale_dimension(value: u32, num: u32, den: u32) -> u32 {
+    if den == 0u32 {
+        return 0u32
+    }
+    kgfx_sat_u32((value.to_u64() * num.to_u64() + den.to_u64() / 2u64) / den.to_u64())
+}
+
+priv fn kgfx_source_rect(p: KgfxPlacement, img_w: u32, img_h: u32) -> ImageSource {
+    let x: u32 = if p.source_x < img_w { p.source_x } else { img_w }
+    let y: u32 = if p.source_y < img_h { p.source_y } else { img_h }
+    let w0: u32 = if p.source_width > 0u32 { p.source_width } else { img_w }
+    let h0: u32 = if p.source_height > 0u32 { p.source_height } else { img_h }
+    ImageSource {
+        x: x,
+        y: y,
+        width: if w0 < img_w - x { w0 } else { img_w - x },
+        height: if h0 < img_h - y { h0 } else { img_h - y },
+    }
+}
+
+/// Cell offset of a placement, clamped to the cell when the cell size is known.
+priv fn kgfx_cell_offset(p: KgfxPlacement, grid: KgfxGrid) -> (u32, u32) {
+    let ox: u32 = if grid.cell_width > 0u32 && p.x_offset > grid.cell_width - 1u32 { grid.cell_width - 1u32 } else { p.x_offset }
+    let oy: u32 = if grid.cell_height > 0u32 && p.y_offset > grid.cell_height - 1u32 { grid.cell_height - 1u32 } else { p.y_offset }
+    (if grid.cell_width > 0u32 { ox } else { 0u32 }, if grid.cell_height > 0u32 { oy } else { 0u32 })
+}
+
+priv fn kgfx_pixel_size(p: KgfxPlacement, img_w: u32, img_h: u32, grid: KgfxGrid) -> (u32, u32) {
+    let src: ImageSource = kgfx_source_rect(p, img_w, img_h)
+    if p.columns == 0u32 && p.rows == 0u32 {
+        return (src.width, src.height)
+    }
+    let (ox, oy): (u32, u32) = kgfx_cell_offset(p, grid)
+    if p.columns > 0u32 && p.rows > 0u32 {
+        return (kgfx_sat_u32(grid.cell_width.to_u64() * p.columns.to_u64()) - ox, kgfx_sat_u32(grid.cell_height.to_u64() * p.rows.to_u64()) - oy)
+    }
+    if p.columns > 0u32 {
+        let w: u32 = kgfx_sat_u32(grid.cell_width.to_u64() * p.columns.to_u64()) - ox
+        return (w, kgfx_scale_dimension(w, src.height, src.width))
+    }
+    let h: u32 = kgfx_sat_u32(grid.cell_height.to_u64() * p.rows.to_u64()) - oy
+    (kgfx_scale_dimension(h, src.width, src.height), h)
+}
+
+/// Cells a placement covers, from explicit `c`/`r` or from its pixel size.
+priv fn kgfx_grid_size(p: KgfxPlacement, img_w: u32, img_h: u32, grid: KgfxGrid) -> (u32, u32) {
+    if p.columns > 0u32 && p.rows > 0u32 {
+        return (p.columns, p.rows)
+    }
+    let (pw, ph): (u32, u32) = kgfx_pixel_size(p, img_w, img_h, grid)
+    let (ox, oy): (u32, u32) = kgfx_cell_offset(p, grid)
+    (kgfx_div_ceil_or_zero(kgfx_sat_u32(pw.to_u64() + ox.to_u64()), grid.cell_width), kgfx_div_ceil_or_zero(kgfx_sat_u32(ph.to_u64() + oy.to_u64()), grid.cell_height))
+}
+
+/// Cells of a virtual placement. A number that the program left out follows from the size of the
+/// image, each on its own.
+priv fn kgfx_virtual_grid(p: KgfxPlacement, grid: KgfxGrid) -> (u32, u32) {
+    (
+        if p.columns != 0 { p.columns } else { kgfx_div_ceil_or_zero(p.image_width, grid.cell_width) },
+        if p.rows != 0 { p.rows } else { kgfx_div_ceil_or_zero(p.image_height, grid.cell_height) },
+    )
+}
+
+/// Cell rectangle of a placement, or `None` for virtual and relative placements and when the grid is unknown.
+/// A relative placement is only removed with its parent, so cell and row deletions never select it.
+priv fn kgfx_placement_rect(p: KgfxPlacement, img_w: u32, img_h: u32, grid: KgfxGrid) -> Option<KgfxRect> {
+    if p.virtual_placement || p.relative || grid.columns == 0u32 {
+        return .None
+    }
+    let (cols, rows): (u32, u32) = kgfx_grid_size(p, img_w, img_h, grid)
+    if cols == 0u32 || rows == 0u32 {
+        return .None
+    }
+    let left: u32 = if p.column < grid.columns { p.column } else { grid.columns - 1u32 }
+    let right: u32 = kgfx_sat_u32(p.column.to_u64() + cols.to_u64() - 1u64)
+    .Some(KgfxRect { left: left, top: p.row, right: if right < grid.columns { right } else { grid.columns - 1u32 }, bottom: kgfx_add_u64_saturating(p.row, rows.to_u64() - 1u64) })
+}
+
+priv fn kgfx_rect_visible(r: KgfxRect, grid: KgfxGrid) -> bool {
+    r.bottom >= grid.active_top && r.top < kgfx_add_u64_saturating(grid.active_top, grid.rows.to_u64())
+}
+
+/// Deletes placements that match a cell predicate, then frees images left without placements
+/// when `free` is set. `mode` picks the predicate: 0 point, 1 point at z, 2 column, 3 row.
+priv fn kgfx_delete_rect(mut st: KgfxState, grid: KgfxGrid, free: bool, mode: u8, col: u32, row: u64, z: i32) {
+    let p: u64 = 0
+    while p < st.placements.len() {
+        let pl: KgfxPlacement = st.placements[p]
+        let (w, h): (u32, u32) = (pl.image_width, pl.image_height)
+        let hit: bool = match kgfx_placement_rect(pl, w, h, grid) {
+            .Some(r) => {
+                if mode == 0u8 {
+                    col >= r.left && col <= r.right && row >= r.top && row <= r.bottom
+                } else if mode == 1u8 {
+                    pl.z == z && col >= r.left && col <= r.right && row >= r.top && row <= r.bottom
+                } else if mode == 2u8 {
+                    col >= r.left && col <= r.right
+                } else {
+                    row >= r.top && row <= r.bottom
+                }
+            }
+            .None => false
+        }
+        if hit {
+            kgfx_remove_placement_at(mut st, p)
+            kgfx_free_if_unused(mut st, pl.image_id, free)
+        } else {
+            p = p + 1
+        }
+    }
+    kgfx_reap_orphans(mut st, free)
+}
+
+/// Removes the image `image_id` if it has no placements left, and either `free` is set or the program
+/// gave it neither an id nor a number, so that nothing can refer to it again.
+priv fn kgfx_free_if_unused(mut st: KgfxState, image_id: u32, free: bool) {
+    if kgfx_image_index(st, image_id) is .Some(at) {
+        if st.images[at].placement_count == 0u32 && (free || st.images[at].implicit_id) {
+            kgfx_remove_image_at(mut st, at)
+        }
+    }
+}
+
+/// `d=a` / `d=A`: placements visible in the active area; with `free`, unused images go too.
+priv fn kgfx_delete_visible(mut st: KgfxState, grid: KgfxGrid, free: bool) {
+    let p: u64 = 0
+    while p < st.placements.len() {
+        let pl: KgfxPlacement = st.placements[p]
+        let (w, h): (u32, u32) = (pl.image_width, pl.image_height)
+        let anchored: bool = !pl.virtual_placement && !pl.relative && pl.row >= grid.active_top && pl.row < kgfx_add_u64_saturating(grid.active_top, grid.rows.to_u64())
+        let visible: bool = anchored || match kgfx_placement_rect(pl, w, h, grid) {
+            .Some(r) => kgfx_rect_visible(r, grid)
+            .None => false
+        }
+        if visible {
+            kgfx_remove_placement_at(mut st, p)
+            kgfx_free_if_unused(mut st, pl.image_id, free)
+        } else {
+            p = p + 1
+        }
+    }
+    kgfx_reap_orphans(mut st, free)
+}
+
+/// `d=i` / `d=I`: placements of one image (all of them when `placement_id` is 0).
+priv fn kgfx_delete_by_id(mut st: KgfxState, image_id: u32, placement_id: u32, free: bool) {
+    let matched: bool = placement_id == 0u32
+    let p: u64 = 0
+    while p < st.placements.len() {
+        let pl: KgfxPlacement = st.placements[p]
+        let selected: bool = pl.image_id == image_id && (placement_id == 0u32 || (!pl.internal && pl.placement_id == placement_id))
+        if selected {
+            matched = true
+            kgfx_remove_placement_at(mut st, p)
+        } else {
+            p = p + 1
+        }
+    }
+    if matched {
+        kgfx_free_if_unused(mut st, image_id, free)
+    }
+    kgfx_reap_orphans(mut st, free)
+}
+
+/// `d=z` / `d=Z`: every non-virtual placement at z-index `z`.
+priv fn kgfx_delete_by_z(mut st: KgfxState, z: i32, free: bool) {
+    let p: u64 = 0
+    while p < st.placements.len() {
+        let pl: KgfxPlacement = st.placements[p]
+        if pl.z == z && !pl.virtual_placement {
+            kgfx_remove_placement_at(mut st, p)
+            kgfx_free_if_unused(mut st, pl.image_id, free)
+        } else {
+            p = p + 1
+        }
+    }
+    kgfx_reap_orphans(mut st, free)
+}
+
+/// `d=r` / `d=R`: placements whose image id lies in `first..=last`, and the images without placements
+/// there: with `free` all, otherwise those that nothing can refer to again.
+priv fn kgfx_delete_range(mut st: KgfxState, first: u32, last: u32, free: bool) {
+    if last == 0u32 || first > last {
+        return
+    }
+    let p: u64 = 0
+    while p < st.placements.len() {
+        let pl: KgfxPlacement = st.placements[p]
+        if pl.image_id >= first && pl.image_id <= last {
+            kgfx_remove_placement_at(mut st, p)
+        } else {
+            p = p + 1
+        }
+    }
+    let i: u64 = 0
+    while i < st.images.len() {
+        let id: u32 = st.images[i].id
+        if id >= first && id <= last && st.images[i].placement_count == 0u32 && (free || st.images[i].implicit_id) {
+            kgfx_remove_image_at(mut st, i)
+        } else {
+            i = i + 1
+        }
+    }
+    kgfx_reap_orphans(mut st, free)
+}
+
+/// `d=c` / `d=C`, `d=p` / `d=P`: placements covering one cell.
+priv fn kgfx_delete_at_cell(mut st: KgfxState, grid: KgfxGrid, free: bool, col: u32, row: u64) {
+    kgfx_delete_rect(mut st, grid, free, 0u8, col, row, 0)
+}
+
+/// `d=q` / `d=Q`: placements at z-index `z` covering one cell.
+priv fn kgfx_delete_at_cell_z(mut st: KgfxState, grid: KgfxGrid, free: bool, col: u32, row: u64, z: i32) {
+    kgfx_delete_rect(mut st, grid, free, 1u8, col, row, z)
+}
+
+/// `d=x` / `d=X`: placements covering one column.
+priv fn kgfx_delete_column(mut st: KgfxState, grid: KgfxGrid, free: bool, col: u32) {
+    kgfx_delete_rect(mut st, grid, free, 2u8, col, 0u64, 0)
+}
+
+/// `d=y` / `d=Y`: placements covering one absolute row.
+priv fn kgfx_delete_row(mut st: KgfxState, grid: KgfxGrid, free: bool, row: u64) {
+    kgfx_delete_rect(mut st, grid, free, 3u8, 0u32, row, 0)
+}
+
+/// Scroll margins, zero-based and inclusive, relative to the screen.
+@derive(Copy)
+priv struct KgfxGridRegion {
+    pub top: u64
+    pub bottom: u64
+    pub left: u32
+    pub right: u32
+}
+
+/// Follows a scroll of the margins by `delta` rows; up is negative. `shift` is by how many rows the
+/// screen itself moved because the rows that left it are kept.
+///
+/// Placements entirely inside the margins move and are clipped at them, unless the margins are those
+/// of the screen. Others stay where they are on the screen. A placement that begins above the screen
+/// stays with its row if the screen `keeps` rows that leave it, and otherwise moves with the screen.
+priv fn kgfx_scroll_margins(mut st: KgfxState, grid: KgfxGrid, margins: KgfxGridRegion, delta: i64, shift: u64, keeps: bool) {
+    kgfx_touch(mut st)
+    let whole = margins.top == 0 && margins.bottom + 1 == grid.rows.to_u64() && margins.left == 0 && margins.right + 1 == grid.columns
+    let p: u64 = 0
+    while p < st.placements.len() {
+        let pl: KgfxPlacement = st.placements[p]
+        let above = pl.row < grid.active_top
+        if pl.virtual_placement || pl.relative || (above && (keeps || !whole)) || pl.row >= grid.active_top + grid.rows.to_u64() {
+            p += 1
+            continue
+        }
+        let kept = if whole {
+            pl.row = (pl.row.to_i64() + delta).to_u64()
+            pl.row < grid.active_top + grid.rows.to_u64()
+        } else {
+            kgfx_scroll_placement(mut pl, grid, margins, pl.row - grid.active_top, delta)
+        }
+        if kept {
+            pl.row += shift
+            st.placements[p] = pl
+            p += 1
+        } else {
+            kgfx_remove_placement_at(mut st, p)
+            kgfx_free_if_unused(mut st, pl.image_id, false)
+        }
+    }
+    kgfx_reap_orphans(mut st, false)
+}
+
+/// Moves and clips one placement at screen row `y`. Returns false when nothing of it is left.
+priv fn kgfx_scroll_placement(mut pl: KgfxPlacement, grid: KgfxGrid, margins: KgfxGridRegion, y: u64, delta: i64) -> bool {
+    let (w, h): (u32, u32) = (pl.image_width, pl.image_height)
+    let (cols, rows): (u32, u32) = kgfx_grid_size(pl, w, h, grid)
+    if cols == 0 || rows == 0 || grid.columns == 0 { return true }
+    let span = rows.to_u64()
+    let right = std.num.min(pl.column.to_u64() + cols.to_u64() - 1, grid.columns.to_u64() - 1)
+    if y < margins.top || y + span - 1 > margins.bottom || pl.column < margins.left || right > margins.right.to_u64() { return true }
+    let to: i64 = y.to_i64() + delta
+    let above: i64 = margins.top.to_i64() - to
+    let below: i64 = to + span.to_i64() - 1 - margins.bottom.to_i64()
+    if above >= span.to_i64() || below >= span.to_i64() { return false }
+    if above > 0 {
+        if !kgfx_clip_top(mut pl, w, h, grid, above.to_u32(), rows) { return false }
+        pl.row = grid.active_top + margins.top
+        return true
+    }
+    if below > 0 && !kgfx_clip_bottom(mut pl, w, h, grid, below.to_u32(), rows) { return false }
+    pl.row = grid.active_top + to.to_u64()
+    true
+}
+
+/// Cuts off the first `count` of the `span` rows that a placement covers. Returns false when nothing of
+/// the image is left.
+@overflow(wrap)
+priv fn kgfx_clip_top(mut pl: KgfxPlacement, w: u32, h: u32, grid: KgfxGrid, count: u32, span: u32) -> bool {
+    let source = kgfx_source_rect(pl, w, h)
+    let (_, shown): (u32, u32) = kgfx_pixel_size(pl, w, h, grid)
+    let (_, offset): (u32, u32) = kgfx_cell_offset(pl, grid)
+    // The image can be scaled: what the rows show of it is counted in pixels of the screen.
+    let gone = kgfx_sat_u32(grid.cell_height.to_u64() * count.to_u64()) - offset
+    let crop: u32 = if pl.rows == 0 {
+        std.num.max(kgfx_scale_dimension(gone, source.height, shown), 1u32)
+    } else if shown == 0 {
+        kgfx_sat_u32(source.height.to_u64() * count.to_u64() / span.to_u64())
+    } else {
+        kgfx_sat_u32(source.height.to_u64() * gone.to_u64() / shown.to_u64())
+    }
+    if crop >= source.height { return false }
+    pl.source_x = source.x
+    pl.source_y = source.y + crop
+    pl.source_width = source.width
+    pl.source_height = source.height - crop
+    pl.y_offset = 0
+    if pl.rows > 0 { pl.rows -= count }
+    true
+}
+
+/// `kgfx_clip_top` for the last `count` rows.
+priv fn kgfx_clip_bottom(mut pl: KgfxPlacement, w: u32, h: u32, grid: KgfxGrid, count: u32, span: u32) -> bool {
+    let source = kgfx_source_rect(pl, w, h)
+    if source.height == 0 { return false }
+    let height: u32 = 0
+    if pl.rows > 0 {
+        let crop = kgfx_sat_u32(source.height.to_u64() * count.to_u64() / span.to_u64())
+        if crop >= source.height { return false }
+        height = source.height - crop
+        pl.rows -= count
+    } else {
+        let visible = grid.cell_height.to_u64() * (span - count).to_u64()
+        let (_, offset): (u32, u32) = kgfx_cell_offset(pl, grid)
+        let (_, shown): (u32, u32) = kgfx_pixel_size(pl, w, h, grid)
+        if visible <= offset.to_u64() || shown == 0 { return false }
+        height = ((visible - offset.to_u64()) * source.height.to_u64() / shown.to_u64()).to_u32()
+        if height == 0 { return false }
+    }
+    pl.source_x = source.x
+    pl.source_y = source.y
+    pl.source_width = source.width
+    pl.source_height = height
+    true
+}
+
+/// Drops the placements on the screen and every image that has none left. Placements in scrollback
+/// stay.
+priv fn kgfx_clear_screen(mut st: KgfxState, grid: KgfxGrid) {
+    kgfx_delete_visible(mut st, grid, true)
+    kgfx_free_unplaced(mut st)
+}
+
+/// Removes the images that have no placement.
+priv fn kgfx_free_unplaced(mut st: KgfxState) {
+    let i: u64 = 0
+    while i < st.images.len() {
+        if st.images[i].placement_count == 0 { kgfx_remove_image_at(mut st, i) } else { i += 1 }
+    }
+}
+
+/// Row and column a placement is anchored to. Virtual and relative placements have no row of their own.
+priv fn kgfx_anchor(st: KgfxState, index: u64) -> (u64, u64) {
+    let p: KgfxPlacement = st.placements[index]
+    (if p.virtual_placement || p.relative { PIN_NONE } else { p.row }, p.column.to_u64())
+}
+
+priv fn kgfx_anchor_set(mut st: KgfxState, index: u64, row: u64, column: u64) {
+    if row == PIN_NONE { return }
+    st.placements[index].row = row
+    st.placements[index].column = column.to_u32()
+}
+
+/// Drops placements that end before `row`, the oldest row that is still stored.
+priv fn kgfx_prune_before(mut st: KgfxState, row: u64, grid: KgfxGrid) {
+    let p: u64 = 0
+    while p < st.placements.len() {
+        let pl: KgfxPlacement = st.placements[p]
+        if kgfx_ends_before(pl, row, grid) {
+            kgfx_remove_placement_at(mut st, p)
+            kgfx_free_if_unused(mut st, pl.image_id, false)
+        } else {
+            p = p + 1
+        }
+    }
+    kgfx_reap_orphans(mut st, false)
+}
+
+priv fn kgfx_ends_before(pl: KgfxPlacement, row: u64, grid: KgfxGrid) -> bool {
+    if pl.virtual_placement || pl.relative || pl.row >= row { return false }
+    let (w, h): (u32, u32) = (pl.image_width, pl.image_height)
+    let (_, rows): (u32, u32) = kgfx_grid_size(pl, w, h, grid)
+    pl.row + rows.to_u64() <= row
+}
+
+/// Renderer view of one placement: its identity, anchor, cells and resolved source rectangle.
+/// `row` and `column` are resolved through the parent chain for relative placements, so they can be
+/// negative. Both are zero for a virtual placement, and for one that does not `resolved`.
+@derive(Copy)
+priv struct KgfxPlacementInfo {
+    pub image_id: u32
+    /// Client-visible placement id: zero for an engine-assigned one.
+    pub placement_id: u32
+    pub row: i64
+    pub column: i64
+    pub columns: u32
+    pub rows: u32
+    pub z: i32
+    pub source: ImageSource
+    pub x_offset: u32
+    pub y_offset: u32
+    pub width: u32
+    pub height: u32
+    pub virtual_placement: bool
+    /// The virtual placement that `row` and `column` count from.
+    pub root: Option<u64>
+    pub resolved: bool
+}
+
+/// Number of stored placements.
+priv fn kgfx_placement_count(st: KgfxState) -> u64 {
+    st.placements.len()
+}
+
+/// Position of a placement as a renderer sees it. `resolved` is false when a relative placement's
+/// chain is deeper than the limit: the placement is kept but has no position. With a `root` the
+/// chain begins at that virtual placement, and the position counts from its placeholder cells.
+@derive(Copy, Eq, Show)
+priv struct KgfxPosition {
+    row: i64 = 0
+    column: i64 = 0
+    root: Option<u64> = .None
+    resolved: bool = false
+}
+
+/// Where each placement is in the list, for following parents. Empty without relative placements.
+/// Leaves out what ends before `row`, the oldest row that is stored: nothing hangs on it any more.
+priv fn kgfx_places(st: KgfxState, row: u64, grid: KgfxGrid) -> std.Map<KgfxKey, u64> {
+    let places = std.Map.new<KgfxKey, u64>()
+    if !st.placements.any({ p => p.relative }) { return places }
+    for i in 0..st.placements.len() {
+        let p = st.placements[i]
+        if kgfx_ends_before(p, row, grid) { continue }
+        let _ = places.insert(KgfxKey { image_id: p.image_id, placement_id: p.placement_id, internal: p.internal }, i)
+    }
+    places
+}
+
+/// Absolute position of a placement, following relative parents to the first one and adding the
+/// offsets on the way. A parent chain that reaches the limit does not resolve.
+priv fn kgfx_resolved_position(st: KgfxState, places: std.Map<KgfxKey, u64>, child: KgfxPlacement) -> KgfxPosition {
+    let row: i64 = 0
+    let column: i64 = 0
+    let cur: KgfxPlacement = child
+    let root: u64 = 0
+    let depth: u64 = 0
+    while cur.relative {
+        if depth >= KGFX_PARENT_CHAIN_LIMIT { return KgfxPosition {} }
+        row = row + cur.vertical_offset.to_i64()
+        column = column + cur.horizontal_offset.to_i64()
+        root = places.lookup(cur.parent) ?? return KgfxPosition {}
+        cur = st.placements[root]
+        depth = depth + 1
+    }
+    if cur.virtual_placement { return KgfxPosition { row, column, root: .Some(root), resolved: true } }
+    KgfxPosition { row: row + cur.row.to_i64(), column: column + cur.column.to_i64(), resolved: true }
+}
+
+/// Placement `index` resolved against its image and grid, or `None` past the end. A relative
+/// placement reports the position it resolves to; a virtual one reports no position. `places` comes
+/// from `kgfx_places`.
+priv fn kgfx_placement_at(st: KgfxState, places: std.Map<KgfxKey, u64>, index: u64, grid: KgfxGrid) -> Option<KgfxPlacementInfo> {
+    if index >= st.placements.len() {
+        return .None
+    }
+    let pl: KgfxPlacement = st.placements[index]
+    let (w, h): (u32, u32) = (pl.image_width, pl.image_height)
+    let (cols, rows): (u32, u32) = if pl.virtual_placement { kgfx_virtual_grid(pl, grid) } else { kgfx_grid_size(pl, w, h, grid) }
+    let (ox, oy): (u32, u32) = kgfx_cell_offset(pl, grid)
+    let (width, height): (u32, u32) = if pl.virtual_placement { (0, 0) } else { kgfx_pixel_size(pl, w, h, grid) }
+    let pos: KgfxPosition = if pl.relative {
+        kgfx_resolved_position(st, places, pl)
+    } else {
+        KgfxPosition { row: pl.row.to_i64(), column: pl.column.to_i64(), resolved: true }
+    }
+    let placed: bool = pos.resolved && !pl.virtual_placement
+    let info: KgfxPlacementInfo = KgfxPlacementInfo {
+        image_id: pl.image_id,
+        placement_id: if pl.internal { 0u32 } else { pl.placement_id },
+        row: if placed { pos.row } else { 0 },
+        column: if placed { pos.column } else { 0 },
+        columns: cols,
+        rows: rows,
+        z: pl.z,
+        source: kgfx_source_rect(pl, w, h),
+        x_offset: ox,
+        y_offset: oy,
+        width,
+        height,
+        virtual_placement: pl.virtual_placement,
+        root: pos.root,
+        resolved: pos.resolved,
+    }
+    .Some(info)
+}
+
+/// Image `index` in storage order, without its pixels.
+priv fn kgfx_image_info(st: KgfxState, index: u64) -> Option<KgfxImageInfo> {
+    if index >= st.images.len() {
+        return .None
+    }
+    let img: KgfxImage = st.images[index]
+    .Some(KgfxImageInfo { id: img.id, number: img.number, width: img.width, height: img.height, format: img.format })
+}
+
+/// Metadata of a stored image, without its pixels.
+@derive(Copy)
+priv struct KgfxImageInfo {
+    pub id: u32
+    pub number: u32
+    pub width: u32
+    pub height: u32
+    pub format: ImageFormat
+}

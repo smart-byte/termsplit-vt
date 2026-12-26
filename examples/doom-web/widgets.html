@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="icon" href="data:," />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title data-text="widgets">Doom in terminals</title>
+    <link rel="stylesheet" href="/src/look.css" />
+    <style>
+      #start {
+        position: fixed;
+        inset: 0;
+        z-index: 10;
+        display: grid;
+        place-items: center;
+        overflow: auto;
+        padding: 24px;
+      }
+      #start-box {
+        display: grid;
+        justify-items: start;
+        gap: 14px;
+        width: min(560px, 100%);
+        /* Auto margins keep the top reachable when the box is taller than the window. */
+        margin: auto;
+        overflow-wrap: anywhere;
+      }
+      #start h2,
+      #start p {
+        margin: 0;
+      }
+      #start h2 {
+        font-size: clamp(20px, 11vw, 34px);
+        font-weight: 565;
+        letter-spacing: -0.035em;
+        line-height: 1.1;
+      }
+      #start p {
+        color: var(--muted);
+        font-size: 16px;
+        line-height: 1.55;
+      }
+      #start-message {
+        color: var(--accent-light) !important;
+      }
+      #start-age {
+        color: var(--paper) !important;
+      }
+      #start-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px 20px;
+        font-size: 14px;
+      }
+      #start-play {
+        height: 48px;
+        padding: 0 26px;
+        font-size: 16px;
+      }
+      body {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+      }
+      #hud {
+        width: 100%;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px 20px;
+        padding: 12px 20px;
+        border-bottom: 1px solid var(--line);
+      }
+      #hud h1 {
+        margin: 0;
+        font-size: 19px;
+        font-weight: 565;
+        letter-spacing: -0.02em;
+      }
+      #state {
+        flex: 1 1 280px;
+        color: var(--dim);
+        font-size: 13px;
+        font-variant-numeric: tabular-nums;
+      }
+      #problem {
+        color: var(--paper);
+      }
+      #layouts {
+        max-width: 100%;
+      }
+      #layouts button {
+        min-width: 40px;
+        padding: 0 8px;
+      }
+      #stage {
+        display: grid;
+        margin: auto;
+        padding: 16px;
+        /* Panes keep their size; a narrow window scrolls the stage, not the page. */
+        max-width: 100%;
+        overflow: auto;
+      }
+      .pane {
+        overflow: hidden;
+        outline: 1px solid var(--line);
+      }
+      #help {
+        padding: 0 20px 14px;
+        color: var(--dim);
+        font-size: 13px;
+      }
+    </style>
+  </head>
+  <body>
+    <section id="start" class="scene" role="dialog" aria-modal="true" aria-labelledby="start-title">
+      <div id="start-box">
+        <h2 id="start-title" data-text="widgets">Doom in terminals</h2>
+        <noscript>
+          <p>
+            <span>The demo needs JavaScript.</span>
+            <span lang="de">Die Demo braucht JavaScript.</span>
+            <a href="licenses.html">Licenses and source</a>
+          </p>
+        </noscript>
+        <p id="start-about" data-text="about"></p>
+        <p id="start-age" role="note" data-text="age"></p>
+        <p id="start-download"></p>
+        <p id="start-needs" data-text="browsers"></p>
+        <p id="start-message" data-text="touch" hidden></p>
+        <button id="start-play" class="primary" type="button" data-text="play">Play</button>
+        <p id="start-links">
+          <a id="start-wall" href="index.html" data-text="wall">Doom on 64,000 terminals</a>
+          <a id="start-licenses" href="licenses.html" data-text="licenses">Licenses and source</a>
+          <a id="language"></a>
+        </p>
+      </div>
+    </section>
+    <header id="hud" inert>
+      <h1 data-text="widgets">Doom in terminals</h1>
+      <div id="state">
+        <span id="stats">Not started</span>
+        <span id="problem" role="alert"></span>
+      </div>
+      <button id="retry" class="primary" type="button" data-text="retry" hidden>Try again</button>
+      <nav id="layouts" class="choice" data-label="layouts"></nav>
+    </header>
+    <main id="stage" inert></main>
+    <footer id="help">
+      <span data-text="help"
+        >Arrows or WASD move, F shoots, Space or E opens, Esc opens the menu. F6 moves to the
+        controls.</span
+      >
+      <span id="resize-help" data-text="resize">Press [ or ] for fewer or more terminals.</span>
+      <a href="licenses.html" data-text="licenses">Licenses and source</a>
+    </footer>
+    <script type="module" src="/src/widgets.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,187 @@
+/// Tests of the C entry points called from Blood: the flat encodings, the size and count answers and
+/// the failure values. `c/test.c` runs the same functions through the C header.
+namespace tsvt_c
+
+priv fn ft_config(cols: u64, rows: u64) -> [u64; 8] {
+    [cols, rows, 100u64, 0u64, 0u64, 0u64, 0u64, 1u64]
+}
+
+test "a handle is live until it is freed, and zero is never live" {
+    let h = tsvtb_new(ft_config(10, 2)[0..8])
+    assert h != 0
+    assert tsvtb_free(h)
+    assert tsvtb_free(h) == false
+    assert tsvtb_free(0) == false
+}
+
+test "a write answers the bytes it used, and an invalid handle INVALID" {
+    let h = tsvtb_new(ft_config(10, 2)[0..8])
+    assert tsvtb_write(h, b"abc") == 3
+    assert tsvtb_write(0, b"abc") == INVALID
+    assert tsvtb_free(h)
+}
+
+test "size packs the columns in the low half and the rows in the high half" {
+    let h = tsvtb_new(ft_config(7, 3)[0..8])
+    assert tsvtb_size(h) == (3u64 << 32) | 7u64
+    assert tsvtb_resize(h, 9, 4)
+    assert tsvtb_size(h) == (4u64 << 32) | 9u64
+    assert tsvtb_free(h)
+}
+
+test "a row is written only when the buffer holds every cell" {
+    let h = tsvtb_new(ft_config(4, 1)[0..8])
+    let _ = tsvtb_write(h, b"ab")
+    let small: [u32; 2] = [0u32; 2]
+    assert tsvtb_read_row(h, 0, mut small) == 4
+    assert small[0] == 0
+    let full: [u32; 32] = [0u32; 32]
+    assert tsvtb_read_row(h, 0, mut full) == 4
+    assert full[0] == 97u32
+    assert full[8] == 98u32
+    assert tsvtb_read_row(h, 9, mut full) == INVALID
+    assert tsvtb_free(h)
+}
+
+test "a title event carries its text, and a bell carries nothing" {
+    let h = tsvtb_new(ft_config(10, 2)[0..8])
+    let _ = tsvtb_write(h, b"\x07\x1b]0;hi\x07")
+    let kind: [u32; 1] = [0u32; 1]
+    let out: [u8; 16] = [0u8; 16]
+    assert tsvtb_next_event(h, mut kind, mut out) == 0
+    assert kind[0] == EVENT_BELL
+    assert tsvtb_next_event(h, mut kind, mut out) == 6
+    assert kind[0] == EVENT_TITLE
+    assert out[0] == 2
+    assert out[4] == 104u8
+    assert tsvtb_next_event(h, mut kind, mut out) == 0
+    assert kind[0] == EVENT_NONE
+    assert tsvtb_free(h)
+}
+
+test "a reply is taken once, and only as many bytes as the buffer holds" {
+    let h = tsvtb_new(ft_config(10, 2)[0..8])
+    let _ = tsvtb_write(h, b"\x1b[c")
+    let out: [u8; 3] = [0u8; 3]
+    assert tsvtb_take_replies(h, mut out) == 3
+    assert out[0] == 27
+    let rest: [u8; 64] = [0u8; 64]
+    assert tsvtb_take_replies(h, mut rest) > 0
+    assert tsvtb_take_replies(h, mut rest) == 0
+    assert tsvtb_free(h)
+}
+
+test "color text parses as programs write it, and width is per scalar" {
+    assert tsvtb_parse_color(b"#ff0080") == (1u64 << 32) | 0xff0080u64
+    assert tsvtb_parse_color(b"rgb:ff/00/80") == (1u64 << 32) | 0xff0080u64
+    assert tsvtb_parse_color(b"nonsense") == 0
+    assert tsvtb_codepoint_width(0x4e2d) == 2
+    assert tsvtb_codepoint_width(0x41) == 1
+    assert tsvtb_codepoint_width(0x301) == 0
+}
+
+test "a key encodes to its sequence, and a bad key value is INVALID" {
+    let h = tsvtb_new(ft_config(10, 2)[0..8])
+    let out: [u8; 16] = [0u8; 16]
+    let up: [u32; 6] = [1u32, 78u32, 0u32, 0u32, 0u32, 0u32]
+    let n = tsvtb_key_encode(h, up, b"", mut out)
+    assert n == 3
+    assert out[0] == 27 && out[1] == 91u8 && out[2] == 65u8
+    let bad: [u32; 6] = [1u32, 9999u32, 0u32, 0u32, 0u32, 0u32]
+    assert tsvtb_key_encode(h, bad, b"", mut out) == INVALID
+    assert tsvtb_free(h)
+}
+
+test "a key word wider than its field is INVALID, not cut to the field" {
+    let h = tsvtb_new(ft_config(10, 2)[0..8])
+    let out: [u8; 16] = [0u8; 16]
+    let wide_key: [u32; 6] = [1u32, 0x10000u32 + 78u32, 0u32, 0u32, 0u32, 0u32]
+    assert tsvtb_key_encode(h, wide_key, b"", mut out) == INVALID
+    let wide_mods: [u32; 6] = [1u32, 78u32, 0x10001u32, 0u32, 0u32, 0u32]
+    assert tsvtb_key_encode(h, wide_mods, b"", mut out) == INVALID
+    let wide_action: [u32; 6] = [0x101u32, 78u32, 0u32, 0u32, 0u32, 0u32]
+    assert tsvtb_key_encode(h, wide_action, b"", mut out) == INVALID
+    assert tsvtb_free(h)
+}
+
+test "paste is safe only without a line break or a bracket end" {
+    assert tsvtb_paste_is_safe(b"ls -la")
+    assert tsvtb_paste_is_safe(b"ls\n") == false
+    assert tsvtb_paste_is_safe(b"x\x1b[201~") == false
+}
+
+test "a snapshot restores the text it was taken from" {
+    let h = tsvtb_new(ft_config(6, 2)[0..8])
+    let _ = tsvtb_write(h, b"snap")
+    let empty: [u8; 1] = [0u8; 1]
+    let need = tsvtb_snapshot(h, mut empty[0..0])
+    assert need != 0 && need != INVALID
+    let data: [u8; 65536] = [0u8; 65536]
+    assert tsvtb_snapshot(h, mut data) == need
+    let _ = tsvtb_write(h, b"\r\nXXXX")
+    assert tsvtb_restore(h, data[0..need])
+    let row: [u32; 48] = [0u32; 48]
+    assert tsvtb_read_row(h, 0, mut row) == 6
+    assert row[0] == 115u32 && row[24] == 112u32
+    assert tsvtb_restore(h, b"junk") == false
+    assert tsvtb_free(h)
+}
+
+test "a terminal without a graphics budget lists no images" {
+    let h = tsvtb_new(ft_config(10, 2)[0..8])
+    let _ = tsvtb_write(h, b"\x1b_Ga=t,f=24,s=1,v=1,i=1;AAAA\x1b\\")
+    let placed: [i64; 12] = [0i64; 12]
+    assert tsvtb_images(h, mut placed) == 0
+    assert tsvtb_free(h)
+}
+
+test "a drag position that does not fit its field is refused" {
+    let h = tsvtb_new(ft_config(10, 2)[0..8])
+    let bad: [i64; 6] = [-1, 0, 0, 0, 1, 1]
+    assert tsvtb_drag_move(h, bad, b"text/plain") == false
+    let wide: [i64; 6] = [4294967296, 0, 0, 0, 1, 1]
+    assert tsvtb_drag_drop(h, wide) == false
+    assert tsvtb_free(h)
+}
+
+test "a device setting wider than its field is refused" {
+    let h = tsvtb_new(ft_config(10, 2)[0..8])
+    let head: [u64; 4] = [65536, 1, 1, 1]
+    let features: [u16; 1] = [1]
+    assert tsvtb_set_device(h, head[0..4], features[0..0]) == false
+    assert tsvtb_free(h)
+}
+
+test "clipboard request numbers wrap after 2^32 - 1 instead of trapping" {
+    let h = tsvtb_new(ft_config(10, 2)[0..8])
+    assert tsvtb_set_capabilities(h, 2u32)
+    match cterm_lease(h) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            s[0].next_request = 4294967295u32
+            cterm_give(move lease, move b)
+        }
+        .None => assert false
+    }
+    let _ = tsvtb_write(h, b"\x1b]5522;type=write:id=7\x07\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;aGk=\x07\x1b]5522;type=wdata\x07")
+    let _ = tsvtb_write(h, b"\x1b]5522;type=write:id=8\x07\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;aGk=\x07\x1b]5522;type=wdata\x07")
+    let kind: [u32; 1] = [0u32; 1]
+    let out: [u8; 64] = [0u8; 64]
+    assert tsvtb_next_event(h, mut kind, mut out) > 4
+    assert kind[0] == EVENT_CLIPBOARD_WRITE
+    assert out[0] == 255u8 && out[1] == 255u8 && out[2] == 255u8 && out[3] == 255u8
+    assert tsvtb_next_event(h, mut kind, mut out) > 4
+    assert kind[0] == EVENT_CLIPBOARD_WRITE
+    assert out[0] == 0u8 && out[1] == 0u8 && out[2] == 0u8 && out[3] == 0u8
+    // The number 2^32 - 1 is the oldest open request, although it is the largest.
+    for _ in 0u64..OPEN_REQUESTS - 1 {
+        let _ = tsvtb_write(h, b"\x1b]5522;type=write:id=9\x07\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;aGk=\x07\x1b]5522;type=wdata\x07")
+        assert tsvtb_next_event(h, mut kind, mut out) > 4
+    }
+    let replies: [u8; 256] = [0u8; 256]
+    let n = tsvtb_take_replies(h, mut replies)
+    let busy = b"\x1b]5522;type=write:status=EBUSY:id=7\x07"
+    assert n == busy.len() && replies[0..n] == busy
+    assert tsvtb_free(h)
+}

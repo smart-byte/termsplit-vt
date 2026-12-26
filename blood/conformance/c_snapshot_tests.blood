@@ -1,0 +1,13 @@
+/// Translated from Ghostty terminal/c/snapshot.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "c/snapshot: snapshot C API full round trip restores continuation" {
+    let src = terminal(80, 24)
+    feed(mut src, "hello\x1b[31")
+    let restored = capi_restore(mut src)
+    assert plain_string(restored) == plain_string(src)
+    feed(mut src, "m!")
+    feed(mut restored, "m!")
+    assert plain_string(restored) == plain_string(src)
+    assert plain_string(restored) == "hello!"
+}

@@ -1,0 +1,201 @@
+/// Tests of cursor movement, margins, saved cursors and tab stops.
+namespace tsvt
+
+test "CUU and CUD stop at the top and bottom of the screen" {
+    let t = test_terminal(3, 3, "\x1b[2;2H\x1b[9A")
+    assert t.cursor().y == 0
+    test_feed(mut t, "\x1b[9B")
+    assert t.cursor().y == 2
+}
+
+test "CUF and CUB stop at the right and left edges of the screen" {
+    let t = test_terminal(5, 3, "\x1b[2;2H\x1b[9C")
+    assert t.cursor().x == 4
+    test_feed(mut t, "\x1b[9D")
+    assert t.cursor().x == 0
+}
+
+test "CUP takes 1-based row and column and a missing parameter counts as 1" {
+    let t = test_terminal(10, 5, "\x1b[3;4H")
+    assert t.cursor().x == 3 && t.cursor().y == 2
+    test_feed(mut t, "\x1b[;5H")
+    assert t.cursor().x == 4 && t.cursor().y == 0
+}
+
+test "CUP past the bottom right corner clamps to the last cell" {
+    let t = test_terminal(10, 5, "\x1b[99;99H")
+    assert t.cursor().x == 9 && t.cursor().y == 4
+}
+
+test "CHA and VPA set only the column or only the row" {
+    let t = test_terminal(10, 5, "\x1b[2;3H\x1b[5G")
+    assert t.cursor().x == 4 && t.cursor().y == 1
+    test_feed(mut t, "\x1b[4d")
+    assert t.cursor().x == 4 && t.cursor().y == 3
+}
+
+test "a cursor move clears the pending wrap without moving the cursor" {
+    let t = test_terminal(3, 2, "abc\x1b[1;1H")
+    let c = t.cursor()
+    assert c.x == 0 && c.y == 0 && !c.pending_wrap
+    test_feed(mut t, "X")
+    assert test_screen(t) == "Xbc"
+}
+
+test "CUB clears the pending wrap and moves one column left" {
+    let t = test_terminal(3, 2, "abc\x1b[D")
+    let c = t.cursor()
+    assert c.x == 1 && !c.pending_wrap
+    test_feed(mut t, "X")
+    assert test_screen(t) == "aXc"
+}
+
+test "carriage return clears the pending wrap and returns to the first column" {
+    let t = test_terminal(3, 2, "abc\rX")
+    assert test_screen(t) == "Xbc"
+    assert t.cursor().x == 1 && !t.cursor().pending_wrap
+}
+
+test "linefeed clears the pending wrap and keeps the column" {
+    let t = test_terminal(3, 3, "abc\nX")
+    assert test_screen(t) == "abc\n  X"
+}
+
+test "NEL moves the cursor to the first column of the next row" {
+    let t = test_terminal(5, 2, "ab\x1bEc")
+    assert test_screen(t) == "ab\nc"
+    assert t.cursor().x == 1 && t.cursor().y == 1
+}
+
+test "DECSTBM moves the cursor to the home position" {
+    let t = test_terminal(10, 5, "\x1b[3;5H\x1b[2;4r")
+    assert t.cursor().x == 0 && t.cursor().y == 0
+}
+
+test "CUD stops at the bottom margin when the cursor starts inside the margins" {
+    let t = test_terminal(3, 5, "\x1b[2;4r\x1b[2;1H\x1b[9B")
+    assert t.cursor().y == 3
+}
+
+test "CUU stops at the top margin when the cursor starts inside the margins" {
+    let t = test_terminal(3, 5, "\x1b[2;4r\x1b[4;1H\x1b[9A")
+    assert t.cursor().y == 1
+}
+
+test "CUD below the bottom margin stops at the bottom of the screen" {
+    let t = test_terminal(3, 5, "\x1b[2;3r\x1b[5;1H\x1b[9B")
+    assert t.cursor().y == 4
+}
+
+test "with origin mode on, CUP is relative to the top margin and clamped to the bottom margin" {
+    let t = test_terminal(3, 5, "\x1b[2;4r\x1b[?6h\x1b[1;1H")
+    assert t.cursor().y == 1
+    test_feed(mut t, "\x1b[9;1H")
+    assert t.cursor().y == 3
+}
+
+test "with origin mode off, CUP is relative to the screen" {
+    let t = test_terminal(3, 5, "\x1b[2;4r\x1b[1;1H")
+    assert t.cursor().y == 0
+}
+
+test "with left and right margins set, CUF stops at the right margin" {
+    let t = test_terminal(8, 2, "\x1b[?69h\x1b[3;5s\x1b[1;3H\x1b[9C")
+    assert t.cursor().x == 4
+}
+
+test "CUB and backspace stop at the left margin unless the cursor starts left of it" {
+    for back in ["\x1b[9D", "\x08\x08\x08\x08\x08"] {
+        let t = test_terminal(12, 2, "\x1b[?69h\x1b[4;9s\x1b[1;7H${back}")
+        assert t.cursor().x == 3
+        let u = test_terminal(12, 2, "\x1b[?69h\x1b[4;9s\x1b[1;3H${back}")
+        assert u.cursor().x == 0
+    }
+}
+
+test "DECBI at the left margin and DECFI at the right margin never move the cursor" {
+    // Above and below the margins nothing scrolls either.
+    for row in 1..5u64 {
+        let t = test_terminal(8, 4, "\x1b[2;3r\x1b[?69h\x1b[3;6s\x1b[${row};3H\x1b6")
+        assert t.cursor().x == 2 && t.cursor().y == row - 1
+        test_feed(mut t, "\x1b[${row};6H\x1b9")
+        assert t.cursor().x == 5 && t.cursor().y == row - 1
+    }
+}
+
+test "DECBI and DECFI elsewhere move one column, end a pending wrap and stop at the edges of the screen" {
+    let t = test_terminal(8, 4, "\x1b[?69h\x1b[3;6s\x1b[1;5H\x1b6")
+    assert t.cursor().x == 3
+    test_feed(mut t, "\x1b9\x1b9")
+    assert t.cursor().x == 5
+    test_feed(mut t, "\x1b[1;1H\x1b6")
+    assert t.cursor().x == 0
+    test_feed(mut t, "\x1b[1;8Hx")
+    assert t.cursor().pending_wrap
+    test_feed(mut t, "\x1b9")
+    assert t.cursor().x == 7 && !t.cursor().pending_wrap
+}
+
+test "DECSC and DECRC restore the cursor position and the pen" {
+    let t = test_terminal(5, 3, "\x1b[2;3H\x1b[1m\x1b7\x1b[H\x1b[0m\x1b8")
+    let c = t.cursor()
+    assert c.x == 2 && c.y == 1
+    assert (c.style.attrs & ATTR_BOLD) != 0
+}
+
+test "DECRC without a saved cursor moves the cursor to the home position" {
+    let t = test_terminal(5, 3, "\x1b[3;3H\x1b8")
+    assert t.cursor().x == 0 && t.cursor().y == 0
+}
+
+test "the default tab stops are every eight columns" {
+    let t = test_terminal(20, 1, "a\tb")
+    assert test_screen(t) == "a       b"
+    assert t.cursor().x == 9
+}
+
+test "two tabs from the start of a line move to the second default stop" {
+    let t = test_terminal(20, 1, "\t\tx")
+    assert t.cursor().x == 17
+}
+
+test "a tab with no stop left moves to the right margin" {
+    let t = test_terminal(10, 1, "\t\t\t\t\tX")
+    assert test_screen(t) == "         X"
+    assert t.cursor().x == 9 && t.cursor().pending_wrap
+}
+
+test "HTS sets a tab stop at the cursor column and replaces the default stops" {
+    let t = test_terminal(20, 1, "\x1b[1;6H\x1bH\r\tX")
+    assert test_screen(t) == "     X"
+}
+
+test "TBC 0 clears the tab stop under the cursor" {
+    let t = test_terminal(20, 1, "\x1b[1;9H\x1b[g\r\tX")
+    assert t.cursor().x == 17
+}
+
+test "TBC 3 clears every tab stop" {
+    let t = test_terminal(10, 1, "\x1b[3g\tX")
+    assert test_screen(t) == "         X"
+}
+
+test "CHT moves forward the given number of tab stops" {
+    let t = test_terminal(20, 1, "\x1b[2IX")
+    assert t.cursor().x == 17
+}
+
+test "CBT moves back the given number of tab stops" {
+    let t = test_terminal(20, 1, "\x1b[20G\x1b[2ZX")
+    assert t.cursor().x == 9
+    assert test_row(t, 0) == "        X"
+}
+
+test "the last column has no default tab stop" {
+    let t = test_terminal(9, 1, "\x1b[9G")
+    assert !tab_stop_at(t, 8)
+    test_feed(mut t, "\x1b[1G\x1bH")
+    assert tab_stop_at(t, 0) && !tab_stop_at(t, 8)
+    test_feed(mut t, "\x1b[9G\x1bH")
+    assert tab_stop_at(t, 8)
+}

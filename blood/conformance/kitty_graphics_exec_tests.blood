@@ -1,0 +1,646 @@
+/// Translated from Ghostty terminal/kitty/graphics_exec.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "kitty/graphics_exec: kittygfx query validates image data" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=q,f=24,s=1,v=1,i=31;AAA=") == "\x1b_Gi=31;EINVAL: invalid data\x1b\\"
+    assert images1_image(t, 31) == "none"
+}
+
+test "kitty/graphics_exec: kittygfx valid query does not replace or store image" {
+    let t = images1_cells(5, 5)
+    let _ = images1_reply(mut t, "a=t,f=24,s=1,v=1,i=31;/wAA")
+    assert images1_reply(mut t, "a=q,f=24,s=1,v=1,i=31;AAAA") == "\x1b_Gi=31;OK\x1b\\"
+    assert images1_pixels(t, 31) == "255,0,0"
+}
+
+test "kitty/graphics_exec: kittygfx image id and number are mutually exclusive for every action" {
+    let t = images1_cells(5, 5)
+    for input in [
+        "a=q,f=24,s=1,v=1,i=1,I=2,p=3;AAAA",
+        "a=t,f=24,s=1,v=1,i=1,I=2,p=3;AAAA",
+        "a=T,f=24,s=1,v=1,i=1,I=2,p=3;AAAA",
+        "a=p,i=1,I=2,p=3",
+        "a=d,d=a,i=1,I=2,p=3",
+        "a=f,i=1,I=2,p=3;AAAA",
+        "a=a,i=1,I=2,p=3",
+        "a=c,i=1,I=2,p=3",
+    ] {
+        assert images1_reply(mut t, input) == "\x1b_Gi=1,I=2,p=3;EINVAL: image ID and number are mutually exclusive\x1b\\"
+    }
+    assert images1_image(t, 1) == "none"
+    assert images1_placements(t).len() == 0
+}
+
+test "kitty/graphics_exec: kittygfx conflicting identifiers are rejected before mutation" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;/wAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_reply(mut t, "a=p,i=1,I=2,p=7,C=1") == "\x1b_Gi=1,I=2,p=7;EINVAL: image ID and number are mutually exclusive\x1b\\"
+    assert images1_placements(t).len() == 0
+    assert images1_reply(mut t, "a=p,i=1,p=7,C=1") == "\x1b_Gi=1,p=7;OK\x1b\\"
+    assert images1_placements(t).len() == 1
+    assert images1_reply(mut t, "a=d,d=i,i=1,I=2,p=7") == "\x1b_Gi=1,I=2,p=7;EINVAL: image ID and number are mutually exclusive\x1b\\"
+    assert images1_placements(t).len() == 1
+    assert images1_reply(mut t, "a=d,d=i,i=1,I=2,p=7,q=2") == ""
+    assert images1_placements(t).len() == 1
+}
+
+test "kitty/graphics_exec: kittygfx chunked success response uses initial identifiers" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=2,I=93,p=7,m=1;AAAA") == ""
+    assert images1_reply(mut t, "m=0;AAAA") == "\x1b_Gi=1,I=93,p=7;OK\x1b\\"
+}
+
+test "kitty/graphics_exec: kittygfx chunked error response uses initial identifiers" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=41,p=7,m=1;AA==") == ""
+    assert images1_reply(mut t, "m=0;AA==") == "\x1b_Gi=41,p=7;EINVAL: invalid data\x1b\\"
+}
+
+test "kitty/graphics_exec: kittygfx more chunks with q=1" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=T,f=24,t=d,i=1,s=1,v=2,c=10,r=1,m=1,q=1;////") == ""
+    assert images1_reply(mut t, "m=0;////") == ""
+}
+
+test "kitty/graphics_exec: kittygfx more chunks with q=0" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,t=d,s=1,v=2,c=10,r=1,m=1,i=1,q=0;////") == ""
+    assert images1_reply(mut t, "m=0;////") == "\x1b_Gi=1;OK\x1b\\"
+}
+
+test "kitty/graphics_exec: kittygfx more chunks with chunk increasing q" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,t=d,s=1,v=2,c=10,r=1,m=1,i=1,q=0;////") == ""
+    assert images1_reply(mut t, "m=0,q=1;////") == ""
+}
+
+test "kitty/graphics_exec: kittygfx delete aborts chunked image load" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=2,i=1,m=1;AAAA") == ""
+    assert images1_reply(mut t, "a=d") == ""
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=2,i=1,m=1;AAAA") == ""
+    assert images1_reply(mut t, "m=0;AAAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_pixels(t, 1) == "0,0,0,0,0,0"
+}
+
+test "kitty/graphics_exec: kittygfx chunked load past the storage limit is abandoned" {
+    let t = images1_limited(8)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=3,i=1,m=1;AAAA") == ""
+    assert images1_reply(mut t, "m=1;AAAA") == ""
+    let r = images1_reply(mut t, "m=1;AAAA")
+    assert r.len() > 0 && !r.contains(";OK")
+    assert images1_image(t, 1) == "none"
+}
+
+test "kitty/graphics_exec: kittygfx chunked animation frame past the storage limit is abandoned" {
+    let t = images1_limited(8)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;AAAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_reply(mut t, "a=f,f=24,s=1,v=1,i=1,m=1;AAAA") == ""
+    let r = images1_reply(mut t, "m=1;AAAAAAAAAAAA")
+    assert r.len() > 0 && !r.contains(";OK")
+    assert images1_image(t, 1) != "none"
+}
+
+test "kitty/graphics_exec: kittygfx first chunk past the storage limit is rejected" {
+    let t = images1_limited(8)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=3,i=1,m=1;AAAAAAAAAAAA") == "\x1b_Gi=1;ENOSPC: image storage full\x1b\\"
+    assert images1_image(t, 1) == "none"
+}
+
+test "kitty/graphics_exec: kittygfx first animation frame chunk past the storage limit is rejected" {
+    let t = images1_limited(8)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;AAAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_reply(mut t, "a=f,f=24,s=1,v=1,i=1,m=1;AAAAAAAAAAAA") == "\x1b_Gi=1;ENOSPC: image storage full\x1b\\"
+    assert images1_image(t, 1) != "none"
+}
+
+test "kitty/graphics_exec: kittygfx replacing chunked load past the storage limit is abandoned" {
+    let t = images1_limited(8)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;AAAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=3,i=1,m=1;AAAA") == ""
+    assert images1_image(t, 1) != "none"
+    assert images1_reply(mut t, "m=1;AAAAAAAA") == "\x1b_Gi=1;ENOSPC: image storage full\x1b\\"
+    assert images1_image(t, 1) == "none"
+}
+
+test "kitty/graphics_exec: kittygfx storage limit applies to encoded data on transmit and query" {
+    for input in ["a=t,f=24,s=1,v=1,i=1,o=z;eJxjZ2cHAAAtABY=", "a=q,f=24,s=1,v=1,i=1,o=z;eJxjZ2cHAAAtABY="] {
+        let short = images1_limited(10)
+        assert images1_reply(mut short, input) == "\x1b_Gi=1;ENOSPC: image storage full\x1b\\"
+        let exact = images1_limited(11)
+        assert images1_reply(mut exact, input) == "\x1b_Gi=1;OK\x1b\\"
+    }
+}
+
+test "kitty/graphics_exec: kittygfx non-direct transmission abandons chunked image load" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=2,i=1,m=1;AAAA") == ""
+    assert images1_reply(mut t, "a=t,t=f,f=24,s=1,v=1,i=2;L3g=") == "\x1b_Gi=2;EINVAL: unsupported medium\x1b\\"
+    assert images1_image(t, 1) == "none"
+    assert images1_image(t, 2) == "none"
+}
+
+test "kitty/graphics_exec: kittygfx uppercase id delete preserves image when placement does not match" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;AAAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_reply(mut t, "a=d,d=I,i=1,p=7") == ""
+    assert images1_image(t, 1) != "none"
+}
+
+test "kitty/graphics_exec: kittygfx default format is rgba" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,t=d,i=1,s=1,v=2,c=10,r=1;///////////") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_image(t, 1) == "1x2 rgba"
+}
+
+test "kitty/graphics_exec: kittygfx test valid u32 (expect invalid image ID)" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=p,i=4294967295") == "\x1b_Gi=4294967295;ENOENT: image not found\x1b\\"
+}
+
+test "kitty/graphics_exec: kittygfx test valid i32 (expect invalid image ID)" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=p,i=1,z=-2147483648") == "\x1b_Gi=1;ENOENT: image not found\x1b\\"
+}
+
+test "kitty/graphics_exec: kittygfx no response with no image ID or number" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,t=d,s=1,v=2,c=10,r=1,i=0,I=0;////////") == ""
+}
+
+test "kitty/graphics_exec: kittygfx no response with no image ID or number load and display" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=T,f=24,t=d,s=1,v=2,c=10,r=1,i=0,I=0;////////") == ""
+}
+
+test "kitty/graphics_exec: kittygfx retransmit same id gets fresh image generation" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,t=d,f=24,i=1,s=1,v=2;////////") == "\x1b_Gi=1;OK\x1b\\"
+    let before = images1_revision(t, 1)
+    assert images1_reply(mut t, "a=t,t=d,f=24,i=1,s=1,v=2;AAAAAAAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_revision(t, 1) > before
+}
+
+test "kitty/graphics_exec: kittygfx retransmit same id removes existing placements" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=T,t=d,f=24,i=1,s=1,v=2,C=1;////////") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_reply(mut t, "a=p,i=1,C=1") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_reply(mut t, "a=p,i=1,p=7,C=1") == "\x1b_Gi=1,p=7;OK\x1b\\"
+    assert images1_placements(t).len() == 3
+    assert images1_reply(mut t, "a=t,t=d,f=24,i=1,s=1,v=2;AAAAAAAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_placements(t).len() == 0
+    assert images1_reply(mut t, "a=T,t=d,f=24,i=1,s=1,v=2,C=1;////////") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_reply(mut t, "a=T,t=d,f=24,i=1,s=1,v=2,C=1;AAAAAAAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_placements(t).len() == 1
+}
+
+test "kitty/graphics_exec: kittygfx chunked retransmit same id keeps image until it ends" {
+    assert images1_replace_case("m=0;AAAAAAAAAAAA") == 12
+    assert images1_replace_case("m=0;AA==") == 0
+    assert images1_replace_case("a=d,d=I,i=2") == 0
+}
+
+test "kitty/graphics_exec: kittygfx delete then retransmit same id gets fresh generation" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=T,t=d,f=24,i=1,s=1,v=2,c=1,r=1;////////") == "\x1b_Gi=1;OK\x1b\\"
+    let gen1 = images1_revision(t, 1)
+    assert images1_reply(mut t, "a=d,d=A") == ""
+    assert images1_image(t, 1) == "none"
+    assert images1_reply(mut t, "a=t,t=d,f=24,i=1,s=1,v=2;////////") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_revision(t, 1) > gen1
+}
+
+test "kitty/graphics_exec: kittygfx display clamps cell offsets" {
+    let t = images1_cells(5, 5)
+    t.host.cell_width = 10
+    t.host.cell_height = 20
+    assert images1_reply(mut t, "a=T,t=d,f=24,i=1,s=1,v=1,c=2,r=1,X=99,Y=99,C=1;AAAA") == "\x1b_Gi=1;OK\x1b\\"
+    let shown = images1_placements(t)
+    assert shown.len() == 1 && shown[0].x_offset == 9 && shown[0].y_offset == 19
+}
+
+test "kitty/graphics_exec: kittygfx placement bounds cursor movement for untrusted dimensions" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=T,t=d,f=24,i=1,s=1,v=1,c=4294967295,r=4294967295;////") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_placements(t).len() == 1
+    assert t.scrollback_rows() == 5
+}
+
+test "kitty/graphics_exec: kittygfx unknown format responds with EINVAL" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=42,t=d,i=31,s=1,v=1;AAAA") == "\x1b_Gi=31;EINVAL: unsupported format\x1b\\"
+    assert images1_image(t, 31) == "none"
+}
+
+test "kitty/graphics_exec: kittygfx unknown format on query responds with EINVAL" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=q,f=42,t=d,i=31,s=1,v=1;AAAA") == "\x1b_Gi=31;EINVAL: unsupported format\x1b\\"
+}
+
+test "kitty/graphics_exec: kittygfx zero format is rgba" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=0,t=d,i=1,s=1,v=2,c=10,r=1;///////////") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_image(t, 1) == "1x2 rgba"
+}
+
+test "kitty/graphics_exec: kittygfx unknown format with q=3 has no response" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=42,t=d,i=31,q=3,s=1,v=1;AAAA") == ""
+}
+
+test "kitty/graphics_exec: kittygfx out of range display keys are tolerated" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=T,f=24,t=d,i=31,s=1,v=1,C=2,U=2;AAAA") == "\x1b_Gi=31;OK\x1b\\"
+    let shown = images1_placements(t)
+    assert shown.len() == 1 && shown[0].virtual_placement
+}
+
+test "kitty/graphics_exec: kittygfx number-based transmission assigns smallest free id" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,I=42;/wAA") == "\x1b_Gi=1,I=42;OK\x1b\\"
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=2;/wAA") == "\x1b_Gi=2;OK\x1b\\"
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,I=43;/wAA") == "\x1b_Gi=3,I=43;OK\x1b\\"
+    assert images1_reply(mut t, "a=d,d=I,i=1") == ""
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,I=44;/wAA") == "\x1b_Gi=1,I=44;OK\x1b\\"
+}
+
+test "kitty/graphics_exec: kittygfx number-based id assignment does not replace client image" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=2147483647;/wAA") == "\x1b_Gi=2147483647;OK\x1b\\"
+    assert images1_reply(mut t, "a=p,i=2147483647,C=1") == "\x1b_Gi=2147483647;OK\x1b\\"
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,I=42;AAD/") == "\x1b_Gi=1,I=42;OK\x1b\\"
+    assert images1_pixels(t, 2147483647) == "255,0,0"
+    assert images1_image(t, 1) != "none"
+    assert images1_placements(t).len() == 1
+}
+
+test "kitty/graphics_exec: kittygfx implicit id assignment does not replace client image" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=2147483647;/wAA") == "\x1b_Gi=2147483647;OK\x1b\\"
+    assert images1_reply(mut t, "a=p,i=2147483647,C=1") == "\x1b_Gi=2147483647;OK\x1b\\"
+    assert images1_reply(mut t, "a=T,f=24,s=1,v=1,C=1;AAD/") == ""
+    assert images1_pixels(t, 2147483647) == "255,0,0"
+    assert images1_pixels(t, 2147483648) == "0,0,255"
+    assert images1_placements(t).len() == 2
+}
+
+test "kitty/graphics_exec: kittygfx anonymous image is freed with its last placement" {
+    for input in ["a=d,d=a", "a=d,d=c", "a=d,d=p,x=1,y=1", "a=d,d=q,x=1,y=1,z=0", "a=d,d=x,x=1", "a=d,d=y,y=1", "a=d,d=z,z=0"] {
+        let t = images1_cells(5, 5)
+        t.host.cell_width = 10
+        t.host.cell_height = 10
+        let _ = images1_reply(mut t, "a=T,f=24,s=1,v=1,i=1,C=1;/wAA")
+        let _ = images1_reply(mut t, "a=T,f=24,s=1,v=1,C=1;AAD/")
+        assert images1_image(t, 2147483647) != "none"
+        let _ = images1_reply(mut t, input)
+        assert images1_placements(t).len() == 0
+        assert images1_image(t, 1) != "none"
+        assert images1_image(t, 2147483647) == "none"
+    }
+}
+
+test "kitty/graphics_exec: kittygfx anonymous image that is never placed is not stored" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1;/wAA") == ""
+    assert images1_reply(mut t, "a=T,f=24,s=1,v=1,P=9,Q=1;/wAA") == ""
+    assert images1_image(t, 2147483647) == "none"
+}
+
+test "kitty/graphics_exec: kittygfx relative placement with missing parent image" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;AAAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_message_is(images1_reply(mut t, "a=p,i=1,p=1,P=42,Q=1,H=2,V=2"), "ENOPARENT: parent image not found")
+    assert images1_placements(t).len() == 0
+    assert t.cursor().x == 0 && t.cursor().y == 0
+}
+
+test "kitty/graphics_exec: kittygfx relative placement with missing parent placement" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;AAAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=2;AAAA") == "\x1b_Gi=2;OK\x1b\\"
+    assert images1_message_is(images1_reply(mut t, "a=p,i=1,P=2"), "ENOPARENT: parent placement not found")
+    assert images1_reply(mut t, "a=p,i=2,p=1,C=1") == "\x1b_Gi=2,p=1;OK\x1b\\"
+    assert images1_message_is(images1_reply(mut t, "a=p,i=1,P=2,Q=9"), "ENOPARENT: parent placement not found")
+    assert images1_placements(t).len() == 1
+}
+
+test "kitty/graphics_exec: kittygfx relative placement cannot parent itself" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;AAAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_reply(mut t, "a=p,i=1,p=1,C=1") == "\x1b_Gi=1,p=1;OK\x1b\\"
+    assert images1_message_is(images1_reply(mut t, "a=p,i=1,p=1,P=1,Q=1"), "EINVAL: placement cannot be its own parent")
+    assert images1_message_is(images1_reply(mut t, "a=p,i=1,p=1,P=1"), "EINVAL: placement cannot be its own parent")
+    assert images1_where(t, 1) == "0,0"
+}
+
+test "kitty/graphics_exec: kittygfx relative placement cycle" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;AAAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_reply(mut t, "a=p,i=1,p=1,C=1") == "\x1b_Gi=1,p=1;OK\x1b\\"
+    assert images1_reply(mut t, "a=p,i=1,p=2,P=1,Q=1") == "\x1b_Gi=1,p=2;OK\x1b\\"
+    assert images1_message_is(images1_reply(mut t, "a=p,i=1,p=1,P=1,Q=2"), "ECYCLE: parent chain creates a cycle")
+    assert images1_placements(t).len() == 2
+}
+
+test "kitty/graphics_exec: kittygfx relative placement chain depth limit" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;AAAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_reply(mut t, "a=p,i=1,p=1,C=1") == "\x1b_Gi=1,p=1;OK\x1b\\"
+    for id in 2u64..10u64 {
+        assert images1_ok(images1_reply(mut t, "a=p,i=1,p=${id},P=1,Q=${id - 1}"))
+    }
+    assert images1_message_is(images1_reply(mut t, "a=p,i=1,p=10,P=1,Q=9"), "ETOODEEP: parent chain too deep")
+    assert images1_placements(t).len() == 9
+}
+
+test "kitty/graphics_exec: kittygfx relative placement does not move cursor" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;AAAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_reply(mut t, "a=p,i=1,p=1,C=1") == "\x1b_Gi=1,p=1;OK\x1b\\"
+    assert images1_reply(mut t, "a=p,i=1,p=2,P=1,Q=1,H=3,V=2,c=2,r=2") == "\x1b_Gi=1,p=2;OK\x1b\\"
+    assert t.cursor().x == 0 && t.cursor().y == 0
+    assert images1_where(t, 2) == "3,2"
+}
+
+test "kitty/graphics_exec: kittygfx virtual placement with parent rejected before image lookup" {
+    let t = images1_cells(5, 5)
+    assert images1_message_is(images1_reply(mut t, "a=p,i=42,U=1,P=1"), "EINVAL: virtual placement cannot refer to a parent")
+}
+
+test "kitty/graphics_exec: kittygfx deleting a parent deletes relative placements transitively" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;AAAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_reply(mut t, "a=p,i=1,p=1,C=1") == "\x1b_Gi=1,p=1;OK\x1b\\"
+    assert images1_reply(mut t, "a=p,i=1,p=2,P=1,Q=1") == "\x1b_Gi=1,p=2;OK\x1b\\"
+    assert images1_reply(mut t, "a=p,i=1,p=3,P=1,Q=2") == "\x1b_Gi=1,p=3;OK\x1b\\"
+    assert images1_placements(t).len() == 3
+    assert images1_reply(mut t, "a=d,d=i,i=1,p=2") == ""
+    assert images1_placements(t).len() == 1
+    assert images1_where(t, 1) == "0,0"
+    assert images1_reply(mut t, "a=d,d=i,i=1,p=1") == ""
+    assert images1_placements(t).len() == 0
+    assert images1_image(t, 1) != "none"
+}
+
+test "kitty/graphics_exec: kittygfx retransmitting parent image deletes relative placements" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;AAAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=2;AAAA") == "\x1b_Gi=2;OK\x1b\\"
+    assert images1_reply(mut t, "a=p,i=1,p=1,C=1") == "\x1b_Gi=1,p=1;OK\x1b\\"
+    assert images1_reply(mut t, "a=p,i=2,p=1,P=1,Q=1") == "\x1b_Gi=2,p=1;OK\x1b\\"
+    assert images1_placements(t).len() == 2
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;AAAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_placements(t).len() == 0
+    assert images1_image(t, 2) == "none"
+}
+
+test "kitty/graphics_exec: kittygfx placements created after a full reset are retained" {
+    let t = images1_cells(5, 5)
+    feed(mut t, "\x1bc")
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;AAAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_reply(mut t, "a=p,i=1,p=1,C=1") == "\x1b_Gi=1,p=1;OK\x1b\\"
+    assert images1_reply(mut t, "a=p,i=1,p=2,C=1") == "\x1b_Gi=1,p=2;OK\x1b\\"
+    assert images1_reply(mut t, "a=p,i=1,p=3,P=1,Q=2") == "\x1b_Gi=1,p=3;OK\x1b\\"
+    assert images1_placements(t).len() == 3
+}
+
+test "kitty/graphics_exec: kittygfx relative placement with pruned parent is ENOPARENT" {
+    let t = images1_cells_with(5, 5, 0)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;AAAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_reply(mut t, "a=p,i=1,p=1,C=1") == "\x1b_Gi=1,p=1;OK\x1b\\"
+    feed(mut t, "\r\n\r\n\r\n\r\n\r\n\r\n")
+    assert images1_message_is(images1_reply(mut t, "a=p,i=1,p=2,P=1,Q=1"), "ENOPARENT: parent placement not found")
+    assert images1_placements(t).len() == 0
+}
+
+test "kitty/graphics_exec: kittygfx uppercase delete frees image of cascaded placements" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;AAAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_reply(mut t, "a=p,i=1,p=1,C=1") == "\x1b_Gi=1,p=1;OK\x1b\\"
+    assert images1_reply(mut t, "a=p,i=1,p=2,P=1,Q=1") == "\x1b_Gi=1,p=2;OK\x1b\\"
+    assert images1_reply(mut t, "a=d,d=I,i=1,p=1") == ""
+    assert images1_placements(t).len() == 0
+    assert images1_image(t, 1) == "none"
+}
+
+test "kitty/graphics_exec: kittygfx animation: new frame with default gap responds with frame number" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;/wAA") == "\x1b_Gi=1;OK\x1b\\"
+    let _ = images1_reply(mut t, "a=p,i=1,C=1")
+    assert images1_reply(mut t, "a=f,i=1,f=24,s=1,v=1;AAD/") == "\x1b_Gi=1,r=2;OK\x1b\\"
+    assert images1_pixels(t, 1) == "255,0,0,255"
+    let _ = images1_reply(mut t, "a=a,i=1,c=2,s=3")
+    assert t.tick_images(0u64).next_delay_ms == .Some(40u64)
+    assert images1_pixels(t, 1) == "0,0,255,255"
+}
+
+test "kitty/graphics_exec: kittygfx animation: frame gap normalization on create" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;/wAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_ok(images1_reply(mut t, "a=f,i=1,f=24,s=1,v=1,z=100;AAD/"))
+    assert images1_ok(images1_reply(mut t, "a=f,i=1,f=24,s=1,v=1,z=-5;AAD/"))
+    let _ = images1_reply(mut t, "a=p,i=1,C=1")
+    let _ = images1_reply(mut t, "a=a,i=1,c=2,s=3")
+    let first = t.tick_images(0u64)
+    assert !first.changed && first.next_delay_ms == .Some(100u64)
+    let _ = images1_reply(mut t, "a=a,i=1,c=3")
+    assert t.tick_images(0u64).changed
+}
+
+test "kitty/graphics_exec: kittygfx animation: background fill and offset composition" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=2,v=1,i=1;////////") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_ok(images1_reply(mut t, "a=f,i=1,f=24,s=1,v=1,x=1,Y=4278190335;////"))
+    let _ = images1_reply(mut t, "a=a,i=1,c=2")
+    assert images1_pixels(t, 1) == "255,0,0,255,255,255,255,255"
+}
+
+test "kitty/graphics_exec: kittygfx animation: create from base frame with overwrite" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;/wAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_ok(images1_reply(mut t, "a=f,i=1,f=32,s=1,v=1,c=1,X=1;AAD/gA=="))
+    let _ = images1_reply(mut t, "a=a,i=1,c=2")
+    assert images1_pixels(t, 1) == "0,0,255,128"
+}
+
+test "kitty/graphics_exec: kittygfx animation: alpha blend composes over base frame" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;/wAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_ok(images1_reply(mut t, "a=f,i=1,f=32,s=1,v=1,c=1;AAD//w=="))
+    assert images1_ok(images1_reply(mut t, "a=f,i=1,f=32,s=1,v=1,c=1;AAD/AA=="))
+    let _ = images1_reply(mut t, "a=a,i=1,c=2")
+    assert images1_pixels(t, 1) == "0,0,255,255"
+    let _ = images1_reply(mut t, "a=a,i=1,c=3")
+    assert images1_pixels(t, 1) == "255,0,0,255"
+}
+
+test "kitty/graphics_exec: kittygfx animation: edit root frame bumps generation" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;/wAA") == "\x1b_Gi=1;OK\x1b\\"
+    let gen1 = images1_revision(t, 1)
+    assert images1_reply(mut t, "a=f,i=1,f=24,s=1,v=1,r=1;AAD/") == "\x1b_Gi=1,r=1;OK\x1b\\"
+    assert images1_pixels(t, 1) == "0,0,255,255"
+    assert images1_revision(t, 1) > gen1
+}
+
+test "kitty/graphics_exec: kittygfx animation: edit frame gap without data change" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;/wAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_ok(images1_reply(mut t, "a=f,i=1,f=24,s=1,v=1,z=77;AAD/"))
+    let _ = images1_reply(mut t, "a=p,i=1,C=1")
+    let _ = images1_reply(mut t, "a=a,i=1,c=2,s=3")
+    assert t.tick_images(0u64).next_delay_ms == .Some(77u64)
+    assert images1_ok(images1_reply(mut t, "a=f,i=1,f=24,s=1,v=1,r=2;/wAA"))
+    assert t.tick_images(0u64).next_delay_ms == .Some(77u64)
+    assert images1_ok(images1_reply(mut t, "a=f,i=1,f=24,s=1,v=1,r=2,z=-1;/wAA"))
+    assert t.tick_images(0u64).next_delay_ms == .None
+}
+
+test "kitty/graphics_exec: kittygfx animation: frame errors" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;/wAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_message_is(images1_reply(mut t, "a=f,i=9,f=24,s=1,v=1;AAD/"), "ENOENT: image not found")
+    assert images1_message_is(images1_reply(mut t, "a=f,i=1,f=24,s=2,v=1;////////"), "EINVAL: frame dimensions exceed image")
+    assert images1_message_is(images1_reply(mut t, "a=f,i=1,f=24,s=1,v=1,c=5;AAD/"), "EINVAL: base frame not found")
+    assert images1_message_is(images1_reply(mut t, "a=f,i=1,f=24,s=1,v=1;AA=="), "ENODATA: insufficient data")
+}
+
+test "kitty/graphics_exec: kittygfx animation: excess frame data is truncated" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;/wAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_ok(images1_reply(mut t, "a=f,i=1,f=24,s=1,v=1;AAD/////"))
+    let _ = images1_reply(mut t, "a=a,i=1,c=2")
+    assert images1_pixels(t, 1) == "0,0,255,255"
+}
+
+test "kitty/graphics_exec: kittygfx animation: chunked frame transmission" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=2,v=1,i=1;////////") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_reply(mut t, "a=f,i=1,f=24,s=2,v=1,z=60,m=1;/wAA") == ""
+    assert images1_reply(mut t, "a=f,m=0;AAD/") == "\x1b_Gi=1,r=2;OK\x1b\\"
+    let _ = images1_reply(mut t, "a=p,i=1,C=1")
+    let _ = images1_reply(mut t, "a=a,i=1,c=2,s=3")
+    assert t.tick_images(0u64).next_delay_ms == .Some(60u64)
+    assert images1_pixels(t, 1) == "255,0,0,255,0,0,255,255"
+}
+
+test "kitty/graphics_exec: kittygfx animation: chunked frame continuation without a=f" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=2,v=1,i=1;////////") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_reply(mut t, "a=f,i=1,f=24,s=2,v=1,m=1;/wAA") == ""
+    assert images1_reply(mut t, "m=0;AAD/") == "\x1b_Gi=1,r=2;OK\x1b\\"
+}
+
+test "kitty/graphics_exec: kittygfx animation: non-direct transmission abandons chunked frame load" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=2,v=1,i=1;////////") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_reply(mut t, "a=f,i=1,f=24,s=2,v=1,m=1;/wAA") == ""
+    assert images1_reply(mut t, "a=f,t=f,i=1,f=24,s=2,v=1;L3g=") == "\x1b_Gi=1;EINVAL: unsupported medium\x1b\\"
+    let _ = images1_reply(mut t, "a=a,i=1,c=2")
+    assert images1_pixels(t, 1) == "255,255,255,255,255,255"
+}
+
+test "kitty/graphics_exec: kittygfx animation: control command sets gap current state and loops" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;/wAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_reply(mut t, "a=f,i=1,f=24,s=1,v=1;AAD/") == "\x1b_Gi=1,r=2;OK\x1b\\"
+    let gen1 = images1_revision(t, 1)
+    assert images1_reply(mut t, "a=a,i=1,r=1,z=50,c=2,s=3,v=3") == ""
+    assert images1_revision(t, 1) > gen1
+    assert images1_pixels(t, 1) == "0,0,255,255"
+}
+
+test "kitty/graphics_exec: kittygfx animation: control command ignores invalid values" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;/wAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_reply(mut t, "a=a,i=1,r=9,z=50,c=9,s=7") == ""
+    assert images1_pixels(t, 1) == "255,0,0"
+}
+
+test "kitty/graphics_exec: kittygfx animation: control command missing image responds ENOENT" {
+    let t = images1_cells(5, 5)
+    assert images1_message_is(images1_reply(mut t, "a=a,i=9,s=3"), "ENOENT: image not found")
+}
+
+test "kitty/graphics_exec: kittygfx animation: compose frames" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=2,v=1,i=1;/wAAAAD/") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_reply(mut t, "a=f,i=1,f=24,s=1,v=1;////") == "\x1b_Gi=1,r=2;OK\x1b\\"
+    assert images1_reply(mut t, "a=c,i=1,r=1,c=2,w=1,h=1,X=1,x=0") == "\x1b_Gi=1;OK\x1b\\"
+    let _ = images1_reply(mut t, "a=a,i=1,c=2")
+    assert images1_pixels(t, 1) == "0,0,255,255,0,0,0,0"
+}
+
+test "kitty/graphics_exec: kittygfx animation: compose current frame bumps generation" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=2,v=1,i=1;////////") == "\x1b_Gi=1;OK\x1b\\"
+    let gen1 = images1_revision(t, 1)
+    assert images1_reply(mut t, "a=c,i=1,r=1,c=1,w=1,h=1,x=1") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_revision(t, 1) > gen1
+}
+
+test "kitty/graphics_exec: kittygfx animation: compose errors" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;/wAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_message_is(images1_reply(mut t, "a=c,i=9,r=1,c=1"), "ENOENT: image not found")
+    assert images1_message_is(images1_reply(mut t, "a=c,i=1,r=2,c=1"), "ENOENT: source frame not found")
+    assert images1_message_is(images1_reply(mut t, "a=c,i=1,r=1,c=2"), "ENOENT: destination frame not found")
+    assert images1_message_is(images1_reply(mut t, "a=c,i=1,r=1,c=1,x=1"), "EINVAL: destination rectangle out of bounds")
+    assert images1_message_is(images1_reply(mut t, "a=c,i=1,r=1,c=1,X=1"), "EINVAL: source rectangle out of bounds")
+    assert images1_message_is(images1_reply(mut t, "a=c,i=1,r=1,c=1"), "EINVAL: source and destination rectangles overlap")
+}
+
+test "kitty/graphics_exec: kittygfx animation: delete frame promotes root and fixes current" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;/wAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_ok(images1_reply(mut t, "a=f,i=1,f=24,s=1,v=1,z=10;AAD/"))
+    assert images1_ok(images1_reply(mut t, "a=f,i=1,f=24,s=1,v=1,z=20;////"))
+    assert images1_reply(mut t, "a=d,d=f,i=1") == ""
+    assert images1_pixels(t, 1) == "0,0,255,255"
+    assert images1_reply(mut t, "a=d,d=f,i=1,r=9") == ""
+    assert images1_reply(mut t, "a=d,d=f,i=1") == ""
+    assert images1_image(t, 1) != "none"
+}
+
+test "kitty/graphics_exec: kittygfx animation: uppercase frame delete removes non-animated image" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=T,f=24,s=1,v=1,i=1,C=1;/wAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_placements(t).len() == 1
+    assert images1_reply(mut t, "a=d,d=F,i=1") == ""
+    assert images1_image(t, 1) == "none"
+    assert images1_placements(t).len() == 0
+}
+
+test "kitty/graphics_exec: kittygfx animation: deleting current frame refreshes display" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;/wAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_ok(images1_reply(mut t, "a=f,i=1,f=24,s=1,v=1;AAD/"))
+    assert images1_ok(images1_reply(mut t, "a=f,i=1,f=24,s=1,v=1;////"))
+    assert images1_reply(mut t, "a=a,i=1,c=3") == ""
+    let gen1 = images1_revision(t, 1)
+    assert images1_reply(mut t, "a=d,d=f,i=1,r=3") == ""
+    assert images1_revision(t, 1) > gen1
+    assert images1_pixels(t, 1) == "0,0,255,255"
+}
+
+test "kitty/graphics_exec: kittygfx animation: retransmitting base image resets animation" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;/wAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_ok(images1_reply(mut t, "a=f,i=1,f=24,s=1,v=1;AAD/"))
+    assert images1_image(t, 1) == "1x1 rgba"
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;/wAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_image(t, 1) == "1x1 rgb"
+    assert images1_pixels(t, 1) == "255,0,0"
+}
+
+test "kitty/graphics_exec: kittygfx animation: control negative gap makes frame gapless" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;/wAA") == "\x1b_Gi=1;OK\x1b\\"
+    assert images1_ok(images1_reply(mut t, "a=f,i=1,f=24,s=1,v=1;AAD/"))
+    assert images1_reply(mut t, "a=a,i=1,r=2,z=-1") == ""
+    let _ = images1_reply(mut t, "a=p,i=1,C=1")
+    let _ = images1_reply(mut t, "a=a,i=1,s=3")
+    let tick = t.tick_images(0u64)
+    assert !tick.changed && tick.next_delay_ms == .None
+}

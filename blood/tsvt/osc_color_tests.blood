@@ -1,0 +1,173 @@
+/// Unit tests for `osc_color.blood`.
+namespace tsvt
+
+priv fn osc_ct_requests(move cmd: OscCommand) -> Vec<OscColorRequest> {
+    match move cmd {
+        .ColorOperation { requests, .. } => requests
+        _ => []
+    }
+}
+
+priv fn osc_ct_kitty(move cmd: OscCommand) -> Option<Vec<OscKittyColorRequest>> {
+    match move cmd {
+        .KittyColor { requests, .. } => .Some(requests)
+        _ => .None
+    }
+}
+
+priv fn osc_ct_color_end(move cmd: OscCommand) -> Option<StringEnd> {
+    match move cmd {
+        .ColorOperation { end, .. } => .Some(end)
+        .KittyColor { end, .. } => .Some(end)
+        _ => .None
+    }
+}
+
+priv fn osc_ct_key_text(key: OscKittyColorKey) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    OscKittyColorKey.write(key, mut out)
+    out
+}
+
+test "osc 4 sets and queries palette and special colors, stopping at a malformed pair" {
+    let reqs = osc_ct_requests(osc_parse(b"4;0;red;255;?;256;#010203;260;blue;261;red;1;blue", .St))
+    assert reqs.len() == 4
+    assert reqs[0] == OscColorRequest.Set { target: OscColorTarget.Palette(0), color: Rgb { r: 255, g: 0, b: 0 } }
+    assert reqs[1] == OscColorRequest.Query(OscColorTarget.Palette(255))
+    assert reqs[2] == OscColorRequest.Set { target: OscColorTarget.Special(ColorSpecial.Bold), color: Rgb { r: 1, g: 2, b: 3 } }
+    assert reqs[3] == OscColorRequest.Set { target: OscColorTarget.Special(ColorSpecial.Italic), color: Rgb { r: 0, g: 0, b: 255 } }
+}
+
+test "osc 4 indices have only digits" {
+    for index in ["1_0", "+5", "-0", "", " 5", "5 ", "512", "99999999999999999999"] {
+        let reqs = osc_ct_requests(osc_parse(std.bytes.of_str("4;010;red;$index;red;5;red"), .Bel))
+        assert reqs == [OscColorRequest.Set { target: OscColorTarget.Palette(10), color: Rgb { r: 255, g: 0, b: 0 } }]
+    }
+}
+
+test "osc 5 addresses only the special colors" {
+    let reqs = osc_ct_requests(osc_parse(b"5;0;?;4;red;5;blue;1;blue", .Bel))
+    assert reqs.len() == 2
+    assert reqs[0] == OscColorRequest.Query(OscColorTarget.Special(ColorSpecial.Bold))
+    assert reqs[1] == OscColorRequest.Set { target: OscColorTarget.Special(ColorSpecial.Italic), color: Rgb { r: 255, g: 0, b: 0 } }
+}
+
+test "osc 104 resets each valid index and falls back to the whole palette" {
+    let reqs = osc_ct_requests(osc_parse(b"104;0;;ffff;260;261;+1;-0;-1;0_1;02", .St))
+    assert reqs.len() == 3
+    assert reqs[0] == OscColorRequest.Reset(OscColorTarget.Palette(0))
+    assert reqs[1] == OscColorRequest.Reset(OscColorTarget.Special(ColorSpecial.Italic))
+    assert reqs[2] == OscColorRequest.Reset(OscColorTarget.Palette(2))
+    let all = osc_ct_requests(osc_parse(b"104;bad;511;;", .St))
+    assert all.len() == 1
+    assert all[0] == OscColorRequest.ResetPalette
+}
+
+test "osc 11 walks the dynamic colors in sequence and stops at a malformed spec" {
+    let reqs = osc_ct_requests(osc_parse(b"11;red;;?;blue", .Bel))
+    assert reqs.len() == 3
+    assert reqs[0] == OscColorRequest.Set { target: OscColorTarget.Dynamic(ColorDynamic.Background), color: Rgb { r: 255, g: 0, b: 0 } }
+    assert reqs[1] == OscColorRequest.Query(OscColorTarget.Dynamic(ColorDynamic.Cursor))
+    assert reqs[2] == OscColorRequest.Set { target: OscColorTarget.Dynamic(ColorDynamic.PointerForeground), color: Rgb { r: 0, g: 0, b: 255 } }
+}
+
+test "osc 19 ends the sequence after the last dynamic color" {
+    let reqs = osc_ct_requests(osc_parse(b"19;?;red", .Bel))
+    assert reqs.len() == 1
+    assert reqs[0] == OscColorRequest.Query(OscColorTarget.Dynamic(ColorDynamic.HighlightForeground))
+}
+
+test "osc 110 to 119 reset one dynamic color when the body has no token" {
+    assert osc_ct_requests(osc_parse(b"110;", .Bel)) == [OscColorRequest.Reset(OscColorTarget.Dynamic(ColorDynamic.Foreground))]
+    assert osc_ct_requests(osc_parse(b"110", .Bel)) == [OscColorRequest.Reset(OscColorTarget.Dynamic(ColorDynamic.Foreground))]
+    assert osc_ct_requests(osc_parse(b"110; ", .Bel)).len() == 0
+    assert osc_ct_requests(osc_parse(b"112;x", .Bel)).len() == 0
+}
+
+test "bare color numbers carry an empty request list" {
+    assert osc_ct_requests(osc_parse(b"4", .Bel)).len() == 0
+    assert osc_ct_requests(osc_parse(b"10", .Bel)).len() == 0
+    assert osc_ct_requests(osc_parse(b"11", .St)).len() == 0
+}
+
+test "osc 105 and the unlisted OSC 1 to 3 color numbers are not color commands" {
+    assert osc_parse(b"105;0", .Bel) is .None
+    assert osc_parse(b"105", .Bel) is .None
+    assert osc_parse(b"3;red", .Bel) is .None
+}
+
+test "color operations keep the terminator they arrived with" {
+    assert osc_ct_color_end(osc_parse(b"4;0;red", .Bel)) == .Some(StringEnd.Bel)
+    assert osc_ct_color_end(osc_parse(b"4;0;red", .St)) == .Some(StringEnd.St)
+}
+
+test "C0 controls inside a color body are dropped before parsing" {
+    assert osc_ct_requests(osc_parse(b"10;\x01?", .Bel)) == [OscColorRequest.Query(OscColorTarget.Dynamic(ColorDynamic.Foreground))]
+}
+
+test "osc key names and palette indices write as Kitty spells them" {
+    assert osc_ct_key_text(OscKittyColorKey.Palette(7)).view_of().eq(b"7")
+    assert osc_ct_key_text(OscKittyColorKey.Palette(0)).view_of().eq(b"0")
+    assert osc_ct_key_text(OscKittyColorKey.Cursor).view_of().eq(b"cursor")
+    assert osc_ct_key_text(OscKittyColorKey.SecondTransparentBackground).view_of().eq(b"second_transparent_background")
+}
+
+test "kitty keys answer queries for palette entries and the foreground, background and cursor" {
+    assert OscKittyColorKey.answers_query(OscKittyColorKey.Palette(255))
+    assert OscKittyColorKey.answers_query(OscKittyColorKey.Foreground)
+    assert OscKittyColorKey.answers_query(OscKittyColorKey.Background)
+    assert OscKittyColorKey.answers_query(OscKittyColorKey.Cursor)
+    assert !OscKittyColorKey.answers_query(OscKittyColorKey.CursorText)
+    assert !OscKittyColorKey.answers_query(OscKittyColorKey.SelectionForeground)
+}
+
+test "kitty source command keeps every request in order" {
+    let reqs = osc_ct_kitty(osc_parse(b"21;foreground=?;background=rgb:f0/f8/ff;cursor=aliceblue;cursor_text;visual_bell=;selection_foreground=#xxxyyzz;selection_background=?;selection_background=#aabbcc;2=?;3=rgbi:1.0/1.0/1.0", .St))
+    let list = reqs.unwrap_or([])
+    assert list.len() == 9
+    assert list[0] == OscKittyColorRequest.Query(OscKittyColorKey.Foreground)
+    assert list[1] == OscKittyColorRequest.Set { key: OscKittyColorKey.Background, color: Rgb { r: 0xf0, g: 0xf8, b: 0xff } }
+    assert list[2] == OscKittyColorRequest.Set { key: OscKittyColorKey.Cursor, color: Rgb { r: 0xf0, g: 0xf8, b: 0xff } }
+    assert list[3] == OscKittyColorRequest.Reset(OscKittyColorKey.CursorText)
+    assert list[4] == OscKittyColorRequest.Reset(OscKittyColorKey.VisualBell)
+    assert list[5] == OscKittyColorRequest.Query(OscKittyColorKey.SelectionBackground)
+    assert list[6] == OscKittyColorRequest.Set { key: OscKittyColorKey.SelectionBackground, color: Rgb { r: 0xaa, g: 0xbb, b: 0xcc } }
+    assert list[7] == OscKittyColorRequest.Query(OscKittyColorKey.Palette(2))
+    assert list[8] == OscKittyColorRequest.Set { key: OscKittyColorKey.Palette(3), color: Rgb { r: 0xff, g: 0xff, b: 0xff } }
+}
+
+test "kitty empty keys, numeric grammar, spaces and equals signs are exact" {
+    let reqs = osc_ct_kitty(osc_parse(b"21;;_2=?;2_=?;2_5_5=?;+3=?;255= ? ;255=#010203;256=?;Foreground=?;cursor==?;background=\t?\t;cursor_text=   ", .St))
+    let list = reqs.unwrap_or([])
+    assert list.len() == 4
+    assert list[0] == OscKittyColorRequest.Query(OscKittyColorKey.Palette(255))
+    assert list[1] == OscKittyColorRequest.Set { key: OscKittyColorKey.Palette(255), color: Rgb { r: 1, g: 2, b: 3 } }
+    // The tab is a C0 control, dropped before capture, so this value is a bare `?`.
+    assert list[2] == OscKittyColorRequest.Query(OscKittyColorKey.Background)
+    assert list[3] == OscKittyColorRequest.Reset(OscKittyColorKey.CursorText)
+}
+
+test "kitty reset forms: a bare key, an empty body, and a bare number" {
+    let one = osc_ct_kitty(osc_parse(b"21;foreground", .Bel)).unwrap_or([])
+    assert one.len() == 1
+    assert one[0] == OscKittyColorRequest.Reset(OscKittyColorKey.Foreground)
+    assert osc_ct_kitty(osc_parse(b"21;", .Bel)).unwrap_or([]).len() == 0
+    assert osc_parse(b"21", .Bel) is .None
+}
+
+test "kitty accepts 526 requests and invalidates the command on the 527th item" {
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    body.push_str("21;0")
+    let i: u64 = 1
+    while i < 526 {
+        body.push_str(";0")
+        i += 1
+    }
+    assert osc_ct_kitty(osc_parse(body.view_of(), .Bel)).unwrap_or([]).len() == 526
+    body.push_str(";0")
+    assert osc_parse(body.view_of(), .Bel) is .None
+}
+
+test "kitty empty items between separators are skipped" {
+    assert osc_ct_kitty(osc_parse(b"21;;;", .Bel)).unwrap_or([]).len() == 0
+}

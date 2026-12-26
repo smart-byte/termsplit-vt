@@ -1,0 +1,243 @@
+/// Kitty multiple-cursor protocol (`CSI > ... SP q`): request parsing and reply formatting.
+namespace tsvt
+
+/// Shape of an extra cursor. `FollowMain` mirrors the main cursor's shape.
+@derive(Copy, Eq, Show)
+pub enum ExtraCursorShape {
+    Block
+    Beam
+    Underline
+    FollowMain
+}
+
+priv const MCUR_SHAPES: [ExtraCursorShape; 4] = [ExtraCursorShape.Block, ExtraCursorShape.Beam, ExtraCursorShape.Underline, ExtraCursorShape.FollowMain]
+
+/// Returns the protocol number of a shape.
+pub fn ExtraCursorShape.code(shape: ExtraCursorShape) -> u16 {
+    match shape {
+        .Block => 1
+        .Beam => 2
+        .Underline => 3
+        .FollowMain => 29
+    }
+}
+
+/// Maps a protocol number to a shape; `None` for any other number.
+priv fn mcur_shape_from_code(code: u16) -> Option<ExtraCursorShape> {
+    match code {
+        1 => .Some(ExtraCursorShape.Block)
+        2 => .Some(ExtraCursorShape.Beam)
+        3 => .Some(ExtraCursorShape.Underline)
+        29 => .Some(ExtraCursorShape.FollowMain)
+        _ => .None
+    }
+}
+
+/// An extra cursor at a zero-based active-area cell.
+@derive(Copy, Eq, Show)
+pub struct ExtraCursor {
+    pub x: u16
+    pub y: u16
+    pub shape: ExtraCursorShape
+}
+
+/// The color of an extra cursor's text (`30`) or cursor (`40`) override.
+@derive(Copy, Eq, Show)
+pub enum ExtraCursorColor {
+    /// Matches the main cursor.
+    Unset
+    /// Reverse video.
+    Reverse
+    Rgb(u8, u8, u8)
+    Indexed(u8)
+}
+
+/// Which extra-cursor color a `30` or `40` group sets.
+@derive(Copy, Eq, Show)
+priv enum McurColorTarget {
+    Text
+    Cursor
+}
+
+/// Where a set or clear group applies. Cells and rectangles are one-based, as on the wire.
+@derive(Eq)
+priv enum McurCoordinates {
+    /// The main cursor's current cell.
+    Main
+    /// `y:x` pairs.
+    Cells(Vec<(u16, u16)>)
+    /// `top:left:bottom:right` rectangles. An empty list covers the whole screen.
+    Rects(Vec<[u16; 4]>)
+}
+
+/// One decoded parameter group, in wire order.
+@derive(Eq)
+priv enum McurCommand {
+    QuerySupport
+    QueryCursors
+    QueryColors
+    /// A `None` shape clears the addressed cells.
+    Set { shape: Option<ExtraCursorShape>, coordinates: McurCoordinates }
+    SetColor { target: McurColorTarget, color: ExtraCursorColor }
+}
+
+/// Decodes the groups of one `CSI > ... SP q` dispatch. `colon_after[i]` tells whether the
+/// separator after parameter `i` is a colon; a missing entry counts as a semicolon. Unknown
+/// shapes and malformed groups are skipped.
+priv fn mcur_parse(params: [u16], colon_after: [bool]) -> Vec<McurCommand> {
+    let commands: Vec<McurCommand> = []
+    if params.len() == 0 {
+        commands.push(McurCommand.QuerySupport)
+        return commands
+    }
+    let index: u64 = 0
+    while index < params.len() {
+        let shape = params[index]
+        index += 1
+        let head: Option<u16> = if index < params.len() {
+            let value = params[index]
+            index += 1
+            .Some(value)
+        } else {
+            .None
+        }
+        let tail_start = index
+        while index < params.len() && index - 1 < colon_after.len() && colon_after[index - 1] {
+            index += 1
+        }
+        let tail = params[tail_start..index]
+        match shape {
+            100 => commands.push(McurCommand.QueryCursors)
+            101 => commands.push(McurCommand.QueryColors)
+            30 => mcur_push_color(mut commands, McurColorTarget.Text, head, tail)
+            40 => mcur_push_color(mut commands, McurColorTarget.Cursor, head, tail)
+            0 => mcur_push_set(mut commands, shape, head, tail)
+            1 => mcur_push_set(mut commands, shape, head, tail)
+            2 => mcur_push_set(mut commands, shape, head, tail)
+            3 => mcur_push_set(mut commands, shape, head, tail)
+            29 => mcur_push_set(mut commands, shape, head, tail)
+            _ => {}
+        }
+    }
+    commands
+}
+
+priv fn mcur_push_color(mut commands: Vec<McurCommand>, target: McurColorTarget, head: Option<u16>, tail: [u16]) {
+    let spec: Vec<u16> = []
+    if head is .Some(value) {
+        spec.push(value)
+    }
+    for value in tail {
+        spec.push(value)
+    }
+    match mcur_color_from_params(spec.view_of()) {
+        .Some(color) => commands.push(McurCommand.SetColor { target: target, color: color })
+        .None => {}
+    }
+}
+
+priv fn mcur_push_set(mut commands: Vec<McurCommand>, shape: u16, head: Option<u16>, tail: [u16]) {
+    let coordinates: Option<McurCoordinates> = match head {
+        .Some(0) => .Some(McurCoordinates.Main)
+        .Some(2) => .Some(McurCoordinates.Cells(mcur_cells(tail)))
+        .Some(4) => .Some(McurCoordinates.Rects(mcur_rects(tail)))
+        _ => .None
+    }
+    match coordinates {
+        .Some(value) => commands.push(McurCommand.Set { shape: mcur_shape_from_code(shape), coordinates: value })
+        .None => {}
+    }
+}
+
+priv fn mcur_cells(tail: [u16]) -> Vec<(u16, u16)> {
+    let cells: Vec<(u16, u16)> = []
+    let pairs = tail.len() / 2
+    for k in 0..pairs {
+        cells.push((tail[2 * k], tail[2 * k + 1]))
+    }
+    cells
+}
+
+priv fn mcur_rects(tail: [u16]) -> Vec<[u16; 4]> {
+    let rects: Vec<[u16; 4]> = []
+    let count = tail.len() / 4
+    for k in 0..count {
+        rects.push([tail[4 * k], tail[4 * k + 1], tail[4 * k + 2], tail[4 * k + 3]])
+    }
+    rects
+}
+
+/// Reads a color from the `30`/`40` group values: none or `0` is unset, `1` is reverse,
+/// `2;r;g;b` is an RGB triple and `5;n` a palette index. Components above 255 are rejected.
+priv fn mcur_color_from_params(spec: [u16]) -> Option<ExtraCursorColor> {
+    if spec.len() == 0 || (spec.len() == 1 && spec[0] == 0) {
+        return .Some(ExtraCursorColor.Unset)
+    }
+    if spec.len() == 1 && spec[0] == 1 {
+        return .Some(ExtraCursorColor.Reverse)
+    }
+    if spec.len() == 4 && spec[0] == 2 && spec[1] <= 255 && spec[2] <= 255 && spec[3] <= 255 {
+        return .Some(ExtraCursorColor.Rgb(spec[1].to_u8(), spec[2].to_u8(), spec[3].to_u8()))
+    }
+    if spec.len() == 2 && spec[0] == 5 && spec[1] <= 255 {
+        return .Some(ExtraCursorColor.Indexed(spec[1].to_u8()))
+    }
+    .None
+}
+
+/// Appends `CSI > 1;2;3;29;30;40;100;101 SP q`, the support reply.
+priv fn mcur_format_support(mut out: std.bytes.Bytes) {
+    out.push_str("\x1b[>1;2;3;29;30;40;100;101 q")
+}
+
+/// Appends `CSI > 100;SHAPE:2:y:x:y:x;... SP q`, one group per shape that has cursors.
+/// Coordinates are emitted one-based.
+priv fn mcur_format_cursors(cursors: [ExtraCursor], mut out: std.bytes.Bytes) {
+    out.push_str("\x1b[>100")
+    for shape in MCUR_SHAPES {
+        let first = true
+        for cursor in cursors {
+            if cursor.shape == shape {
+                if first {
+                    out.push_byte(';')
+                    out.push_u64(shape.code().to_u64())
+                    out.push_str(":2")
+                    first = false
+                }
+                out.push_byte(':')
+                out.push_u64(cursor.y.wrapping_add(1).to_u64())
+                out.push_byte(':')
+                out.push_u64(cursor.x.wrapping_add(1).to_u64())
+            }
+        }
+    }
+    out.push_str(" q")
+}
+
+/// Appends `CSI > 101;30:...;40:... SP q`, the color reply for both targets.
+priv fn mcur_format_colors(text: ExtraCursorColor, cursor: ExtraCursorColor, mut out: std.bytes.Bytes) {
+    out.push_str("\x1b[>101;30:")
+    mcur_write_color(mut out, text)
+    out.push_str(";40:")
+    mcur_write_color(mut out, cursor)
+    out.push_str(" q")
+}
+
+priv fn mcur_write_color(mut out: std.bytes.Bytes, color: ExtraCursorColor) {
+    match color {
+        .Unset => out.push_byte('0')
+        .Reverse => out.push_byte('1')
+        .Rgb(r, g, b) => {
+            out.push_str("2:")
+            out.push_u64(r.to_u64())
+            out.push_byte(':')
+            out.push_u64(g.to_u64())
+            out.push_byte(':')
+            out.push_u64(b.to_u64())
+        }
+        .Indexed(index) => {
+            out.push_str("5:")
+            out.push_u64(index.to_u64())
+        }
+    }
+}

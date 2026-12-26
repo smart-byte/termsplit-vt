@@ -1,0 +1,279 @@
+/// Glyph Protocol request verbs, `key=value` options and typed option values.
+///
+/// A request body is the text after the `25a1;` identifier. Its first byte selects the
+/// verb, byte 1 must be `;`, and options are `;`-separated `key=value` pairs whose last
+/// occurrence of a key wins.
+namespace tsvt
+
+/// Largest request body accepted after the `25a1;` identifier.
+priv const GLYPH_REQUEST_MAX_BYTES: u64 = 1_048_576
+
+/// Largest codepoint accepted by the protocol (`u21`).
+priv const GLYPH_MAX_CODEPOINT: u32 = 0x1f_ffff
+
+/// Request verb selected by the first body byte.
+@derive(Copy, Eq, Show)
+priv enum GlyphVerb {
+    /// `s`: capability query.
+    Support
+    /// `q`: codepoint coverage query.
+    Query
+    /// `r`: glyph registration with an encoded payload after the last `;`.
+    Register
+    /// `c`: registration clear.
+    Clear
+}
+
+/// Payload format named by `fmt=`.
+@derive(Copy, Eq, Show)
+priv enum GlyphFormat {
+    Glyf
+    ColrV0
+    ColrV1
+}
+
+/// Reply policy named by `reply=`. Unknown values answer like `All`.
+@derive(Copy, Eq, Show)
+priv enum GlyphReply {
+    /// `reply=0`: no response for registrations.
+    Silent
+    All
+    /// `reply=2`: responses only for failures.
+    Failures
+}
+
+/// Terminal-cell width named by `width=`.
+@derive(Copy, Eq, Show)
+pub enum GlyphWidth {
+    Narrow
+    Wide
+}
+
+/// Scaling policy named by `size=`.
+@derive(Copy, Eq, Show)
+priv enum GlyphSize {
+    Height
+    Advance
+    Contain
+    Cover
+    Stretch
+}
+
+@derive(Copy, Eq, Show)
+priv enum GlyphHorizontal {
+    Start
+    Center
+    End
+}
+
+@derive(Copy, Eq, Show)
+priv enum GlyphVertical {
+    Start
+    Center
+    End
+    Baseline
+}
+
+/// Placement named by `align=`.
+@derive(Copy, Eq, Show)
+priv struct GlyphAlign {
+    pub horizontal: GlyphHorizontal = GlyphHorizontal.Center
+    pub vertical: GlyphVertical = GlyphVertical.Center
+}
+
+/// Fractional insets named by `pad=` (top, right, bottom, left).
+@derive(Copy, Show)
+priv struct GlyphPad {
+    pub top: f64 = 0.0
+    pub right: f64 = 0.0
+    pub bottom: f64 = 0.0
+    pub left: f64 = 0.0
+}
+
+/// Returns the verb of a request body, or `None` when the body is not a well-formed
+/// request. Single-byte bodies are handled by the caller, which appends the `;`.
+priv fn glyph_verb(body: [u8]) -> Option<GlyphVerb> {
+    if body.len() < 2 || body[1] != ';' { return .None }
+    if body[0] == 's' { return .Some(GlyphVerb.Support) }
+    if body[0] == 'q' { return .Some(GlyphVerb.Query) }
+    if body[0] == 'r' { return .Some(GlyphVerb.Register) }
+    if body[0] == 'c' { return .Some(GlyphVerb.Clear) }
+    .None
+}
+
+/// Index of the `;` that separates a registration's options from its payload.
+///
+/// The last `;` is the separator. It must come after the `r;` prefix, so an index of 0 or 1
+/// means there is no payload separator.
+priv fn glyph_payload_separator(body: [u8]) -> Option<u64> {
+    let i: u64 = body.len()
+    while i > 0 {
+        i -= 1
+        if body[i] == ';' {
+            if i <= 1 { return .None }
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Span `(from, to)` of the value of the last `key=` option in `opts`, relative to `opts`.
+///
+/// Options without `=` are skipped. The key must match the bytes before the first `=`.
+priv fn glyph_option_span(opts: [u8], key: [u8]) -> Option<(u64, u64)> {
+    let found: Option<(u64, u64)> = .None
+    let start: u64 = 0
+    let i: u64 = 0
+    while i <= opts.len() {
+        if i == opts.len() || opts[i] == ';' {
+            let eq: u64 = start
+            while eq < i && opts[eq] != '=' { eq += 1 }
+            if eq < i && opts[start..eq].eq(key) { found = .Some((eq + 1, i)) }
+            start = i + 1
+        }
+        i += 1
+    }
+    found
+}
+
+/// Parses an unsigned integer in `radix`, with an optional leading `+`.
+///
+/// Every digit must be below `radix`, and the value must not exceed `maximum`. `maximum`
+/// must fit in `u32`, which keeps the intermediate product inside `u64`.
+priv fn glyph_parse_unsigned(bytes: [u8], radix: u64, maximum: u64) -> Option<u64> {
+    let start: u64 = if bytes.len() > 0 && bytes[0] == '+' { 1 } else { 0 }
+    if start >= bytes.len() { return .None }
+    let result: u64 = 0
+    let i: u64 = start
+    while i < bytes.len() {
+        let digit: u64 = glyph_digit_value(bytes[i])
+        if digit >= radix { return .None }
+        result = result * radix + digit
+        if result > maximum { return .None }
+        i += 1
+    }
+    .Some(result)
+}
+
+priv fn glyph_digit_value(b: u8) -> u64 {
+    if b >= '0' && b <= '9' { return (b - '0').to_u64() }
+    if b >= 'a' && b <= 'f' { return (b - 'a').to_u64() + 10 }
+    if b >= 'A' && b <= 'F' { return (b - 'A').to_u64() + 10 }
+    std.u64.MAX
+}
+
+/// Hexadecimal `cp=` option, or `None` when it is absent or malformed.
+priv fn glyph_option_codepoint(opts: [u8]) -> Option<u32> {
+    let (from, to) = glyph_option_span(opts, b"cp")?
+    let value = glyph_parse_unsigned(opts[from..to], 16, GLYPH_MAX_CODEPOINT.to_u64())?
+    .Some(value.to_u32())
+}
+
+/// Format from `fmt=`. Absent means `glyf`; an unknown name is `None`.
+priv fn glyph_option_format(opts: [u8]) -> Option<GlyphFormat> {
+    let .Some((from, to)) = glyph_option_span(opts, b"fmt") else { return .Some(GlyphFormat.Glyf) }
+    if opts[from..to].eq(b"glyf") { return .Some(GlyphFormat.Glyf) }
+    if opts[from..to].eq(b"colrv0") { return .Some(GlyphFormat.ColrV0) }
+    if opts[from..to].eq(b"colrv1") { return .Some(GlyphFormat.ColrV1) }
+    .None
+}
+
+/// Reply policy from `reply=`. Absent and unknown values mean `All`.
+priv fn glyph_option_reply(opts: [u8]) -> GlyphReply {
+    let .Some((from, to)) = glyph_option_span(opts, b"reply") else { return GlyphReply.All }
+    if opts[from..to].eq(b"0") { return GlyphReply.Silent }
+    if opts[from..to].eq(b"2") { return GlyphReply.Failures }
+    GlyphReply.All
+}
+
+/// Decimal `key=` option as a `u32`, or `default` when absent. `None` when malformed.
+priv fn glyph_option_decimal(opts: [u8], key: [u8], default: u32) -> Option<u32> {
+    let .Some((from, to)) = glyph_option_span(opts, key) else { return .Some(default) }
+    let value = glyph_parse_unsigned(opts[from..to], 10, std.u32.MAX.to_u64())?
+    .Some(value.to_u32())
+}
+
+/// Cell width from `width=`. Absent means narrow.
+priv fn glyph_option_width(opts: [u8]) -> Option<GlyphWidth> {
+    let .Some((from, to)) = glyph_option_span(opts, b"width") else { return .Some(GlyphWidth.Narrow) }
+    if opts[from..to].eq(b"1") { return .Some(GlyphWidth.Narrow) }
+    if opts[from..to].eq(b"2") { return .Some(GlyphWidth.Wide) }
+    .None
+}
+
+/// Scaling policy from `size=`. Absent means `height`.
+priv fn glyph_option_size(opts: [u8]) -> Option<GlyphSize> {
+    let .Some((from, to)) = glyph_option_span(opts, b"size") else { return .Some(GlyphSize.Height) }
+    let value = opts[from..to]
+    if value.eq(b"height") { return .Some(GlyphSize.Height) }
+    if value.eq(b"advance") { return .Some(GlyphSize.Advance) }
+    if value.eq(b"contain") { return .Some(GlyphSize.Contain) }
+    if value.eq(b"cover") { return .Some(GlyphSize.Cover) }
+    if value.eq(b"stretch") { return .Some(GlyphSize.Stretch) }
+    .None
+}
+
+/// Placement from `align=horizontal,vertical`. Absent means centered on both axes.
+priv fn glyph_option_align(opts: [u8]) -> Option<GlyphAlign> {
+    let .Some((from, to)) = glyph_option_span(opts, b"align") else { return .Some(GlyphAlign {}) }
+    let value = opts[from..to]
+    let h_end = glyph_field_end(value, 0)
+    if h_end == value.len() { return .None }
+    let v_end = glyph_field_end(value, h_end + 1)
+    if v_end != value.len() { return .None }
+    let horizontal: GlyphHorizontal = if value[0..h_end].eq(b"start") {
+        GlyphHorizontal.Start
+    } else if value[0..h_end].eq(b"center") {
+        GlyphHorizontal.Center
+    } else if value[0..h_end].eq(b"end") {
+        GlyphHorizontal.End
+    } else {
+        return .None
+    }
+    let vertical_bytes = value[h_end + 1..v_end]
+    let vertical: GlyphVertical = if vertical_bytes.eq(b"start") {
+        GlyphVertical.Start
+    } else if vertical_bytes.eq(b"center") {
+        GlyphVertical.Center
+    } else if vertical_bytes.eq(b"end") {
+        GlyphVertical.End
+    } else if vertical_bytes.eq(b"baseline") {
+        GlyphVertical.Baseline
+    } else {
+        return .None
+    }
+    .Some(GlyphAlign { horizontal: horizontal, vertical: vertical })
+}
+
+/// Insets from `pad=top,right,bottom,left`. Absent means zero.
+///
+/// Each value must lie in `[0, 1]`. Insets whose opposite sides sum to one or more are
+/// replaced by zero insets, which is not an error.
+priv fn glyph_option_pad(opts: [u8]) -> Option<GlyphPad> {
+    let .Some((from, to)) = glyph_option_span(opts, b"pad") else { return .Some(GlyphPad {}) }
+    let value = opts[from..to]
+    let e0 = glyph_field_end(value, 0)
+    if e0 == value.len() { return .None }
+    let e1 = glyph_field_end(value, e0 + 1)
+    if e1 == value.len() { return .None }
+    let e2 = glyph_field_end(value, e1 + 1)
+    if e2 == value.len() { return .None }
+    let e3 = glyph_field_end(value, e2 + 1)
+    if e3 != value.len() { return .None }
+    let top = fraction_parse(value[0..e0])?
+    let right = fraction_parse(value[e0 + 1..e1])?
+    let bottom = fraction_parse(value[e1 + 1..e2])?
+    let left = fraction_parse(value[e2 + 1..e3])?
+    if left + right >= 1.0 || top + bottom >= 1.0 { return .Some(GlyphPad {}) }
+    .Some(GlyphPad { top: top, right: right, bottom: bottom, left: left })
+}
+
+/// Index of the next `,` at or after `from`, or `value.len()` when there is none.
+priv fn glyph_field_end(value: [u8], from: u64) -> u64 {
+    let i: u64 = from
+    while i < value.len() {
+        if value[i] == ',' { return i }
+        i += 1
+    }
+    value.len()
+}

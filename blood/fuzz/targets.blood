@@ -1,0 +1,230 @@
+/// Named adversarial streams, one per resource that a program can make grow, and the hostile streams
+/// of streams.blood. Each target writes its stream in calls of about 64 KiB, with resizes where the
+/// target needs them.
+namespace tsvt_fuzz
+
+/// Writes `piece` into the buffer; a full buffer becomes a step.
+priv fn target_put(mut steps: Vec<Step>, move buf: std.bytes.Bytes, piece: str) -> std.bytes.Bytes {
+    buf.push_str(piece)
+    if buf.len() >= 65536 {
+        steps.push(Step.Write(std.bytes.Bytes.into_vec(move buf)))
+        return std.bytes.Bytes.new()
+    }
+    buf
+}
+
+/// Appends `v` as four hexadecimal digits.
+priv fn push_hex4(mut out: std.bytes.Bytes, v: u64) {
+    let digits: str = "0123456789ABCDEF"
+    for k in 0..4 { out.push_byte(digits.byte((v >> (12 - 4 * k)) & 15)) }
+}
+
+/// Appends `v` as a big-endian 32-bit number.
+priv fn push_be32(mut out: Vec<u8>, v: u64) {
+    for k in 0..4 { out.push(((v >> (24 - 8 * k)) & 255).to_u8()) }
+}
+
+/// A glyph registration with a triangle of three points: the header, the end points, no
+/// instructions, three flags and the coordinates as 16-bit deltas.
+priv fn glyph_registration(mut out: std.bytes.Bytes, cp: u64) {
+    let raw: [u8] = b"\x00\x01\x00\x00\x00\x00\x00\x64\x00\x64\x00\x02\x00\x00\x01\x01\x01\x00\x00\x00\x64\xff\xce\x00\x00\x00\x00\x00\x64"
+    out.push_str("\x1b_25a1;r;cp=")
+    push_hex4(mut out, cp)
+    out.push_str(";fmt=glyf;")
+    out.push_bytes(base64(raw).view_of())
+    out.push_str("\x1b\\")
+}
+
+/// A registration of the largest outline: 65536 points in one contour. The flags repeat, and the
+/// coordinates repeat the previous point, so the payload is 526 bytes.
+priv fn glyph_dense_registration(mut out: std.bytes.Bytes, cp: u64) {
+    let raw: Vec<u8> = []
+    let header: [u8] = b"\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\x00\x00"
+    for c in header { raw.push(c) }
+    for _ in 0..256 {
+        raw.push(0x39)
+        raw.push(0xff)
+    }
+    out.push_str("\x1b_25a1;r;cp=")
+    push_hex4(mut out, cp)
+    out.push_str(";fmt=glyf;")
+    out.push_bytes(base64(raw.view_of()).view_of())
+    out.push_str("\x1b\\")
+}
+
+/// A PNG whose header claims a size that no screen can hold, with a small valid data stream.
+/// `variant` picks the claimed size: 0 the largest, 1 an empty width, 2 more pixels than 32 bits.
+priv fn png_header(variant: u64) -> Vec<u8> {
+    let (w, h): (u64, u64) = if variant == 0 { (0x7fff_ffff, 0x7fff_ffff) } else if variant == 1 { (0, 1) } else { (65536, 65536) }
+    let out: Vec<u8> = []
+    let magic: [u8] = b"\x89PNG\r\n\x1a\n"
+    for c in magic { out.push(c) }
+    let header: Vec<u8> = []
+    push_be32(mut header, w)
+    push_be32(mut header, h)
+    header.push(8)
+    header.push(6)
+    header.push(0)
+    header.push(0)
+    header.push(0)
+    png_chunk(mut out, "IHDR", header.view_of())
+    png_chunk(mut out, "IDAT", zlib_repeat([0x00], 4).view_of())
+    png_chunk(mut out, "IEND", b"")
+    out
+}
+
+/// One PNG chunk: its length, its type and data, and the CRC of the type and data.
+priv fn png_chunk(mut out: Vec<u8>, kind: str, data: [u8]) {
+    push_be32(mut out, data.len())
+    let covered: Vec<u8> = []
+    for k in 0..kind.len() { covered.push(kind.byte(k)) }
+    for c in data { covered.push(c) }
+    for c in covered.view_of() { out.push(c) }
+    let crc = crc32(covered.view_of())
+    push_be32(mut out, crc)
+}
+
+/// The plan of a named target with `n` units of its resource, or none for an unknown name.
+pub fn target_plan(name: str, n: u64) -> Option<Plan> {
+    let steps: Vec<Step> = []
+    let buf = std.bytes.Bytes.new()
+    let setup = Setup { cols: 80, rows: 24, scrollback: 10000, graphics: 320000000, events: true }
+    if name == "clusters" {
+        buf = target_put(mut steps, move buf, "a")
+        for _ in 0..n { buf = target_put(mut steps, move buf, "\u{301}") }
+    } else if name == "links" {
+        for i in 0..n {
+            buf = target_put(mut steps, move buf, "\x1b]8;id=$i;https://example.invalid/$i\x1b\\x\x1b]8;;\x1b\\")
+        }
+    } else if name == "styles" {
+        setup = Setup { cols: 300, rows: 100, scrollback: 10000, graphics: 320000000, events: true }
+        for i in 0..n {
+            buf = target_put(mut steps, move buf, "\x1b[38;2;${i % 256};${(i / 256) % 256};${(i / 65536) % 256}m\x1b[48;5;${i % 256}mx")
+        }
+    } else if name == "tabs" {
+        for _ in 0..n {
+            buf = target_put(mut steps, move buf, "\x1bH\x1b[3g\x1b[1;9H\x1bH\x1b[0g")
+        }
+    } else if name == "title_stack" {
+        for i in 0..n {
+            buf = target_put(mut steps, move buf, "\x1b[22t\x1b]2;t$i\x07")
+        }
+        for _ in 0..n { buf = target_put(mut steps, move buf, "\x1b[23t") }
+    } else if name == "saved_cursors" {
+        for _ in 0..n { buf = target_put(mut steps, move buf, "\x1b7\x1b8") }
+    } else if name == "resize_storm" {
+        setup = Setup { cols: 300, rows: 100, scrollback: 10000, graphics: 320000000, events: true }
+        let line = std.bytes.Bytes.new()
+        for _ in 0..5000 { line.push_byte('w') }
+        steps.push(Step.Write(std.bytes.Bytes.into_vec(line)))
+        for i in 0..n {
+            steps.push(Step.Resize(1 + (i * 37) % 300, 1 + (i * 11) % 100))
+            steps.push(Step.Write(std.bytes.of_str("\r\nz")))
+        }
+    } else if name == "clipboard_open" {
+        buf = target_put(mut steps, move buf, "\x1b]52;c;")
+        for _ in 0..n { buf = target_put(mut steps, move buf, "QUFB") }
+    } else if name == "images" {
+        for i in 0..n {
+            buf = target_put(mut steps, move buf, "\x1b_Ga=T,f=24,s=1,v=1,i=$i;AAAA\x1b\\")
+        }
+    } else if name == "glyphs" {
+        let payload = std.bytes.Bytes.new()
+        for _ in 0..60000 { payload.push_byte('A') }
+        let body = std.text.from_utf8_lossy(payload.view_of())
+        for i in 0..n {
+            buf = target_put(mut steps, move buf, "\x1b_25a1;r;cp=${0xE000 + i};fmt=glyf;$body\x1b\\")
+        }
+    } else if name == "glyphs_valid" {
+        for i in 0..n {
+            let one = std.bytes.Bytes.new()
+            glyph_registration(mut one, 0xE000 + i)
+            buf = target_put_bytes(mut steps, move buf, one.view_of())
+        }
+    } else if name == "glyphs_dense" {
+        setup = Setup { cols: 80, rows: 24, scrollback: 10000, graphics: 320000000, events: true }
+        for i in 0..n {
+            let one = std.bytes.Bytes.new()
+            glyph_dense_registration(mut one, 0xE000 + i)
+            buf = target_put_bytes(mut steps, move buf, one.view_of())
+        }
+    } else if name == "blank_reflow" {
+        setup = Setup { cols: 20, rows: 5, scrollback: 5000, graphics: 1048576, events: true }
+        for i in 0..n {
+            for _ in 0..300 { buf = target_put(mut steps, move buf, "\r\n") }
+            buf = target_put(mut steps, move buf, "\x1b]133;A\x07p$i\r\n\x1b]133;B\x07\r\n\r\n\x1b[2K\x1b[1;4H\x1b[1K  \r\n")
+            if buf.len() != 0 { steps.push(Step.Write(std.bytes.Bytes.into_vec(move buf))) }
+            buf = std.bytes.Bytes.new()
+            steps.push(Step.Resize(1 + (i * 7) % 30, 1 + (i * 3) % 12))
+        }
+    } else if name == "animations" {
+        setup = Setup { cols: 40, rows: 20, scrollback: 100, graphics: 4194304, events: true }
+        buf = target_put(mut steps, move buf, "\x1b_Ga=t,f=32,s=1,v=1,i=1,q=2;AAAAAA==\x1b\\")
+        for i in 0..n {
+            buf = target_put(mut steps, move buf, "\x1b_Ga=f,i=1,q=2,f=32,s=1,v=1,r=${i % 4 + 1},z=${i % 7 + 1};AAAAAA==\x1b\\")
+        }
+        buf = target_put(mut steps, move buf, "\x1b_Ga=p,i=1,q=2,c=2,r=2\x1b\\\x1b_Ga=a,i=1,s=3,z=1\x1b\\")
+        if buf.len() != 0 { steps.push(Step.Write(std.bytes.Bytes.into_vec(move buf))) }
+        buf = std.bytes.Bytes.new()
+        for i in 0..n { steps.push(Step.Tick(37 * i + 5)) }
+    } else if name == "glyph_ops" {
+        for i in 0..n {
+            let one = std.bytes.Bytes.new()
+            glyph_registration(mut one, 0xE000 + i)
+            buf = target_put_bytes(mut steps, move buf, one.view_of())
+            buf = target_put(mut steps, move buf, "\x1b_25a1;q;cp=${0xE000 + i}\x1b\\\x1b_25a1;c;cp=${0xE000 + i}\x1b\\\x1b_25a1;c;cp=${0xE000 + i}\x1b\\")
+        }
+    } else if name == "program_query" {
+        for _ in 0..n { buf = target_put(mut steps, move buf, "\x1b]7501;?\x1b\\\x1b]7501;?\x07") }
+    } else if name == "kclip" {
+        for i in 0..n {
+            buf = target_put(mut steps, move buf, "\x1b]5522;type=write:loc=clipboard:id=w$i:pw=cDA=:name=YXBw\x1b\\")
+            buf = target_put(mut steps, move buf, "\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;aGVsbG8=\x1b\\")
+            if i % 2 == 1 { buf = target_put(mut steps, move buf, "\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;!!\x1b\\") }
+            buf = target_put(mut steps, move buf, "\x1b]5522;type=walias:mime=dGV4dC9wbGFpbg==;dGV4dC9odG1s\x1b\\")
+            buf = target_put(mut steps, move buf, "\x1b]5522;type=wdata\x1b\\")
+            buf = target_put(mut steps, move buf, "\x1b]5522;type=read:loc=clipboard:id=r$i;dGV4dC9wbGFpbg==\x1b\\")
+            buf = target_put(mut steps, move buf, "\x1b]5522;type=read:loc=clipboard:pw=cDA=:name=eQ==;Lg==\x1b\\")
+            buf = target_put(mut steps, move buf, "\x1b]5522;type=read:loc=primary:id=q$i;dGV4dC9wbGFpbg==\x1b\\")
+            buf = target_put(mut steps, move buf, "\x1b]5522;type=write:loc=primary:id=v$i\x1b\\\x1b]5522;type=wdata:loc=primary:mime=dGV4dC9odG1s;aGk=\x1b\\")
+        }
+    } else if name == "clips_region" {
+        setup = Setup { cols: 20, rows: 10, scrollback: 0, graphics: 4194304, events: true }
+        for i in 0..n {
+            buf = target_put(mut steps, move buf, "\x1b[2;8r\x1b[6;1H\x1b_Ga=T,f=32,s=1,v=4,c=2,r=3,q=2,i=${i % 8 + 1};AAAAAAAAAAAAAAAAAAAAAA==\x1b\\\x1b[1T\x1b[1S")
+            buf = target_put(mut steps, move buf, "\x1b[2;1H\x1b_Ga=T,f=32,s=1,v=4,c=2,r=3,q=2,i=${i % 8 + 9};AAAAAAAAAAAAAAAAAAAAAA==\x1b\\\x1b[1S\x1b[r")
+        }
+    } else if name == "clips" {
+        setup = Setup { cols: 20, rows: 10, scrollback: 0, graphics: 4194304, events: true }
+        for i in 0..n {
+            buf = target_put(mut steps, move buf, "\x1b[1;1H\x1b_Ga=T,f=32,s=1,v=4,c=2,r=4,q=2,i=${i % 8 + 1};AAAAAAAAAAAAAAAAAAAAAA==\x1b\\\x1b[1S\x1b[1T")
+            buf = target_put(mut steps, move buf, "\x1b[7;1H\x1b_Ga=T,f=32,s=1,v=4,c=2,r=4,q=2,i=${i % 8 + 1};AAAAAAAAAAAAAAAAAAAAAA==\x1b\\\x1b[1T\x1b[1S")
+            buf = target_put(mut steps, move buf, "\x1b[2;8r\x1b[1S\x1b[1T\x1b[r\x1b[10;1H\r\n")
+        }
+    } else if name == "png_header" {
+        for i in 0..n {
+            let raw = png_header(i % 3)
+            let png = base64(raw.view_of())
+            let one = std.bytes.Bytes.new()
+            one.push_str("\x1b_Ga=t,f=100,i=${i % 4096 + 1};")
+            one.push_bytes(png.view_of())
+            one.push_str("\x1b\\")
+            buf = target_put_bytes(mut steps, move buf, one.view_of())
+        }
+    } else {
+        let spec = stream_spec(name) ?? return .None
+        return .Some(stream_plan(spec, n))
+    }
+    if buf.len() != 0 { steps.push(Step.Write(std.bytes.Bytes.into_vec(move buf))) }
+    .Some(Plan { setup, steps })
+}
+
+/// `target_put` for bytes.
+priv fn target_put_bytes(mut steps: Vec<Step>, move buf: std.bytes.Bytes, piece: [u8]) -> std.bytes.Bytes {
+    buf.push_bytes(piece)
+    if buf.len() >= 65536 {
+        steps.push(Step.Write(std.bytes.Bytes.into_vec(move buf)))
+        return std.bytes.Bytes.new()
+    }
+    buf
+}

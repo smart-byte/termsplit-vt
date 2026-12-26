@@ -1,0 +1,51 @@
+/// Translated from Ghostty terminal/osc/parsers/hyperlink.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "osc/parsers/hyperlink: OSC 8: hyperlink" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]8;;http://example.com\x07x")
+    assert osc1_link(t, screen_at(t, 0, 0)) == .Some(("", "http://example.com"))
+}
+
+test "osc/parsers/hyperlink: OSC 8: hyperlink with id set" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]8;id=foo;http://example.com\x07x")
+    assert osc1_link(t, screen_at(t, 0, 0)) == .Some(("foo", "http://example.com"))
+}
+
+test "osc/parsers/hyperlink: OSC 8: hyperlink with empty id" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]8;id=;http://example.com\x07x")
+    assert osc1_link(t, screen_at(t, 0, 0)) == .Some(("", "http://example.com"))
+}
+
+test "osc/parsers/hyperlink: OSC 8: hyperlink with incomplete key" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]8;id;http://example.com\x07x")
+    assert osc1_link(t, screen_at(t, 0, 0)) == .Some(("", "http://example.com"))
+}
+
+test "osc/parsers/hyperlink: OSC 8: hyperlink with empty key" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]8;=value;http://example.com\x07x")
+    assert osc1_link(t, screen_at(t, 0, 0)) == .Some(("", "http://example.com"))
+}
+
+test "osc/parsers/hyperlink: OSC 8: hyperlink with empty key and id" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]8;=value:id=foo;http://example.com\x07x")
+    assert osc1_link(t, screen_at(t, 0, 0)) == .Some(("foo", "http://example.com"))
+}
+
+test "osc/parsers/hyperlink: OSC 8: hyperlink with empty uri" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]8;id=foo;\x07x")
+    assert osc1_link(t, screen_at(t, 0, 0)) == .None
+}
+
+test "osc/parsers/hyperlink: OSC 8: hyperlink end" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]8;;http://x\x07a\x1b]8;;\x07b")
+    assert osc1_link(t, screen_at(t, 0, 0)) == .Some(("", "http://x"))
+    assert osc1_link(t, screen_at(t, 1, 0)) == .None
+}

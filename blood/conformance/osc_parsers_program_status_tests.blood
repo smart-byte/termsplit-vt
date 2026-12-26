@@ -1,0 +1,134 @@
+/// Translated from Ghostty terminal/osc/parsers/program_status.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "osc/parsers/program_status: OSC 7501: query" {
+    let t = terminal(80, 24)
+    t.host.program_status = true
+    feed(mut t, "\x1b]7501;?\x1b\\")
+    feed(mut t, "\x1b]7501;?\x07")
+    assert replies(mut t) == "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x07"
+}
+
+test "osc/parsers/program_status: OSC 7501: query reply lists every state and kind" {
+    let t = terminal(80, 24)
+    t.host.program_status = true
+    feed(mut t, "\x1b]7501;?\x1b\\")
+    assert replies(mut t) == "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\"
+}
+
+test "osc/parsers/program_status: OSC 7501: minimal report" {
+    let r = osc2_report(osc2_status("state=idle"))
+    assert r is .Some(report) && report.state == .Idle && report.kind == .None && report.progress == .None && report.id == .None && report.app == .None && report.title == .None && report.msg == .None
+}
+
+test "osc/parsers/program_status: OSC 7501: all keys" {
+    let r = osc2_report(osc2_status("state=blocked:kind=permission:progress=42:id=tf/plan:app=terraform:title=UGxhbg==:msg=QXBwbHkgMyB0byBhZGQsIDEgdG8gY2hhbmdlLCAwIHRvIGRlc3Ryb3k/"))
+    assert r is .Some(report) && report.state == .Blocked && report.kind == .Some(.Permission) && report.progress == .Some(42) && report.id == .Some("tf/plan") && report.app == .Some("terraform") && report.title == .Some("Plan") && report.msg == .Some("Apply 3 to add, 1 to change, 0 to destroy?")
+}
+
+test "osc/parsers/program_status: OSC 7501: base64 padding is optional" {
+    let r = osc2_report(osc2_status("state=done:msg=UGxhbg"))
+    assert r is .Some(report) && report.msg == .Some("Plan")
+}
+
+test "osc/parsers/program_status: OSC 7501: whitespace around keys and values" {
+    let r = osc2_report(osc2_status(" state = working :\tapp=cargo\t"))
+    assert r is .Some(report) && report.state == .Working && report.app == .Some("cargo")
+}
+
+test "osc/parsers/program_status: OSC 7501: last value wins" {
+    let r = osc2_report(osc2_status("state=idle:app=a:state=done:app=b"))
+    assert r is .Some(report) && report.state == .Done && report.app == .Some("b")
+}
+
+test "osc/parsers/program_status: OSC 7501: malformed pairs and unknown keys are skipped" {
+    let r = osc2_report(osc2_status("garbage:=x:Bad=1:app=b@d:future=yes:state=working:app=ok:::"))
+    assert r is .Some(report) && report.state == .Working && report.app == .Some("ok")
+}
+
+test "osc/parsers/program_status: OSC 7501: kind and progress only apply to some states" {
+    let a = osc2_report(osc2_status("state=working:kind=auth:progress=10"))
+    assert a is .Some(report) && report.kind == .None && report.progress == .Some(10)
+    let b = osc2_report(osc2_status("state=done:kind=auth:progress=10"))
+    assert b is .Some(report) && report.kind == .None && report.progress == .None
+    let c = osc2_report(osc2_status("state=blocked:kind=dance"))
+    assert c is .Some(report) && report.kind == .None
+}
+
+test "osc/parsers/program_status: OSC 7501: out of range progress is absent" {
+    assert osc2_progress("0") == .Some(0)
+    assert osc2_progress("100") == .Some(100)
+    assert osc2_progress("101") == .None
+    assert osc2_progress("256") == .None
+    assert osc2_progress("99999999999999999999") == .None
+    assert osc2_progress("-1") == .None
+    assert osc2_progress("+1") == .None
+    assert osc2_progress("4.5") == .None
+    assert osc2_progress("1_0") == .None
+    assert osc2_progress("007") == .Some(7)
+    assert osc2_progress("") == .None
+}
+
+test "osc/parsers/program_status: OSC 7501: invalid app is ignored" {
+    let r = osc2_report(osc2_status("state=idle:app=a/b"))
+    assert r is .Some(report) && report.app == .None
+}
+
+test "osc/parsers/program_status: OSC 7501: ids" {
+    for id in ["a", "build/test", "A-Z_0.9+", "a".repeat(32), "a/b/c/d/e/f/g/h"] {
+        assert osc2_id_is(id)
+    }
+    for id in ["", "/", "a/", "/a", "a//b", "a,b", "a=b", "a@b", "a b", "a%20b", "a".repeat(33), "a/b/c/d/e/f/g/h/i", "${"a/".repeat(64)}a"] {
+        assert osc2_report(osc2_status("state=clear:id=${id}")) == .None
+        assert osc2_report("\x1b]7501;state=clear:id=${id}\x07") == .None
+        assert osc2_report(osc2_status("state=clear:id=${id}:id=a")) == .None
+    }
+}
+
+test "osc/parsers/program_status: OSC 7501: limits apply to values with disallowed bytes" {
+    assert osc2_report(osc2_status("state=idle:app=@${"a".repeat(32)}")) == .None
+}
+
+test "osc/parsers/program_status: OSC 7501: text must decode to safe UTF-8" {
+    for body in ["state=done:msg=a", "state=done:msg=QQ=", "state=done:title=a", "state=done:msg=YQpi", "state=done:msg=wps=", "state=done:msg=/w=="] {
+        assert osc2_report(osc2_status(body)) == .None
+    }
+    let r = osc2_report(osc2_status("state=done:msg=5a6J5YWo"))
+    assert r is .Some(report) && report.msg == .Some("安全")
+}
+
+test "osc/parsers/program_status: OSC 7501: empty text is absent" {
+    let r = osc2_report(osc2_status("state=done:msg=:title="))
+    assert r is .Some(report) && report.msg == .None && report.title == .None
+}
+
+test "osc/parsers/program_status: OSC 7501: discarded reports" {
+    let title = "QUFB".repeat(64)
+    let main = "QUFB".repeat(682)
+    let msg = "${main}QUE"
+    let fill = 4096 - "\x1b]7501;state=idle:".len() - 2
+    assert osc2_report(osc2_status("")) == .None
+    assert osc2_report("\x1b]7501;app=cargo\x1b\\") == .None
+    assert osc2_report(osc2_status("state=sleeping")) == .None
+    assert osc2_report(osc2_status("state=")) == .None
+    assert osc2_report(osc2_status("state=IDLE")) == .None
+    assert osc2_report(osc2_status("state=idle:${"a".repeat(16)}=1")) != .None
+    assert osc2_report(osc2_status("state=idle:${"a".repeat(17)}=1")) == .None
+    assert osc2_report(osc2_status("state=idle:app=${"a".repeat(33)}")) == .None
+    assert osc2_report(osc2_status("state=idle:app=${"a".repeat(33)}:app=ok")) == .None
+    assert osc2_report(osc2_status("state=idle:title=${title}")) != .None
+    assert osc2_report(osc2_status("state=idle:title=${title}QUFB")) == .None
+    assert osc2_report(osc2_status("state=idle:msg=${msg}")) != .None
+    assert osc2_report(osc2_status("state=idle:msg=${main}QUFB")) == .None
+    assert osc2_report(osc2_status("state=idle:${"x".repeat(fill)}")) != .None
+    assert osc2_report(osc2_status("state=idle:${"x".repeat(fill + 1)}")) == .None
+    assert osc2_report("\x1b]75;state=idle\x1b\\") == .None
+    assert osc2_report("\x1b]750;state=idle\x1b\\") == .None
+    assert osc2_report("\x1b]75010;state=idle\x1b\\") == .None
+    assert osc2_report("\x1b]7501\x1b\\") == .None
+}
+
+test "osc/parsers/program_status: OSC 7501: no allocator" {
+    let r = osc2_report(osc2_status("state=working:app=cargo"))
+    assert r is .Some(report) && report.state == .Working && report.app == .Some("cargo")
+}

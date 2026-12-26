@@ -1,0 +1,176 @@
+/// Tests of the replies to queries: device attributes, status reports, mode reports, DECRQSS,
+/// XTGETTCAP, XTVERSION and the window size reports.
+namespace tsvt
+
+test "DSR 5 answers that the terminal is operating normally" {
+    let t = test_terminal(5, 2, "\x1b[5n")
+    assert test_replies(mut t) == "\x1b[0n"
+}
+
+test "DSR 6 reports the cursor position as row and column" {
+    let t = test_terminal(5, 3, "ab\x1b[6n")
+    assert test_replies(mut t) == "\x1b[1;3R"
+}
+
+test "DECXCPR reports the cursor position with the page number" {
+    let t = test_terminal(5, 3, "ab\x1b[?6n")
+    assert test_replies(mut t) == "\x1b[?1;3;1R"
+}
+
+test "DA1 answers with the conformance level" {
+    let t = test_terminal(5, 2, "\x1b[c")
+    assert test_replies(mut t) == "\x1b[?62;22c"
+}
+
+test "DA2 answers with the device type and firmware version" {
+    let t = test_terminal(5, 2, "\x1b[>c")
+    assert test_replies(mut t) == "\x1b[>1;0;0c"
+}
+
+test "DECRQM reports a set private mode as 1" {
+    let t = test_terminal(5, 2, "\x1b[?25$$p")
+    assert test_replies(mut t) == "\x1b[?25;1$$y"
+}
+
+test "DECRQM reports a reset private mode as 2" {
+    let t = test_terminal(5, 2, "\x1b[?25l\x1b[?25$$p")
+    assert test_replies(mut t) == "\x1b[?25;2$$y"
+}
+
+test "DECRQM reports a mode the terminal does not know as 0" {
+    let t = test_terminal(5, 2, "\x1b[?9999$$p")
+    assert test_replies(mut t) == "\x1b[?9999;0$$y"
+}
+
+test "DECRQM answers an ANSI mode without the question mark" {
+    let t = test_terminal(5, 2, "\x1b[4$$p")
+    assert test_replies(mut t) == "\x1b[4;2$$y"
+}
+
+test "DECRQM reports the ANSI modes that no terminal implements as permanently reset" {
+    for mode in [1u64, 5, 7, 10, 11, 13, 14, 15, 16, 17, 18, 19] {
+        let t = test_terminal(10, 2, "\x1b[${mode}$$p")
+        assert test_replies(mut t) == "\x1b[${mode};4$$y"
+    }
+    let t = test_terminal(10, 2, "\x1b[3$$p\x1b[?7$$p")
+    assert test_replies(mut t) == "\x1b[3;0$$y\x1b[?7;1$$y"
+}
+
+test "XTQMODKEYS and DECRQSS report the level of modifyOtherKeys" {
+    let t = test_terminal(10, 2, "\x1b[?4m\x1bP$$q>4m\x1b\\")
+    assert test_replies(mut t) == "\x1b[>4;1m\x1bP1$$r>4;1m\x1b\\"
+    // Ghostty takes a colon, too.
+    test_feed(mut t, "\x1b[>4:2m\x1b[?4m\x1b[>4m\x1b[>4;2m\x1b[?4m\x1bP$$q>4m\x1b\\")
+    assert test_replies(mut t) == "\x1b[>4;2m\x1b[>4;2m\x1bP1$$r>4;2m\x1b\\"
+    test_feed(mut t, "\x1b[?m\x1b[?1m\x1b[?4;1m")
+    assert test_replies(mut t) == ""
+    test_feed(mut t, "\x1bP$$q>1m\x1b\\")
+    assert test_replies(mut t) == "\x1bP0$$r\x1b\\"
+}
+
+test "XTVERSION reports the name the host gave" {
+    let t = Terminal.new(Config { cols: 5, rows: 2 })
+    t.host.version.push_str("termsplit 1.0")
+    test_feed(mut t, "\x1b[>q")
+    assert test_replies(mut t) == "\x1bP>|termsplit 1.0\x1b\\"
+}
+
+test "DECRQSS reports the SGR attributes of the pen" {
+    let t = test_terminal(5, 2, "\x1b[1;31m\x1bP$$qm\x1b\\")
+    assert test_replies(mut t) == "\x1bP1$$r0;1;31m\x1b\\"
+}
+
+test "DECRQSS reports the top and bottom margins" {
+    let t = test_terminal(5, 6, "\x1b[2;5r\x1bP$$qr\x1b\\")
+    assert test_replies(mut t) == "\x1bP1$$r2;5r\x1b\\"
+}
+
+test "DECRQSS reports the cursor style" {
+    let t = test_terminal(5, 2, "\x1b[4 q\x1bP$$q q\x1b\\")
+    assert test_replies(mut t) == "\x1bP1$$r4 q\x1b\\"
+}
+
+test "DECRQSS gets no reply for a request longer than any setting" {
+    let t = test_terminal(5, 2, "\x1bP$$qfour\x1b\\")
+    assert test_replies(mut t) == ""
+}
+
+test "XTGETTCAP answers a boolean capability as present" {
+    let t = test_terminal(5, 2, "\x1bP+q616d\x1b\\")
+    assert test_replies(mut t) == "\x1bP1+r616D\x1b\\"
+}
+
+test "XTGETTCAP answers a query of up to 8 KiB" {
+    let t = test_terminal(5, 2, "\x1bP+q${test_repeat("616d;", 1638)}\x1b\\")
+    assert test_replies(mut t).len() > 0
+    test_feed(mut t, "\x1bP+q${test_repeat("616d;", 1639)}\x1b\\")
+    assert test_replies(mut t).len() == 0
+}
+
+test "XTGETTCAP answers TN with the terminal name the host gave" {
+    let t = Terminal.new(Config { cols: 5, rows: 2 })
+    t.host.terminal_name.push_str("xterm-256color")
+    test_feed(mut t, "\x1bP+q544e\x1b\\")
+    assert test_replies(mut t) == "\x1bP1+r544E=787465726D2D323536636F6C6F72\x1b\\"
+}
+
+test "the window size report in characters is answered with rows and columns" {
+    let t = test_terminal(5, 2, "\x1b[18t")
+    assert test_replies(mut t) == "\x1b[8;2;5t"
+}
+
+test "the pixel size reports are not answered while the cell size is unknown" {
+    let t = test_terminal(5, 2, "\x1b[14t\x1b[16t")
+    assert test_replies(mut t) == ""
+}
+
+test "the window size report in pixels uses the cell size the host gave" {
+    let t = Terminal.new(Config { cols: 5, rows: 2 })
+    t.host.cell_width = 8
+    t.host.cell_height = 16
+    test_feed(mut t, "\x1b[14t")
+    assert test_replies(mut t) == "\x1b[4;32;40t"
+}
+
+test "a cell counts as at most 65,535 pixels wide and high" {
+    let t = test_terminal(80, 24, "")
+    t.host.cell_width = 0x1_0000_0010
+    t.host.cell_height = 0xFFFF_FFFF_FFFF_FFFF
+    test_feed(mut t, "\x1b[16t\x1b[14t\x1b[?2048h\x1b_Ga=T,i=1,f=24,s=1,v=1;AAAA\x1b\\")
+    assert test_replies(mut t) == "\x1b[6;65535;65535t\x1b[4;1572840;5242800t\x1b[48;24;80;1572840;5242800t\x1b_Gi=1;OK\x1b\\"
+    let shown = images_test_list(t)
+    assert shown.len() == 1 && shown[0].columns == 1 && shown[0].rows == 1
+}
+
+test "a change of the color scheme is reported once, and only to a program that asked" {
+    let t = test_terminal(10, 2, "")
+    t.set_color_scheme(.Some(.Dark))
+    assert test_replies(mut t) == ""
+    test_feed(mut t, "\x1b[?2031h")
+    let _ = test_replies(mut t)
+    t.set_color_scheme(.Some(.Dark))
+    assert test_replies(mut t) == ""
+    t.set_color_scheme(.Some(.Light))
+    assert test_replies(mut t) == "\x1b[?997;2n"
+    t.set_color_scheme(.None)
+    assert test_replies(mut t) == ""
+}
+
+test "a change of the visibility is reported once, and only to a program that asked" {
+    let t = test_terminal(10, 2, "")
+    t.set_visible(false)
+    assert test_replies(mut t) == ""
+    test_feed(mut t, "\x1b[?2033h")
+    assert test_replies(mut t) == "\x1b[?999;2n"
+    t.set_visible(false)
+    assert test_replies(mut t) == ""
+    t.set_visible(true)
+    assert test_replies(mut t) == "\x1b[?999;1n"
+}
+
+test "DECRQSS reports protection that was turned off as off" {
+    for (input, on) in [("\x1b[1\"q", 1u64), ("\x1b[1\"q\x1b[0\"q", 0), ("\x1b[1\"q\x1b[2\"q", 0), ("\x1b7\x1b[1\"q\x1b8", 0)] {
+        let t = test_terminal(4, 1, "$input\x1bP$$q\"q\x1b\\")
+        assert test_replies(mut t) == "\x1bP1$$r$on\"q\x1b\\"
+    }
+}

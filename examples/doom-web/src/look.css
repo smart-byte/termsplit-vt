@@ -1,0 +1,135 @@
+@font-face {
+  font-family: Geist;
+  src: url("../fonts/Geist-latin-variable.woff2") format("woff2");
+  font-weight: 100 900;
+}
+
+:root {
+  color-scheme: dark;
+  --ground: #000;
+  --surface: #141416;
+  --paper: #f7f3f2;
+  --muted: #bdb7b6;
+  --dim: #948f8e;
+  --line: #ffffff26;
+  --accent: #dc1f3a;
+  --accent-light: #ff5a6e;
+  --ink: #0b0b0d;
+  --mono: ui-monospace, Menlo, Consolas, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--ground);
+  color: var(--paper);
+  font:
+    14px/1.45 Geist,
+    system-ui,
+    sans-serif;
+}
+[hidden] {
+  display: none !important;
+}
+
+a {
+  color: var(--muted);
+  text-decoration-color: #ffffff4d;
+  text-underline-offset: 0.25em;
+}
+a:hover {
+  color: var(--paper);
+  text-decoration-color: currentColor;
+}
+
+button,
+select,
+input {
+  height: 32px;
+  border: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  color: var(--paper);
+  font: inherit;
+}
+button {
+  padding: 0 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+button:hover {
+  background: #ffffff14;
+}
+button[aria-pressed="true"] {
+  border-color: var(--paper);
+  background: var(--paper);
+  color: var(--ink);
+}
+button.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+  font-weight: 565;
+}
+button.primary:hover {
+  border-color: var(--paper);
+  background: var(--paper);
+  color: var(--ink);
+}
+:focus-visible {
+  outline: 2px solid var(--accent-light);
+  outline-offset: 2px;
+}
+
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+/* Choices of which one holds, in one frame. */
+.choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+}
+.choice button {
+  height: 28px;
+  border-color: transparent;
+}
+.choice button[aria-pressed="true"] {
+  border-color: var(--paper);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+/* A picture of the game behind a start screen, 320 by 200 pixels in cells like those of the wall. */
+.scene {
+  --cell: max(100vw / 320, 100vh / 200);
+  background:
+    linear-gradient(transparent 84%, #000000bf 95%),
+    radial-gradient(ellipse max(46vw, 430px) 78vh at center, #000000e0 52%, transparent),
+    linear-gradient(#0009 1px, transparent 1px) calc(50% + var(--cell) / 2)
+      calc(50% + var(--cell) / 2) / var(--cell) var(--cell),
+    linear-gradient(90deg, #0009 1px, transparent 1px) calc(50% + var(--cell) / 2)
+      calc(50% + var(--cell) / 2) / var(--cell) var(--cell),
+    url("../scene.png") center / calc(320 * var(--cell)) calc(200 * var(--cell)) no-repeat;
+  background-color: #000;
+  image-rendering: pixelated;
+}
+/* Cells of whole pixels keep the lines between them even. */
+@supports (width: round(up, 1px, 1px)) {
+  .scene {
+    --cell: round(up, max(100vw / 320, 100vh / 200), 1px);
+  }
+}

@@ -1,0 +1,27 @@
+Subject: [PATCH] wasm: fork() comment names the nommu regions
+
+fork.c said that parent and child share "the pages". What they share is
+the nommu region of each mapping (nommu_dup_vmas() in mm/nommu.c), and
+the comment now says so. Comment only; the code is unchanged.
+
+diff --git a/arch/wasm/mm/fork.c b/arch/wasm/mm/fork.c
+index d852643..6619a8d 100644
+--- a/arch/wasm/mm/fork.c
++++ b/arch/wasm/mm/fork.c
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0
++/* Modified by Smart-Byte GmbH on 2026-12-28. */
+ /*
+  * The memory side of fork().
+  *
+@@ -6,8 +7,8 @@
+  * addresses, and there is no MMU to put other pages there. What makes it
+  * possible anyway is that only one task runs at a time (one CPU, and user
+  * programs run on it too): two processes never look at the same address
+- * at the same moment. So parent and child share the pages (the nommu
+- * regions, see nommu_dup_vmas() in mm/nommu.c), and the kernel keeps one
++ * at the same moment. So parent and child share the nommu regions (see
++ * nommu_dup_vmas() in mm/nommu.c), and the kernel keeps one
+  * copy of the contents per process, exchanging them when it switches to
+  * a process whose contents are not the ones in place:
+  *

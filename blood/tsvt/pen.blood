@@ -1,0 +1,430 @@
+/// The pen: the style, protection and semantic marks of the next written cells.
+///
+/// SGR only edits `Screen.pen`. The cell template is rebuilt when something is printed, so a run of
+/// SGR sequences without text costs no table lookups.
+namespace tsvt
+
+/// A style in two words and its link. SGR codes change it with a few operations on whole words: a load
+/// that needs the bytes of two stores has to wait for both.
+@derive(Copy)
+priv struct Pen {
+    /// Foreground in the low half, background in the high half.
+    colors: u64 = 0
+    /// Underline color in the low half, attributes in the high half.
+    rest: u64 = 0
+    link: u32 = 0
+}
+
+@inline(always)
+priv fn pen_of(s: Style) -> Pen {
+    Pen { colors: s.fg.to_u64() | (s.bg.to_u64() << 32), rest: s.underline.to_u64() | (s.attrs.to_u64() << 32), link: s.link }
+}
+
+@inline(always)
+priv fn pen_style(p: Pen) -> Style {
+    Style {
+        fg: (p.colors & 0xFFFF_FFFF).to_u32()
+        bg: pen_background(p)
+        underline: (p.rest & 0xFFFF_FFFF).to_u32()
+        attrs: (p.rest >> 32).to_u32()
+        link: p.link
+    }
+}
+
+@inline(always)
+priv fn pen_background(p: Pen) -> u32 { (p.colors >> 32).to_u32() }
+
+/// Reasons a run of text cannot take the direct path; zero while none applies.
+priv const PRINT_PEN: u32 = 1
+priv const PRINT_INSERT: u32 = 2
+priv const PRINT_NO_WRAP: u32 = 4
+priv const PRINT_MARGINS: u32 = 8
+priv const PRINT_CHARSET: u32 = 16
+priv const PRINT_STATUS_LINE: u32 = 32
+
+@inline(always)
+priv fn print_flag(mut t: Terminal, flag: u32, on: bool) {
+    t.print_flags = if on { t.print_flags | flag } else { t.print_flags & ~flag }
+}
+
+@inline(always)
+priv fn pen_changed(mut t: Terminal) { t.print_flags |= PRINT_PEN }
+
+@inline
+priv fn marks_set(mut t: Terminal, marks: u64) {
+    t.screen.marks = marks
+    pen_changed(mut t)
+}
+
+/// Rebuilds the template of written cells from the pen.
+@inline
+@overflow(wrap)
+priv fn pen_refresh(mut t: Terminal) {
+    let colors = t.screen.pen.colors
+    let rest = t.screen.pen.rest
+    let word: u32 = if colors & (COLOR_RGB.to_u64() * 0x1_0000_0001) != 0 || (rest << 32) | t.screen.pen.link.to_u64() != 0 {
+        let known = style_table_find(t.styles, colors, rest, t.screen.pen.link)
+        if known != 0 { known } else { style_intern(mut t, pen_style(t.screen.pen)) }
+    } else {
+        style_inline_word(pen_style(Pen { colors, rest }))
+    }
+    t.template = (word.to_u64() << 32) | t.screen.marks
+    t.print_flags &= ~PRINT_PEN
+}
+
+/// The word for `style` in cells of the screen. Frees unused styles first if there may be many.
+@inline(never)
+priv fn style_intern(mut t: Terminal, style: Style) -> u32 {
+    if t.styles.free == 0 && t.styles.items.len() > t.style_limit {
+        styles_collect(mut t)
+        pen_changed(mut t)
+    }
+    t.styles.intern(style)
+}
+
+/// Applies SGR parameters if they are colors and plain numbers of one to three digits. They start at
+/// `from` of `bytes`. Bit `i` of `ends` is set when byte `from + i` follows a parameter. Returns false,
+/// with the pen unchanged, for anything else.
+@inline(never)
+@overflow(wrap)
+priv fn pen_list(mut pen: Pen, bytes: [u8], from: u64, ends: u64) -> bool {
+    // At the index of each end the number before it.
+    let numbers: [u8; 72] = [0; 72]
+    std.simd.u8x16.store(numbers_16(bytes, from), mut numbers, 1)
+    if ends >> 16 != 0 {
+        std.simd.u8x16.store(numbers_16(bytes, from + 16), mut numbers, 17)
+        if ends >> 32 != 0 {
+            std.simd.u8x16.store(numbers_16(bytes, from + 32), mut numbers, 33)
+            std.simd.u8x16.store(numbers_16(bytes, from + 48), mut numbers, 49)
+        }
+    }
+    let changed = pen
+    let left = ends
+    let start: u64 = 0
+    loop {
+        let end = left.trailing_zeros()
+        // One or two digits.
+        if end - start - 1 > 1 { return false }
+        let row = numbers[end].to_u64() * 4
+        if SGR_NUMBERS[row + 1] >> 63 != 0 {
+            changed.colors = (changed.colors & SGR_NUMBERS[row]) | SGR_NUMBERS[row + 2]
+            changed.rest = (changed.rest & SGR_NUMBERS[row + 1]) | SGR_NUMBERS[row + 3]
+            start = end + 1
+            left &= left - 1
+        } else {
+            let kind = std.bytes.load_u32_le(bytes, (from + end) & 63) & 0xFF_FFFF
+            let color: u64 = 0
+            if kind == 0x3B_353B {
+                left &= ~0u64 << (end + 3)
+                let stop = left.trailing_zeros()
+                // One to three digits.
+                if stop - end - 4 > 2 { return false }
+                color = COLOR_PALETTE.to_u64() | numbers[stop].to_u64()
+                start = stop + 1
+                left &= left - 1
+            } else if kind == 0x3B_323B {
+                let shape = TRIPLES[(left >> (end + 3)) & 0xFFF].to_u64()
+                if shape == 0 { return false }
+                color = COLOR_RGB.to_u64() | triple_of(std.simd.u8x16.load_slice(bytes, (from + end + 3) & 63), shape)
+                start = end + (shape >> 5) + 4
+                left &= ~0u64 << start
+            } else { return false }
+            changed.colors = (changed.colors & SGR_NUMBERS[row]) + color * SGR_NUMBERS[row + 2]
+            changed.rest = (changed.rest & SGR_NUMBERS[row + 1]) + color * SGR_NUMBERS[row + 3]
+        }
+        if left == 0 { break }
+    }
+    // Each takes at least two bytes.
+    if start > MAX_PARAMS * 2 && has_too_many(ends) { return false }
+    pen = changed
+    true
+}
+
+/// For the 16 bytes at `from` of `bytes`, which are not the first two, the number that ends at each,
+/// modulo 256. Only right for numbers of up to three digits.
+@inline(always)
+@overflow(wrap)
+priv fn numbers_16(bytes: [u8], from: u64) -> simd<u8, 16> {
+    let zero = std.simd.u8x16.splat(0x30)
+    let ten = std.simd.u8x16.splat(10)
+    let none = std.simd.u8x16.splat(0)
+    let ones = std.simd.u8x16.load_slice(bytes, from) - zero
+    let tens = std.simd.u8x16.load_slice(bytes, from - 1) - zero
+    let hundreds = std.simd.u8x16.load_slice(bytes, from - 2) - zero
+    ones + std.simd.u8x16.select(tens < ten, tens * ten + std.simd.u8x16.select(hundreds < ten, hundreds * std.simd.u8x16.splat(100), none), none)
+}
+
+@cold
+priv fn has_too_many(ends: u64) -> bool { ends.popcount() > MAX_PARAMS }
+
+/// The `length` digits, one to three, at the start of `word`, four bits each.
+@inline(always)
+@overflow(wrap)
+priv fn digits_of(word: u64, length: u64) -> u64 {
+    // The last digit goes to the top, and what follows it goes away.
+    let digits = ((word << (0 - length * 8)) & 0x0F0F_0F0F_0F0F_0F0F) >> 4
+    digits * 0x100_1001 >> 52
+}
+
+/// Three numbers of one to three digits that follow each other in twelve bytes. The index has bit `i`
+/// set when byte `i` is not a digit. The low five bits of an entry are the row of `TRIPLE_ORDERS`, the
+/// others the offset of the byte after the third number. Zero stands for anything else.
+priv const TRIPLES: [u16; 4096] = triples()
+
+@overflow(wrap)
+priv fn triples() -> [u16; 4096] {
+    let table: [u16; 4096] = [0; 4096]
+    for ends in 0..4096 {
+        let left: u64 = ends
+        let start: u64 = 0
+        let row: u64 = 0
+        let valid = true
+        for _ in 0..3 {
+            let length = left.trailing_zeros() - start
+            valid = valid && left != 0 && length - 1 < 3
+            row = row * 3 + length - 1
+            start += length + 1
+            left &= left - 1
+        }
+        if valid { table[ends] = ((row + 1) | ((start - 1) << 5)).to_u16() }
+    }
+    table
+}
+
+/// Where the hundreds, tens and ones of the third, second and first number are, with a fourth byte
+/// after each three. 255 stands for a digit that is not there.
+priv const TRIPLE_ORDERS: [u8; 512] = triple_orders()
+
+@overflow(wrap)
+priv fn triple_orders() -> [u8; 512] {
+    let table: [u8; 512] = [255; 512]
+    for row in 0..27 {
+        let lengths: [u64; 3] = [row / 9 + 1, row / 3 % 3 + 1, row % 3 + 1]
+        let start: u64 = 0
+        for n in 0..3 {
+            for digit in 0..lengths[n] {
+                table[(row + 1) * 16 + (2 - n) * 4 + 3 - lengths[n] + digit] = (start + digit).to_u8()
+            }
+            start += lengths[n] + 1
+        }
+    }
+    table
+}
+
+/// The three numbers of `text`, modulo 256, that `shape` from `TRIPLES` describes. The first is in the
+/// highest byte.
+@inline(always)
+@overflow(wrap)
+priv fn triple_of(text: simd<u8, 16>, shape: u64) -> u64 {
+    let order = std.simd.u8x16.load_slice(TRIPLE_ORDERS, (shape & 31) * 16)
+    let digits = std.simd.u8x16.swizzle(text, order) & std.simd.u8x16.splat(0x0F)
+    let weights = std.simd.u8x16.from_array([100, 10, 1, 0, 100, 10, 1, 0, 100, 10, 1, 0, 0, 0, 0, 0])
+    let numbers: [u8; 16] = [0; 16]
+    std.simd.u32x4.store(std.simd.u8x16.udot(std.simd.u32x4.splat(0), digits, weights), mut numbers, 0)
+    let low = std.simd.u8x16.from_array([0, 4, 8, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255])
+    std.bytes.load_u64_le(std.simd.u8x16.to_array(std.simd.u8x16.swizzle(std.simd.u8x16.load(numbers, 0), low)), 0)
+}
+
+/// What SGR parameters up to 107 do. The digits of one, four bits each, are the index. Four words for
+/// each: the bits of `Pen.colors` and `Pen.rest` to keep, then the bits to set. The top bit is only
+/// clear for those that need more parameters.
+priv const SGR_CODES: [u64; 1056] = sgr_codes()
+
+@overflow(wrap)
+priv fn sgr_codes() -> [u64; 1056] {
+    let table: [u64; 1056] = [0; 1056]
+    for code in 0..108 {
+        let clear_colors: u64 = 0
+        let clear: u32 = 0
+        let colors: u64 = 0
+        let attrs: u32 = 0
+        match code {
+            0 => {
+                clear_colors = ~0
+                clear = ~STYLE_FREE
+            }
+            1 => attrs = ATTR_BOLD
+            2 => attrs = ATTR_FAINT
+            3 => attrs = ATTR_ITALIC
+            4 | 21 => {
+                clear = ATTR_UNDERLINE
+                attrs = if code == 4 { 1u32 << ATTR_UNDERLINE_SHIFT } else { 2u32 << ATTR_UNDERLINE_SHIFT }
+            }
+            5 | 6 => attrs = ATTR_BLINK
+            7 => attrs = ATTR_INVERSE
+            8 => attrs = ATTR_INVISIBLE
+            9 => attrs = ATTR_STRIKETHROUGH
+            22 => clear = ATTR_BOLD | ATTR_FAINT
+            23 => clear = ATTR_ITALIC
+            24 => clear = ATTR_UNDERLINE
+            25 => clear = ATTR_BLINK
+            27 => clear = ATTR_INVERSE
+            28 => clear = ATTR_INVISIBLE
+            29 => clear = ATTR_STRIKETHROUGH
+            38 | 48 | 58 => clear = STYLE_FREE
+            53 => attrs = ATTR_OVERLINE
+            55 => clear = ATTR_OVERLINE
+            _ => {
+                let bright = code >= 90 && code <= 107
+                let base = if bright { code - 82 } else { code - 30 }
+                if (code >= 30 && code <= 39) || (code >= 90 && code <= 97) {
+                    clear_colors = 0xFFFF_FFFF
+                    if code != 39 { colors = COLOR_PALETTE.to_u64() | base }
+                } else if (code >= 40 && code <= 49) || (code >= 100 && code <= 107) {
+                    clear_colors = ~0xFFFF_FFFF
+                    if code != 49 { colors = (COLOR_PALETTE.to_u64() | (base - 10)) << 32 }
+                }
+            }
+        }
+        let rest = ~(clear.to_u64() << 32)
+        if code == 0 || code == 59 { rest &= ~0xFFFF_FFFF }
+        let at = sgr_digits(code) * 4
+        table[at] = ~clear_colors
+        table[at + 1] = rest
+        table[at + 2] = colors
+        table[at + 3] = attrs.to_u64() << 32
+    }
+    table
+}
+
+/// SGR. Bit `i` of `colons` is set when a colon follows parameter `i`.
+@overflow(wrap)
+priv fn pen_apply(mut pen: Pen, params: [u16], colons: u32) {
+    let count = params.len()
+    if count == 0 {
+        pen = Pen { link: pen.link }
+        return
+    }
+    let i: u64 = 0
+    while i < count {
+        let p = params[i]
+        let colon = colons != 0 && (colons >> i.to_u32()) & 1 != 0
+        i += 1
+        if colon && !(p == 4 || p == 38 || p == 48 || p == 58) {
+            i = colon_group_end(colons, i)
+            continue
+        }
+        match p {
+            4 => {
+                if !colon {
+                    pen_underline(mut pen, 1)
+                } else if i < count {
+                    if (colons >> i.to_u32()) & 1 != 0 {
+                        i = colon_group_end(colons, i)
+                    } else {
+                        let style: u32 = params[i].to_u32()
+                        pen_underline(mut pen, if style > 5 { 1 } else { style })
+                        i += 1
+                    }
+                }
+            }
+            38 | 48 | 58 => {
+                let color: u32 = 0
+                i = pen_extended_color(mut color, params, colons, i, colon)
+                if color != 0 { pen_color(mut pen, p.to_u64() / 10, color.to_u64()) }
+            }
+            221 => pen.rest &= ~(ATTR_BOLD.to_u64() << 32)
+            222 => pen.rest &= ~(ATTR_FAINT.to_u64() << 32)
+            _ => { let _ = pen_code(mut pen, sgr_digits(p.to_u64())) }
+        }
+    }
+}
+
+/// The digits of `code`, four bits each.
+@inline
+@overflow(wrap)
+priv fn sgr_digits(code: u64) -> u64 { (code / 100 << 8) | (code / 10 % 10 << 4) | (code % 10) }
+
+/// The rows of `SGR_CODES` for the numbers up to 99. For the three that a color follows, the last two
+/// words are what to multiply it with to get the bits to set.
+priv const SGR_NUMBERS: [u64; 1024] = sgr_numbers()
+
+@overflow(wrap)
+priv fn sgr_numbers() -> [u64; 1024] {
+    let table: [u64; 1024] = [0; 1024]
+    for code in 0..100 {
+        for i in 0..4 { table[code * 4 + i] = SGR_CODES[sgr_digits(code) * 4 + i] }
+    }
+    table[38 * 4] = ~0xFFFF_FFFF
+    table[38 * 4 + 2] = 1
+    table[48 * 4] = 0xFFFF_FFFF
+    table[48 * 4 + 2] = 0x1_0000_0000
+    table[58 * 4 + 1] = ~0u64 << 32 >> 1 & ~0xFFFF_FFFF
+    table[58 * 4 + 3] = 1
+    table
+}
+
+/// Applies an SGR parameter that needs no others, given by its digits. Returns false, with nothing
+/// done, for one that does or that is above 107.
+@inline(always)
+@overflow(wrap)
+priv fn pen_code(mut pen: Pen, digits: u64) -> bool {
+    let at = digits * 4
+    if at >= SGR_CODES.len() || SGR_CODES[at + 1] >> 63 == 0 { return false }
+    pen.colors = (pen.colors & SGR_CODES[at]) | SGR_CODES[at + 2]
+    pen.rest = (pen.rest & SGR_CODES[at + 1]) | SGR_CODES[at + 3]
+    true
+}
+
+/// Sets the color that SGR 38, 48 or 58 stands for; `tens` is the first digit.
+@inline(always)
+@overflow(wrap)
+priv fn pen_color(mut pen: Pen, tens: u64, color: u64) {
+    if tens == 5 {
+        pen.rest = (pen.rest & ~0xFFFF_FFFF) | color
+    } else {
+        let shift = (tens & 4) << 3
+        pen.colors = (pen.colors & ~(0xFFFF_FFFFu64 << shift)) | (color << shift)
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn pen_underline(mut pen: Pen, style: u32) {
+    pen.rest = (pen.rest & ~(ATTR_UNDERLINE.to_u64() << 32)) | (style.to_u64() << (ATTR_UNDERLINE_SHIFT.to_u64() + 32))
+}
+
+/// Index past a run of colon-separated parameters that starts before `i`.
+@overflow(wrap)
+priv fn colon_group_end(colons: u32, i: u64) -> u64 {
+    let end = i
+    while (colons >> end.to_u32()) & 1 != 0 { end += 1 }
+    end + 1
+}
+
+/// The rest of an SGR 38, 48 or 58 whose selector is `params[i]`. Returns the next index. `color` stays
+/// as it is when there is none.
+@inline
+@overflow(wrap)
+priv fn pen_extended_color(mut color: u32, params: [u16], colons: u32, i: u64, colon: bool) -> u64 {
+    // After a colon only what further colons join belongs to the color, and none of it is an attribute.
+    let end = if colon { colon_group_end(colons, i) } else { i }
+    let count = if colon { end } else { params.len() }
+    if i >= count { return i }
+    if params[i] == 5 {
+        if i + 1 >= count { return end }
+        color = COLOR_PALETTE | (params[i + 1].to_u32() & 0xFF)
+        return std.num.max(i + 2, end)
+    }
+    if params[i] != 2 || i + 3 >= count { return end }
+    let first = i + 1
+    if colon {
+        // `38:2:r:g:b`, or `38:2:space:r:g:b` with a color space that is ignored.
+        if end == i + 5 { first = i + 2 } else if end != i + 4 { return end }
+    }
+    color = COLOR_RGB
+        | ((params[first].to_u32() & 0xFF) << 16)
+        | ((params[first + 1].to_u32() & 0xFF) << 8)
+        | (params[first + 2].to_u32() & 0xFF)
+    first + 3
+}
+
+/// DECSCA, SPA and EPA. Switching protection off keeps the standard that was used last.
+priv fn protection_set(mut t: Terminal, mode: u8) {
+    if mode == PROTECT_OFF {
+        marks_set(mut t, t.screen.marks & ~CELL_PROTECTED)
+    } else {
+        t.screen.protection = mode
+        marks_set(mut t, t.screen.marks | CELL_PROTECTED)
+    }
+}

@@ -1,0 +1,101 @@
+/// Translated from Ghostty terminal/osc/parsers/color.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "osc/parsers/color: OSC 4: empty param" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]4;;\x07")
+    assert replies(mut t).len() == 0
+    assert events(mut t).len() == 0
+    assert t.palette(0) == tsvt.color_default_palette()[0]
+}
+
+test "osc/parsers/color: OSC color indexes reject digit separators" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]4;1;red;0_3;blue;2;green\x07")
+    assert t.palette(1) == tsvt.Rgb { r: 255, g: 0, b: 0 }
+    assert t.palette(2) == tsvt.color_default_palette()[2]
+    assert t.palette(3) == tsvt.color_default_palette()[3]
+    let u = terminal(80, 24)
+    feed(mut u, "\x1b]4;1;red;2;blue;3;green\x07\x1b]104;1;0_3;2\x07")
+    assert u.palette(1) == tsvt.color_default_palette()[1]
+    assert u.palette(2) == tsvt.color_default_palette()[2]
+    assert u.palette(3) == tsvt.Rgb { r: 0, g: 255, b: 0 }
+}
+
+test "osc/parsers/color: OSC 4:" {
+    for idx in 0..255 {
+        let t = terminal(80, 24)
+        feed(mut t, osc1_palette_seq(idx, ";red\x07"))
+        assert t.palette(idx.to_u8()) == tsvt.Rgb { r: 255, g: 0, b: 0 }
+        feed(mut t, osc1_palette_seq(idx, ";blue;\x07"))
+        assert t.palette(idx.to_u8()) == tsvt.Rgb { r: 0, g: 0, b: 255 }
+        feed(mut t, osc1_palette_seq(idx, ";red \x07"))
+        assert t.palette(idx.to_u8()) == tsvt.Rgb { r: 255, g: 0, b: 0 }
+        feed(mut t, osc1_palette_seq(idx, ";?\x07"))
+        assert replies(mut t).starts_with(osc1_palette_seq(idx, ";rgb:"))
+    }
+}
+
+test "osc/parsers/color: OSC 4: multiple requests" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]4;0;red;1;blue\x07")
+    assert t.palette(0) == tsvt.Rgb { r: 255, g: 0, b: 0 }
+    assert t.palette(1) == tsvt.Rgb { r: 0, g: 0, b: 255 }
+    feed(mut t, "\x1b]4;0;red;0;blue\x07")
+    assert t.palette(0) == tsvt.Rgb { r: 0, g: 0, b: 255 }
+}
+
+test "osc/parsers/color: OSC 104:" {
+    for idx in 0..255 {
+        let t = terminal(80, 24)
+        feed(mut t, osc1_palette_seq(idx, ";red\x07"))
+        feed(mut t, osc1_reset_seq(idx))
+        assert t.palette(idx.to_u8()) == tsvt.color_default_palette()[idx.to_u8()]
+    }
+}
+
+test "osc/parsers/color: OSC 104: empty index" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]4;0;red;1;blue\x07\x1b]104;0;;1\x07")
+    assert t.palette(0) == tsvt.color_default_palette()[0]
+    assert t.palette(1) == tsvt.color_default_palette()[1]
+}
+
+test "osc/parsers/color: OSC 104: invalid index" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]4;1;blue\x07\x1b]104;ffff;1\x07")
+    assert t.palette(1) == tsvt.color_default_palette()[1]
+}
+
+test "osc/parsers/color: OSC 104: reset all" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]4;5;red\x07\x1b]104\x07")
+    assert t.palette(5) == tsvt.color_default_palette()[5]
+}
+
+test "osc/parsers/color: OSC 10: OSC 11: OSC 12: OSC: 13: OSC 14: OSC 15: OSC: 16: OSC 17: OSC 18: OSC 19: dynamic" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]10;red\x07")
+    assert t.color(tsvt.ColorSlot.Foreground) == .Some(tsvt.Rgb { r: 255, g: 0, b: 0 })
+    feed(mut t, "\x1b]11;red\x07")
+    assert t.color(tsvt.ColorSlot.Background) == .Some(tsvt.Rgb { r: 255, g: 0, b: 0 })
+    feed(mut t, "\x1b]12;red\x07")
+    assert t.color(tsvt.ColorSlot.Cursor) == .Some(tsvt.Rgb { r: 255, g: 0, b: 0 })
+}
+
+test "osc/parsers/color: OSC 10: OSC 11: OSC 12: OSC: 13: OSC 14: OSC 15: OSC: 16: OSC 17: OSC 18: OSC 19: dynamic multiple" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]11;red;blue\x07")
+    assert t.color(tsvt.ColorSlot.Background) == .Some(tsvt.Rgb { r: 255, g: 0, b: 0 })
+    assert t.color(tsvt.ColorSlot.Cursor) == .Some(tsvt.Rgb { r: 0, g: 0, b: 255 })
+}
+
+test "osc/parsers/color: OSC 110: OSC 111: OSC 112: OSC: 113: OSC 114: OSC 115: OSC: 116: OSC 117: OSC 118: OSC 119: reset dynamic" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]10;red\x07\x1b]110\x07")
+    assert t.color(tsvt.ColorSlot.Foreground) == .None
+    feed(mut t, "\x1b]10;red\x07\x1b]110;\x07")
+    assert t.color(tsvt.ColorSlot.Foreground) == .None
+    feed(mut t, "\x1b]10;red\x07\x1b]110 \x07")
+    assert t.color(tsvt.ColorSlot.Foreground) == .Some(tsvt.Rgb { r: 255, g: 0, b: 0 })
+}

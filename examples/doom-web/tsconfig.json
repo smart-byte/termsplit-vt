@@ -1,0 +1,18 @@
+{
+  "compilerOptions": {
+    "target": "es2022",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "lib": ["es2024", "dom", "dom.iterable", "webworker"],
+    "types": ["types"],
+    "typeRoots": ["../../packages/terminal/node_modules/@webgpu"],
+    "paths": {
+      "@termsplit/terminal/surface": ["../../packages/terminal/lib/surface.ts"],
+      "@termsplit/terminal/wasm": ["../../packages/terminal/lib/wasm.ts"]
+    }
+  },
+  "include": ["src/**/*.ts", "src/doom-assets.d.ts"]
+}

@@ -1,0 +1,1551 @@
+/// Translated from Ghostty terminal/stream_terminal.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "stream_terminal: resize clears synchronized output on unchanged cell dimensions" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[?2026h")
+    t.host.cell_width = 9
+    t.host.cell_height = 18
+    t.resize(80, 24)
+    assert !t.has_mode(tsvt.MODE_SYNC)
+    feed(mut t, "\x1b[14t")
+    assert replies(mut t) == "\x1b[4;432;720t"
+}
+
+test "stream_terminal: resize reports mode 2048 geometry" {
+    let t = terminal(80, 24)
+    t.host.cell_width = 9
+    t.host.cell_height = 18
+    feed(mut t, "\x1b[?2048h")
+    let _ = replies(mut t)
+    t.resize(100, 40)
+    assert replies(mut t) == "\x1b[48;40;100;720;900t"
+}
+
+test "stream_terminal: resize suppresses mode 2048 reports" {
+    let t = terminal(80, 24)
+    t.host.cell_width = 9
+    t.host.cell_height = 18
+    t.resize(80, 24)
+    assert replies(mut t) == ""
+    feed(mut t, "\x1b[?2048h")
+    let _ = replies(mut t)
+    t.host.cell_width = 0
+    t.resize(80, 24)
+    assert replies(mut t) == "\x1b[48;24;80;0;0t"
+}
+
+test "stream_terminal: resize effects do not change canonical terminal state" {
+    let a = terminal(10, 5)
+    let b = terminal(10, 5)
+    stream_report_mode(mut a)
+    stream_report_mode(mut b)
+    a.resize(20, 10)
+    b.resize(20, 10)
+    assert a.cols() == 20 && a.rows() == 10 && b.cols() == 20 && b.rows() == 10
+    assert a.has_mode(tsvt.MODE_REPORT_SIZE) && b.has_mode(tsvt.MODE_REPORT_SIZE)
+    assert replies(mut a) == replies(mut b)
+    feed(mut a, "\x1b[14t")
+    feed(mut b, "\x1b[14t")
+    assert replies(mut a) == "\x1b[4;180;180t"
+    assert replies(mut b) == "\x1b[4;180;180t"
+}
+
+test "stream_terminal: basic print" {
+    let t = terminal(10, 10)
+    feed(mut t, "Hello")
+    assert t.cursor().x == 5 && t.cursor().y == 0
+    assert stream_plain(t) == "Hello"
+}
+
+test "stream_terminal: cursor movement" {
+    let t = terminal(10, 10)
+    feed(mut t, "Hello\x1b[1;1H")
+    assert t.cursor().x == 0 && t.cursor().y == 0
+    feed(mut t, "\x1b[2;3H")
+    assert t.cursor().x == 2 && t.cursor().y == 1
+}
+
+test "stream_terminal: erase operations" {
+    let t = terminal(20, 10)
+    feed(mut t, "Hello World")
+    assert t.cursor().x == 11 && t.cursor().y == 0
+    feed(mut t, "\x1b[1;6H\x1b[K")
+    assert stream_plain(t) == "Hello"
+}
+
+test "stream_terminal: tabs" {
+    let t = terminal(80, 10)
+    feed(mut t, "A\tB")
+    assert t.cursor().x == 9
+    assert stream_plain(t) == "A       B"
+}
+
+test "stream_terminal: modes" {
+    let t = terminal(80, 24)
+    assert t.has_mode(tsvt.MODE_WRAPAROUND)
+    feed(mut t, "\x1b[?7l")
+    assert !t.has_mode(tsvt.MODE_WRAPAROUND)
+    feed(mut t, "\x1b[?7h")
+    assert t.has_mode(tsvt.MODE_WRAPAROUND)
+}
+
+test "stream_terminal: charsets" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b(0`")
+    assert stream_plain(t) == "◆"
+}
+
+test "stream_terminal: alt screen" {
+    let t = terminal(10, 5)
+    feed(mut t, "Primary")
+    assert !t.is_alternate()
+    feed(mut t, "\x1b[?1049h")
+    assert t.is_alternate()
+    feed(mut t, "Alt")
+    feed(mut t, "\x1b[?1049l")
+    assert !t.is_alternate()
+    assert stream_plain(t) == "Primary"
+}
+
+test "stream_terminal: cursor save and restore" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[10;15H")
+    assert t.cursor().x == 14 && t.cursor().y == 9
+    feed(mut t, "\x1b7\x1b[1;1H")
+    assert t.cursor().x == 0 && t.cursor().y == 0
+    feed(mut t, "\x1b8")
+    assert t.cursor().x == 14 && t.cursor().y == 9
+}
+
+test "stream_terminal: attributes" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[1mBold\x1b[0m")
+    assert stream_plain(t) == "Bold"
+}
+
+test "stream_terminal: SGR with several attributes interns one style" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[31mA")
+    feed(mut t, "\x1b[0;1;3;4;38;2;10;20;30;48;5;200mBC")
+    let want = tsvt.Style { fg: tsvt.COLOR_RGB | 0x0A141E, bg: tsvt.COLOR_PALETTE | 200, attrs: tsvt.ATTR_BOLD | tsvt.ATTR_ITALIC | 0x100 }
+    assert style_at(t, active_at(t, 1, 0)) == want
+    assert style_at(t, active_at(t, 2, 0)) == want
+    assert style_at(t, active_at(t, 0, 0)) == tsvt.Style { fg: tsvt.COLOR_PALETTE | 1 }
+    feed(mut t, "\x1b[0;1;3;4;38;2;10;20;30;48;5;200mE")
+    assert style_at(t, active_at(t, 3, 0)) == want
+    feed(mut t, "\x1b[1;0mD")
+    assert style_at(t, active_at(t, 4, 0)) == tsvt.Style {}
+}
+
+test "stream_terminal: DECRQSS responses" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[1m\x1bP$$qm\x1b\\")
+    assert replies(mut t) == "\x1bP1$$r0;1m\x1b\\"
+    feed(mut t, "\x1b[0;53m\x1bP$$qm\x1b\\")
+    assert replies(mut t) == "\x1bP1$$r0;53m\x1b\\"
+    feed(mut t, "\x1b[0;1;3;4:3;38;5;100;48;2;1;2;3m\x1bP$$qm\x1b\\")
+    assert replies(mut t) == "\x1bP1$$r0;1;3;4:3;38:5:100;48:2::1:2:3m\x1b\\"
+    feed(mut t, "\x1b[0;53m")
+    feed(mut t, "\x1bP$$qfoob\x1b\\")
+    assert replies(mut t) == ""
+    feed(mut t, "\x1bP$$qm\x1b\\")
+    assert replies(mut t) == "\x1bP1$$r0;53m\x1b\\"
+}
+
+test "stream_terminal: XTGETTCAP responses" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1bP+q436F\x1b\\")
+    assert replies(mut t) == "\x1bP1+r436F=323536\x1b\\"
+    feed(mut t, "\x1bP+q616D\x1b\\")
+    assert replies(mut t) == "\x1bP1+r616D\x1b\\"
+    feed(mut t, "\x1bP+q616d;436f\x1b\\")
+    assert replies(mut t) == "\x1bP1+r616D\x1b\\\x1bP1+r436F=323536\x1b\\"
+    feed(mut t, "\x1bP+qWHO;5;GG\x1b\\")
+    assert replies(mut t) == ""
+}
+
+test "stream_terminal: XTGETTCAP TN responses" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1bP+q544E\x1b\\")
+    assert replies(mut t) == ""
+    stream_set_name(mut t, "xterm-256color")
+    feed(mut t, "\x1bP+q544E\x1b\\")
+    assert replies(mut t) == "\x1bP1+r544E=787465726D2D323536636F6C6F72\x1b\\"
+    stream_set_name(mut t, times("a", 128))
+    feed(mut t, "\x1bP+q544E\x1b\\")
+    let hex_name = times("61", 128)
+    assert replies(mut t) == "\x1bP1+r544E=${hex_name}\x1b\\"
+    stream_set_name(mut t, "")
+    feed(mut t, "\x1bP+q544E;436F\x1b\\")
+    assert replies(mut t) == "\x1bP1+r436F=323536\x1b\\"
+    stream_set_name(mut t, times("a", 129))
+    feed(mut t, "\x1bP+q544E\x1b\\")
+    assert replies(mut t) == ""
+}
+
+test "stream_terminal: DECALN screen alignment" {
+    let t = terminal(10, 3)
+    feed(mut t, "\x1b#8")
+    assert stream_plain(t) == "EEEEEEEEEE\nEEEEEEEEEE\nEEEEEEEEEE"
+    assert t.cursor().x == 0 && t.cursor().y == 0
+}
+
+test "stream_terminal: full reset" {
+    let t = terminal(80, 24)
+    feed(mut t, "Hello")
+    feed(mut t, "\x1b[10;20H")
+    feed(mut t, "\x1b[5;20r")
+    feed(mut t, "\x1b[?7l")
+    feed(mut t, "\x1b_25a1;r;cp=e0a0;AAAAAAAAAAAAAA==\x1b\\")
+    assert stream_glyph(t, 0xE0A0)
+    feed(mut t, "\x1bc")
+    assert t.cursor().x == 0 && t.cursor().y == 0
+    assert t.has_mode(tsvt.MODE_WRAPAROUND)
+    assert !stream_glyph(t, 0xE0A0)
+}
+
+test "stream_terminal: glyph protocol APC with write_pty callback" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b_25a1;s\x1b\\")
+    assert replies(mut t) == "\x1b_25a1;s;fmt=glyf\x1b\\"
+    feed(mut t, "\x1b_25a1;r;cp=e0a0;AAAAAAAAAAAAAA==\x1b\\")
+    assert replies(mut t) == "\x1b_25a1;r;cp=e0a0;status=0\x1b\\"
+    assert stream_glyph(t, 0xE0A0)
+}
+
+test "stream_terminal: ignores query actions" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[c")
+    feed(mut t, "\x1b[5n")
+    feed(mut t, "\x1b[6n")
+    feed(mut t, "\x1b]4;0;?\x1b\\")
+    feed(mut t, "\x1b]21;foreground=?\x1b\\")
+    feed(mut t, "\x1b]52;c;%%%invalid-base64%%%\x1b\\")
+    feed(mut t, "\x1b_Ga=p,i=999\x1b\\")
+    feed(mut t, "\x1b_25a1;r;cp=41;%%%invalid%%%\x1b\\")
+    feed(mut t, "Test")
+    assert stream_plain(t) == "Test"
+}
+
+test "stream_terminal: OSC 4 set and reset palette" {
+    let t = terminal(10, 10)
+    feed(mut t, "\x1b]4;0;rgb:ff/00/00\x1b\\")
+    assert t.palette(0) == tsvt.Rgb { r: 0xff, g: 0x00, b: 0x00 }
+    feed(mut t, "\x1b]104;0\x1b\\")
+    assert t.palette(0) == tsvt.color_default_palette()[0]
+}
+
+test "stream_terminal: OSC 104 reset all palette colors" {
+    let t = terminal(10, 10)
+    feed(mut t, "\x1b]4;0;rgb:ff/00/00\x1b\\")
+    feed(mut t, "\x1b]4;1;rgb:00/ff/00\x1b\\")
+    feed(mut t, "\x1b]4;2;rgb:00/00/ff\x1b\\")
+    feed(mut t, "\x1b]104\x1b\\")
+    let defaults = tsvt.color_default_palette()
+    assert t.palette(0) == defaults[0] && t.palette(1) == defaults[1] && t.palette(2) == defaults[2]
+}
+
+test "stream_terminal: OSC 10 set and reset foreground color" {
+    let t = terminal(10, 10)
+    assert t.color(tsvt.ColorSlot.Foreground).is_none()
+    feed(mut t, "\x1b]10;rgb:ff/00/00\x1b\\")
+    assert t.color(tsvt.ColorSlot.Foreground) is .Some(c) && c == tsvt.Rgb { r: 0xff, g: 0x00, b: 0x00 }
+    feed(mut t, "\x1b]110\x1b\\")
+    assert t.color(tsvt.ColorSlot.Foreground).is_none()
+}
+
+test "stream_terminal: OSC 11 set and reset background color" {
+    let t = terminal(10, 10)
+    let default = tsvt.Rgb { r: 0x10, g: 0x20, b: 0x30 }
+    t.set_default_color(tsvt.ColorSlot.Background, default)
+    feed(mut t, "\x1b]11;rgb:00/ff/00\x1b\\")
+    assert t.color(tsvt.ColorSlot.Background) is .Some(c) && c == tsvt.Rgb { r: 0x00, g: 0xff, b: 0x00 }
+    feed(mut t, "\x1b]111\x1b\\")
+    assert t.color(tsvt.ColorSlot.Background) is .Some(c) && c == default
+    assert t.replaced_color(tsvt.ColorSlot.Background).is_none()
+    let updated = tsvt.Rgb { r: 0x40, g: 0x50, b: 0x60 }
+    t.set_default_color(tsvt.ColorSlot.Background, updated)
+    assert t.color(tsvt.ColorSlot.Background) is .Some(c) && c == updated
+}
+
+test "stream_terminal: OSC 12 set and reset cursor color" {
+    let t = terminal(10, 10)
+    feed(mut t, "\x1b]12;rgb:00/00/ff\x1b\\")
+    assert t.color(tsvt.ColorSlot.Cursor) is .Some(c) && c == tsvt.Rgb { r: 0x00, g: 0x00, b: 0xff }
+    feed(mut t, "\x1b]112\x1b\\")
+}
+
+test "stream_terminal: OSC color query responses" {
+    let t = terminal(10, 10)
+    feed(mut t, "\x1b]10;?\x1b\\")
+    assert replies(mut t) == ""
+    feed(mut t, "\x1b]11;?\x1b\\")
+    assert replies(mut t) == ""
+    feed(mut t, "\x1b]4;2;rgb:12/34/56;2;?\x1b\\")
+    assert replies(mut t) == "\x1b]4;2;rgb:1212/3434/5656\x1b\\"
+    feed(mut t, "\x1b]10;rgb:01/02/03\x1b\\")
+    feed(mut t, "\x1b]11;rgb:04/05/06\x1b\\")
+    feed(mut t, "\x1b]12;rgb:07/08/09\x1b\\")
+    feed(mut t, "\x1b]10;?;?;?\x1b\\")
+    assert replies(mut t) == "\x1b]10;rgb:0101/0202/0303\x1b\\\x1b]11;rgb:0404/0505/0606\x1b\\\x1b]12;rgb:0707/0808/0909\x1b\\"
+    feed(mut t, "\x1b]112\x1b\\")
+    feed(mut t, "\x1b]12;?\x07")
+    assert replies(mut t) == "\x1b]12;rgb:0101/0202/0303\x07"
+}
+
+test "stream_terminal: kitty color protocol set palette" {
+    let t = terminal(10, 10)
+    feed(mut t, "\x1b]21;5=rgb:ff/00/ff\x1b\\")
+    assert t.palette(5) == tsvt.Rgb { r: 0xff, g: 0x00, b: 0xff }
+}
+
+test "stream_terminal: kitty color protocol reset palette" {
+    let t = terminal(10, 10)
+    let original = tsvt.color_default_palette()[7]
+    feed(mut t, "\x1b]21;7=rgb:aa/bb/cc\x1b\\")
+    assert t.palette(7) == tsvt.Rgb { r: 0xaa, g: 0xbb, b: 0xcc }
+    feed(mut t, "\x1b]21;7=\x1b\\")
+    assert t.palette(7) == original
+}
+
+test "stream_terminal: kitty color protocol set foreground" {
+    let t = terminal(10, 10)
+    feed(mut t, "\x1b]21;foreground=rgb:12/34/56\x1b\\")
+    assert t.color(tsvt.ColorSlot.Foreground) is .Some(c) && c == tsvt.Rgb { r: 0x12, g: 0x34, b: 0x56 }
+}
+
+test "stream_terminal: kitty color protocol set background" {
+    let t = terminal(10, 10)
+    feed(mut t, "\x1b]21;background=rgb:78/9a/bc\x1b\\")
+    assert t.color(tsvt.ColorSlot.Background) is .Some(c) && c == tsvt.Rgb { r: 0x78, g: 0x9a, b: 0xbc }
+}
+
+test "stream_terminal: kitty color protocol set cursor" {
+    let t = terminal(10, 10)
+    feed(mut t, "\x1b]21;cursor=rgb:de/f0/12\x1b\\")
+    assert t.color(tsvt.ColorSlot.Cursor) is .Some(c) && c == tsvt.Rgb { r: 0xde, g: 0xf0, b: 0x12 }
+}
+
+test "stream_terminal: kitty color protocol reset foreground" {
+    let t = terminal(10, 10)
+    feed(mut t, "\x1b]21;foreground=rgb:11/22/33\x1b\\")
+    assert t.color(tsvt.ColorSlot.Foreground).is_some()
+    feed(mut t, "\x1b]21;foreground=\x1b\\")
+    assert t.color(tsvt.ColorSlot.Foreground).is_none()
+}
+
+test "stream_terminal: kitty color protocol query responses" {
+    let t = terminal(10, 10)
+    feed(mut t, "\x1b]21;background=?\x1b\\")
+    assert replies(mut t) == "\x1b]21;background=\x1b\\"
+    feed(mut t, "\x1b]21;foreground=rgb:12/34/56;2=rgb:aa/bb/cc\x1b\\")
+    feed(mut t, "\x1b]21;foreground=?;background=?;2=?\x1b\\")
+    assert replies(mut t) == "\x1b]21;foreground=rgb:12/34/56;background=;2=rgb:aa/bb/cc\x1b\\"
+}
+
+test "stream_terminal: semantic prompt fresh line" {
+    let t = terminal(10, 10)
+    feed(mut t, "Hello")
+    feed(mut t, "\x1b]133;L\x07")
+    assert t.cursor().x == 0 && t.cursor().y == 1
+}
+
+test "stream_terminal: semantic prompt fresh line new prompt" {
+    let t = terminal(10, 10)
+    feed(mut t, "Hello")
+    feed(mut t, "\x1b]133;A\x07")
+    assert t.cursor().x == 0 && t.cursor().y == 1
+    assert stream_next_semantic(mut t) == tsvt.SEMANTIC_PROMPT
+    feed(mut t, "prompt$$ ")
+    feed(mut t, "\x1b]133;A;redraw=1\x07")
+}
+
+test "stream_terminal: semantic prompt end of input, then start output" {
+    let t = terminal(10, 10)
+    feed(mut t, "Hello")
+    feed(mut t, "\x1b]133;A\x07")
+    feed(mut t, "prompt$$ ")
+    feed(mut t, "\x1b]133;B\x07")
+    assert stream_next_semantic(mut t) == tsvt.SEMANTIC_INPUT
+    feed(mut t, "\x1b]133;C\x07")
+    assert stream_next_semantic(mut t) == 0
+}
+
+test "stream_terminal: semantic prompt prompt_start" {
+    let t = terminal(10, 10)
+    feed(mut t, "Hello")
+    feed(mut t, "\x1b]133;P\x07")
+    assert t.cursor().x == 5 && t.cursor().y == 0
+    assert stream_next_semantic(mut t) == tsvt.SEMANTIC_PROMPT
+}
+
+test "stream_terminal: semantic prompt new_command" {
+    let t = terminal(10, 10)
+    feed(mut t, "Hello")
+    feed(mut t, "\x1b]133;N\x07")
+    assert t.cursor().x == 0 && t.cursor().y == 1
+    assert stream_next_semantic(mut t) == tsvt.SEMANTIC_PROMPT
+}
+
+test "stream_terminal: semantic prompt new_command at column zero" {
+    let t = terminal(10, 10)
+    feed(mut t, "\x1b]133;N\x07")
+    assert t.cursor().x == 0 && t.cursor().y == 0
+    assert stream_next_semantic(mut t) == tsvt.SEMANTIC_PROMPT
+}
+
+test "stream_terminal: semantic prompt end_prompt_start_input_terminate_eol clears on linefeed" {
+    let t = terminal(10, 10)
+    feed(mut t, "\x1b]133;I\x07")
+    assert stream_next_semantic(mut t) == tsvt.SEMANTIC_INPUT
+    feed(mut t, "\n")
+    assert stream_next_semantic(mut t) == 0
+}
+
+test "stream_terminal: bell effect callback" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x07AfterBell")
+    assert stream_plain(t) == "AfterBell"
+    let _ = events(mut t)
+    feed(mut t, "\x1bc")
+    let _ = events(mut t)
+    feed(mut t, "\x07")
+    let e = events(mut t)
+    assert e.len() == 1 && e[0] is .Bell
+    feed(mut t, "\x07\x07")
+    assert events(mut t).len() == 2
+}
+
+test "stream_terminal: desktop_notification effect callback" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B]9;Ignored\x1B\\AfterNotification")
+    assert stream_plain(t) == "AfterNotification"
+    let _ = events(mut t)
+    feed(mut t, "\x1bc")
+    let _ = events(mut t)
+    let first = stream_feed_events(mut t, "\x1B]9;Build ")
+    assert first.len() == 0
+    let second = stream_feed_events(mut t, "complete\x1B\\")
+    assert second.len() == 1
+    assert second[0] is .Notification { title, body } && title.len() == 0 && std.text.from_utf8_lossy(body.view_of()) == "Build complete"
+    let third = stream_feed_events(mut t, "\x1B]777;notify;Codex;Needs attention\x07")
+    assert third.len() == 1
+    assert third[0] is .Notification { title, body } && std.text.from_utf8_lossy(title.view_of()) == "Codex" && std.text.from_utf8_lossy(body.view_of()) == "Needs attention"
+}
+
+test "stream_terminal: resize_window effect callback" {
+    let t = terminal(80, 24)
+    let first = stream_feed_events(mut t, "\x1b[8;30;100t")
+    assert first.len() == 1 && first[0] is .ResizeRequest { cols: 100, rows: 30 }
+    let second = stream_feed_events(mut t, "\x1b[8;;120t")
+    assert second.len() == 1 && second[0] is .ResizeRequest { cols: 120, rows: 0 }
+    assert t.cols() == 80 && t.rows() == 24
+}
+
+test "stream_terminal: resize_window without effect" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[8;30;100t")
+    assert t.cols() == 80 && t.rows() == 24
+}
+
+test "stream_terminal: DECCOLM resized by the effect lays out the rest of the write" {
+    let t = terminal(5, 3)
+    stream_feed_resizing(mut t, "\x1b[?40h\x1b[?3h\x1b[1;132HX")
+    assert t.cols() == 132
+    assert t.cursor().x == 131
+    stream_feed_resizing(mut t, "\x1bc")
+    assert t.cols() == 80
+}
+
+test "stream_terminal: DECCOLM without resize_window effect" {
+    let t = terminal(5, 3)
+    feed(mut t, "old\r\ntext\x1b[?40h\x1b[?3h123456")
+    assert stream_plain(t) == "12345\n6"
+}
+
+test "stream_terminal: progress_report effect callback" {
+    let t = terminal(80, 24)
+    let a = stream_split_events(mut t, "\x1B]9;4;0;\x1B\\")
+    assert a.len() == 1 && a[0] is .Progress { state: 0, value: .None }
+    let b = stream_split_events(mut t, "\x1B]9;4;1;42\x07")
+    assert b.len() == 1 && b[0] is .Progress { state: 1, value: .Some(42) }
+    let c = stream_split_events(mut t, "\x1B]9;4;2;7\x1B\\")
+    assert c.len() == 1 && c[0] is .Progress { state: 2, value: .Some(7) }
+    let d = stream_split_events(mut t, "\x1B]9;4;3\x1B\\")
+    assert d.len() == 1 && d[0] is .Progress { state: 3, value: .None }
+    let e = stream_split_events(mut t, "\x1B]9;4;4;75\x1B\\")
+    assert e.len() == 1 && e[0] is .Progress { state: 4, value: .Some(75) }
+    let f = stream_feed_events(mut t, "\x1B]9;4;1;50\x1B\\")
+    assert f.len() == 1 && f[0] is .Progress { state: 1, value: .Some(50) }
+    let g = stream_feed_events(mut t, "\x1Bc")
+    assert g.len() == 1 && g[0] is .Reset
+}
+
+test "stream_terminal: program_status effect callback" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B]7501;?\x1B\\\x1B]7501;state=idle\x1B\\")
+    assert replies(mut t) == ""
+    let _ = events(mut t)
+    t.host.program_status = true
+    feed(mut t, "\x1B]7501;?\x1B\\")
+    assert replies(mut t) == "\x1B]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1B\\"
+    feed(mut t, "\x1B]7501;?\x07")
+    assert replies(mut t) == "\x1B]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x07"
+    let a = stream_feed_events(mut t, "\x1B]7501;state=working:id=sync:msg=U3lu")
+    assert a.len() == 0
+    let b = stream_feed_events(mut t, "Y2luZyBwaG90b3M=\x1B\\")
+    assert b.len() == 1
+    assert b[0] is .Program(r) && r.state == tsvt.ProgramState.Working && r.id == .Some("sync") && r.msg == .Some("Syncing photos")
+    let c = stream_feed_events(mut t, "\x1Bc")
+    assert c.len() == 1 && c[0] is .Reset
+    assert replies(mut t) == ""
+}
+
+test "stream_terminal: semantic_prompt effect callback" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B]133;C;cmdline_url=ls\x1B\\")
+    let _ = events(mut t)
+    let a = stream_feed_events(mut t, "abc\x1B]133;A\x07")
+    assert a.len() == 1 && a[0] is .Prompt(p) && p.mark == .PromptStart && stream_prompt_kind(p) == .Initial
+    assert t.cursor().x == 0
+    let b = stream_feed_events(mut t, "\x1B]133;P;k=r\x07")
+    assert b.len() == 1 && b[0] is .Prompt(p) && p.mark == .PromptStart && stream_prompt_kind(p) == .Right
+    let c = stream_feed_events(mut t, "\x1B]133;P;k=c\x07")
+    assert c.len() == 1 && c[0] is .Prompt(p) && stream_prompt_kind(p) == .Continuation
+    let d = stream_feed_events(mut t, "\x1B]133;P;k=s\x07")
+    assert d.len() == 1 && d[0] is .Prompt(p) && stream_prompt_kind(p) == .Secondary
+    let e = stream_feed_events(mut t, "\x1B]133;P;k=x\x07")
+    assert e.len() == 1 && e[0] is .Prompt(p) && stream_prompt_kind(p) == .Initial
+    let f = stream_feed_events(mut t, "\x1B]133;N\x07")
+    assert f.len() == 1 && f[0] is .Prompt(p) && p.mark == .PromptStart && stream_prompt_kind(p) == .Initial
+    let g = stream_feed_events(mut t, "\x1B]133;B\x07")
+    assert g.len() == 1 && g[0] is .Prompt(p) && p.mark == .InputStart
+    let h = stream_feed_events(mut t, "\x1B]133;I\x07")
+    assert h.len() == 1 && h[0] is .Prompt(p) && p.mark == .InputStart
+    let i = stream_feed_events(mut t, "\x1B]133;C;cmdline_url=ls%20-la\x07")
+    assert i.len() == 1 && i[0] is .Prompt(p) && p.mark == .OutputStart && p.command is .Some(cmd) && std.text.from_utf8_lossy(cmd.view_of()) == "ls -la"
+    let j = stream_feed_events(mut t, "\x1B]133;C;cmdline='echo hi'\x07")
+    assert j.len() == 1 && j[0] is .Prompt(p) && p.command is .Some(cmd) && std.text.from_utf8_lossy(cmd.view_of()) == "echo hi"
+    let k = stream_feed_events(mut t, "\x1B]133;D;-2\x07")
+    assert k.len() == 1 && k[0] is .Prompt(p) && p.mark == .CommandEnd && p.exit_code == .Some(-2)
+    let m = stream_feed_events(mut t, "\x1B]133;D;1\x07")
+    assert m.len() == 1 && m[0] is .Prompt(p) && p.mark == .CommandEnd && p.exit_code == .Some(1) && p.error is .None
+    let n = stream_feed_events(mut t, "\x1B]133;C\x07")
+    assert n.len() == 1 && n[0] is .Prompt(p) && p.mark == .OutputStart && p.command is .None
+    let o = stream_feed_events(mut t, "\x1B]133;C;cmdline='bad\x07")
+    assert o.len() == 1 && o[0] is .Prompt(p) && p.mark == .OutputStart && p.command is .None
+    assert stream_feed_events(mut t, "\x1B]133;L\x07\x1B]133;Lx\x07\x1B]133;Z\x07").len() == 0
+}
+
+test "stream_terminal: reset effect callback" {
+    let t = terminal(80, 24)
+    assert stream_feed_events(mut t, "\x1B[!p").len() == 0
+    let e = stream_feed_events(mut t, "abc\x1Bc")
+    assert e.len() == 1 && e[0] is .Reset
+}
+
+test "stream_terminal: clipboard_write effect callback" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B]52;c;aGVsbG8=\x1B\\")
+    let _ = events(mut t)
+    feed(mut t, "AfterClipboard")
+    assert stream_plain(t) == "AfterClipboard"
+    let a = stream_feed_events(mut t, "\x1B]52;c;aGVsbG8=\x1B\\")
+    assert a.len() == 1 && a[0] is .ClipboardText { kind, text } && kind == 99 && stream_clip_text(text) == "hello"
+    let b = stream_feed_events(mut t, "\x1B]52;s;d29ybGQ=\x07")
+    assert b.len() == 1 && b[0] is .ClipboardText { kind, text } && kind == 115 && stream_clip_text(text) == "world"
+    let c = stream_feed_events(mut t, "\x1B]52;p;cHJpbWFyeQ==\x1B\\")
+    assert c.len() == 1 && c[0] is .ClipboardText { kind, text } && kind == 112 && stream_clip_text(text) == "primary"
+    let d = stream_feed_events(mut t, "\x1B]52;0;Y3V0\x1B\\")
+    assert d.len() == 1 && d[0] is .ClipboardText { kind, text } && kind == 48 && stream_clip_text(text) == "cut"
+    let e = stream_feed_events(mut t, "\x1B]52;x;ZmFsbGJhY2s=\x1B\\")
+    assert e.len() == 1 && e[0] is .ClipboardText { kind, text } && kind == 120 && stream_clip_text(text) == "fallback"
+    let f = stream_feed_events(mut t, "\x1B]52;c;YQBi\x1B\\")
+    assert f.len() == 1 && f[0] is .ClipboardText { kind, text } && kind == 99 && text.view_of() == b"a\x00b"
+    let g = stream_feed_events(mut t, "\x1B]52;c;dW5wYWRkZWQ\x1B\\")
+    assert g.len() == 1 && g[0] is .ClipboardText { kind, text } && stream_clip_text(text) == "unpadded"
+    let h = stream_feed_events(mut t, "\x1B]52;s;\x1B\\")
+    assert h.len() == 1 && h[0] is .ClipboardText { kind, text } && kind == 115 && text.len() == 0
+    assert stream_feed_events(mut t, "\x1B]52;c;?\x1B\\").len() == 0
+    assert stream_feed_events(mut t, "\x1B]52;c;***\x1B\\").len() == 0
+    assert stream_feed_events(mut t, "\x1B]52;c;SGVs!!!bG8=\x1B\\").len() == 0
+    assert stream_feed_events(mut t, "\x1B]52;c;aGVs bG8=\x1B\\").len() == 0
+    let i = stream_feed_events(mut t, "\x1B]1337;Copy=:aVRlcm0y\x1B\\")
+    assert i.len() == 1 && i[0] is .ClipboardText { kind, text } && kind == 99 && stream_clip_text(text) == "iTerm2"
+    assert stream_feed_events(mut t, "\x1B]52;p;ZnJh").len() == 0
+    let split = stream_feed_events(mut t, "Z21lbnRlZA==\x1B")
+    let rest = stream_feed_events(mut t, "\\")
+    let got: Vec<tsvt.Event> = []
+    for e in move split { got.push(move e) }
+    for e in move rest { got.push(move e) }
+    assert got.len() == 1 && got[0] is .ClipboardText { kind, text } && kind == 112 && stream_clip_text(text) == "fragmented"
+}
+
+test "stream_terminal: clipboard_read effect callback" {
+    let t = terminal(80, 24)
+    assert stream_feed_events(mut t, "\x1B]52;c;?\x1B\\").len() == 0
+    assert replies(mut t) == ""
+    t.host.clipboard_read = true
+    let a = stream_feed_events(mut t, "\x1B]52;c;?\x1B\\")
+    assert a.len() == 1
+    if a[0] is .ClipboardQuery { kind, end } { t.answer_clipboard(kind, end, std.bytes.of_str("hello")) }
+    assert replies(mut t) == "\x1B]52;c;aGVsbG8=\x1B\\"
+    let b = stream_feed_events(mut t, "\x1B]52;p;?\x07")
+    assert b.len() == 1
+    if b[0] is .ClipboardQuery { kind, end } { t.answer_clipboard(kind, end, std.bytes.of_str("hello")) }
+    assert replies(mut t) == "\x1B]52;p;aGVsbG8=\x07"
+    let c = stream_feed_events(mut t, "\x1B]52;c;?\x1B\\")
+    assert c.len() == 1
+    if c[0] is .ClipboardQuery { kind, end } { t.answer_clipboard(kind, end, std.bytes.of_str("")) }
+    assert replies(mut t) == "\x1B]52;c;\x1B\\"
+}
+
+test "stream_terminal: kitty clipboard write transaction round trip" {
+    let t = terminal(80, 24)
+    t.host.clipboard_write = true
+    feed(mut t, "\x1B]5522;type=write:id=42\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata:mime=dGV4dC9wbGFpbg==;R2hvc3Q=\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata:mime=dGV4dC9wbGFpbg==;dHk=\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata:mime=dGV4dC9odG1s;PGI+aGk8L2I+\x1B\\")
+    feed(mut t, "\x1B]5522;type=walias:mime=dGV4dC9wbGFpbg==;VEVYVCBVVEY4X1NUUklORw==\x1B\\")
+    assert events(mut t).len() == 0
+    assert replies(mut t) == ""
+    feed(mut t, "\x1B]5522;type=wdata\x1B\\")
+    let n: u64 = 0
+    while t.next_event() is .Some(.ClipboardWrite(w)) {
+        n += 1
+        assert w.location == tsvt.ClipboardLocation.Standard && w.contents.len() == 4
+        assert w.contents[0].mime == "text/plain" && stream_clip_text(w.contents[0].data.clone()) == "Ghostty"
+        assert w.contents[1].mime == "text/html" && stream_clip_text(w.contents[1].data.clone()) == "<b>hi</b>"
+        assert w.contents[2].mime == "TEXT" && stream_clip_text(w.contents[2].data.clone()) == "Ghostty"
+        assert w.contents[3].mime == "UTF8_STRING" && stream_clip_text(w.contents[3].data.clone()) == "Ghostty"
+        t.finish_clipboard_write(w, .Success(false))
+    }
+    assert n == 1
+    assert replies(mut t) == "\x1B]5522;type=write:status=DONE:id=42\x1B\\"
+    feed(mut t, "\x1B]5522;type=wdata\x1B\\")
+    assert events(mut t).len() == 0
+}
+
+test "stream_terminal: kitty clipboard write result maps to response status" {
+    let t = terminal(80, 24)
+    t.host.clipboard_write = true
+    feed(mut t, "\x1B]5522;type=write\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata\x1B\\")
+    stream_answer_write(mut t, .Success(false))
+    assert replies(mut t) == "\x1B]5522;type=write:status=DONE\x1B\\"
+    feed(mut t, "\x1B]5522;type=write\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata\x1B\\")
+    stream_answer_write(mut t, .Denied)
+    assert replies(mut t) == "\x1B]5522;type=write:status=EPERM\x1B\\"
+    feed(mut t, "\x1B]5522;type=write\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata\x1B\\")
+    stream_answer_write(mut t, .Unsupported)
+    assert replies(mut t) == "\x1B]5522;type=write:status=ENOSYS\x1B\\"
+    feed(mut t, "\x1B]5522;type=write\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata\x1B\\")
+    stream_answer_write(mut t, .Busy)
+    assert replies(mut t) == "\x1B]5522;type=write:status=EBUSY\x1B\\"
+    feed(mut t, "\x1B]5522;type=write\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata\x1B\\")
+    stream_answer_write(mut t, .InvalidData)
+    assert replies(mut t) == "\x1B]5522;type=write:status=EINVAL\x1B\\"
+    feed(mut t, "\x1B]5522;type=write\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata\x1B\\")
+    stream_answer_write(mut t, .Io)
+    assert replies(mut t) == "\x1B]5522;type=write:status=EIO\x1B\\"
+    feed(mut t, "\x1B]5522;type=write\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata\x1B\\")
+    stream_answer_write(mut t, .NoReply)
+    assert replies(mut t) == "\x1B]5522;type=write:status=EPERM\x1B\\"
+    feed(mut t, "\x1B]5522;type=write:loc=primary\x07")
+    feed(mut t, "\x1B]5522;type=wdata\x07")
+    let n: u64 = 0
+    while t.next_event() is .Some(.ClipboardWrite(w)) {
+        n += 1
+        assert w.location == tsvt.ClipboardLocation.Primary
+        t.finish_clipboard_write(w, .Success(false))
+    }
+    assert n == 1
+    assert replies(mut t) == "\x1B]5522;type=write:status=DONE\x07"
+    feed(mut t, "\x1B]5522;type=write:loc=primary:id=p1\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata\x1B\\")
+    stream_answer_write(mut t, .Unsupported)
+    assert replies(mut t) == "\x1B]5522;type=write:status=ENOSYS:id=p1\x1B\\"
+}
+
+test "stream_terminal: kitty clipboard write without clipboard effect responds ENOSYS" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B]5522;type=write:id=x\x1B\\")
+    assert replies(mut t) == "\x1B]5522;type=write:status=ENOSYS:id=x\x1B\\"
+    feed(mut t, "\x1B]5522;type=wdata:mime=dGV4dC9wbGFpbg==;R2hvc3Q=\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata\x1B\\")
+    assert replies(mut t) == ""
+}
+
+test "stream_terminal: kitty clipboard read without effect is denied with EPERM" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B]5522;type=read:loc=primary:id=*4 2*;dGV4dC9wbGFpbg==\x1B\\")
+    assert replies(mut t) == "\x1B]5522;type=read:status=EPERM:id=42\x1B\\"
+    feed(mut t, "\x1B]5522;type=read\x07")
+    assert replies(mut t) == "\x1B]5522;type=read:status=EPERM\x07"
+    feed(mut t, "\x1B]5522;type=read;!!!\x1B\\")
+    assert replies(mut t) == ""
+}
+
+test "stream_terminal: kitty clipboard read round trip" {
+    let t = terminal(80, 24)
+    t.host.clipboard_read = true
+    feed(mut t, "\x1B]5522;type=read:loc=primary:id=r1;LiB0ZXh0L3BsYWluIHRleHQvaHRtbA==\x1B\\")
+    let n: u64 = 0
+    while t.next_event() is .Some(.ClipboardRead(r)) {
+        n += 1
+        assert r.location == tsvt.ClipboardLocation.Primary && r.mimes.len() == 2
+        assert r.mimes[0] == "text/plain" && r.mimes[1] == "text/html"
+        assert r.list && r.name == "" && !r.granted && !r.can_remember
+        let avail: Vec<str> = ["text/plain", "text/html"]
+        let served = tsvt.ClipboardReadReply { remember: false, available: avail, contents: [stream_content("image/png", "PNG"), stream_content("text/html", "<b>hi</b>"), stream_content("text/plain", "Ghostty")] }
+        t.finish_clipboard_read(r, tsvt.ClipboardReadResult.Success(served))
+    }
+    assert n == 1
+    assert replies(mut t) == "\x1B]5522;type=read:status=OK:loc=primary:id=r1\x1B\\\x1B]5522;type=read:status=DATA:id=r1:mime=Lg==;dGV4dC9wbGFpbiB0ZXh0L2h0bWwK\x1B\\\x1B]5522;type=read:status=DATA:id=r1:mime=dGV4dC9wbGFpbg==;R2hvc3R0eQ==\x1B\\\x1B]5522;type=read:status=DATA:id=r1:mime=dGV4dC9odG1s;PGI+aGk8L2I+\x1B\\\x1B]5522;type=read:status=DONE:id=r1\x1B\\"
+    feed(mut t, "\x1B]5522;type=read:id=r2;dGV4dC9wbGFpbg==\x07")
+    let m: u64 = 0
+    while t.next_event() is .Some(.ClipboardRead(r)) {
+        m += 1
+        assert r.location == tsvt.ClipboardLocation.Standard && r.mimes.len() == 1 && !r.list
+        let avail2: Vec<str> = ["text/plain", "text/html"]
+        let served2 = tsvt.ClipboardReadReply { remember: false, available: avail2, contents: [stream_content("image/png", "PNG"), stream_content("text/html", "<b>hi</b>"), stream_content("text/plain", "Ghostty")] }
+        t.finish_clipboard_read(r, tsvt.ClipboardReadResult.Success(served2))
+    }
+    assert m == 1
+    assert replies(mut t) == "\x1B]5522;type=read:status=OK:id=r2\x07\x1B]5522;type=read:status=DATA:id=r2:mime=dGV4dC9wbGFpbg==;R2hvc3R0eQ==\x07\x1B]5522;type=read:status=DONE:id=r2\x07"
+    feed(mut t, "\x1B]5522;type=read;Lg==\x1B\\")
+    let k: u64 = 0
+    while t.next_event() is .Some(.ClipboardRead(r)) {
+        k += 1
+        assert r.mimes.len() == 0 && r.list
+        let avail3: Vec<str> = ["text/plain", "text/html"]
+        let served3 = tsvt.ClipboardReadReply { remember: false, available: avail3, contents: [] }
+        t.finish_clipboard_read(r, tsvt.ClipboardReadResult.Success(served3))
+    }
+    assert k == 1
+    assert replies(mut t) == "\x1B]5522;type=read:status=OK\x1B\\\x1B]5522;type=read:status=DATA:mime=Lg==;dGV4dC9wbGFpbiB0ZXh0L2h0bWwK\x1B\\\x1B]5522;type=read:status=DONE\x1B\\"
+}
+
+test "stream_terminal: kitty clipboard read result maps to response status" {
+    let t = terminal(80, 24)
+    t.host.clipboard_read = true
+    feed(mut t, "\x1B]5522;type=read:id=x;dGV4dC9wbGFpbg==\x1B\\")
+    assert stream_answer_read_count(mut t, .Denied) == 1
+    assert replies(mut t) == "\x1B]5522;type=read:status=EPERM:id=x\x1B\\"
+    feed(mut t, "\x1B]5522;type=read:id=x;dGV4dC9wbGFpbg==\x1B\\")
+    assert stream_answer_read_count(mut t, .Unsupported) == 1
+    assert replies(mut t) == "\x1B]5522;type=read:status=ENOSYS:id=x\x1B\\"
+    feed(mut t, "\x1B]5522;type=read:id=x;dGV4dC9wbGFpbg==\x1B\\")
+    assert stream_answer_read_count(mut t, .Busy) == 1
+    assert replies(mut t) == "\x1B]5522;type=read:status=EBUSY:id=x\x1B\\"
+    feed(mut t, "\x1B]5522;type=read:id=x;dGV4dC9wbGFpbg==\x1B\\")
+    assert stream_answer_read_count(mut t, .Io) == 1
+    assert replies(mut t) == "\x1B]5522;type=read:status=EIO:id=x\x1B\\"
+    feed(mut t, "\x1B]5522;type=read:id=x;dGV4dC9wbGFpbg==\x1B\\")
+    assert stream_answer_read_count(mut t, .NoReply) == 1
+    assert replies(mut t) == "\x1B]5522;type=read:status=EPERM:id=x\x1B\\"
+    feed(mut t, "\x1B]5522;type=read:id=x;dGV4dC9wbGFpbg==\x1B\\")
+    assert stream_answer_read_count(mut t, stream_read_ok(false)) == 1
+    assert replies(mut t) == "\x1B]5522;type=read:status=OK:id=x\x1B\\\x1B]5522;type=read:status=DONE:id=x\x1B\\"
+    feed(mut t, "\x1B]5522;type=read;dGV4dC9wbGFpbg==\x1B\\")
+    let served = tsvt.ClipboardReadReply { remember: false, available: [], contents: [stream_content("text/plain", "hello")] }
+    assert stream_answer_read_count(mut t, tsvt.ClipboardReadResult.Success(served)) == 1
+    assert replies(mut t) == "\x1B]5522;type=read:status=OK\x1B\\\x1B]5522;type=read:status=DATA:mime=dGV4dC9wbGFpbg==;aGVsbG8=\x1B\\\x1B]5522;type=read:status=DONE\x1B\\"
+}
+
+test "stream_terminal: kitty clipboard read caps requested types" {
+    let t = terminal(80, 24)
+    t.host.clipboard_read = true
+    feed(mut t, "\x1B]5522;type=read;YS8wIGEvMSBhLzIgYS8zIGEvNCBhLzUgLg==\x1B\\")
+    let n: u64 = 0
+    while t.next_event() is .Some(.ClipboardRead(r)) {
+        n += 1
+        assert r.mimes.len() == 4
+        assert r.mimes[0] == "a/0" && r.mimes[3] == "a/3"
+        assert r.list
+        t.finish_clipboard_read(r, stream_read_ok(false))
+    }
+    assert n == 1
+}
+
+test "stream_terminal: kitty clipboard read password grants" {
+    let t = terminal(80, 24)
+    t.host.clipboard_read = true
+    let a = stream_read_flags(mut t, "\x1B]5522;type=read:pw=c2VjcmV0:name=YXBw;dGV4dC9wbGFpbg==\x1B\\", true)
+    assert a.0 == 1 && a.3 == 3 && !a.1 && a.2
+    let b = stream_read_flags(mut t, "\x1B]5522;type=read:pw=c2VjcmV0:name=YXBw;dGV4dC9wbGFpbg==\x1B\\", false)
+    assert b.0 == 1 && b.1
+    let c = stream_read_flags(mut t, "\x1B]5522;type=read:pw=b3RoZXI=:name=YXBw;dGV4dC9wbGFpbg==\x1B\\", false)
+    assert c.0 == 1 && !c.1 && c.2
+    let d = stream_read_flags(mut t, "\x1B]5522;type=read:pw=c2VjcmV0;dGV4dC9wbGFpbg==\x1B\\", true)
+    assert d.0 == 1 && d.3 == 0 && !d.1 && !d.2
+    let e = stream_read_flags(mut t, "\x1B]5522;type=read:pw=b3RoZXI=;dGV4dC9wbGFpbg==\x1B\\", true)
+    assert e.0 == 1 && !e.2
+    let f = stream_read_flags(mut t, "\x1B]5522;type=read:pw=b3RoZXI=:name=YXBw;dGV4dC9wbGFpbg==\x1B\\", false)
+    assert f.0 == 1 && !f.1
+    let _ = replies(mut t)
+    feed(mut t, "\x1B]5522;type=read:id=d:pw=c2VjcmV0:name=YXBw;dGV4dC9wbGFpbg==\x1B\\")
+    while t.next_event() is .Some(.ClipboardRead(r)) {
+        assert r.granted
+        t.finish_clipboard_read(r, .Denied)
+    }
+    assert replies(mut t) == "\x1B]5522;type=read:status=EPERM:id=d\x1B\\"
+}
+
+test "stream_terminal: kitty clipboard write password grants" {
+    let t = terminal(80, 24)
+    t.host.clipboard_write = true
+    t.host.clipboard_read = true
+    let a = stream_write_flags(mut t, "\x1B]5522;type=write:pw=c2VjcmV0:name=YXBw\x1B\\", true)
+    assert a.0 == 1 && a.3 == 3 && !a.1 && a.2
+    let b = stream_write_flags(mut t, "\x1B]5522;type=write:pw=c2VjcmV0:name=YXBw\x1B\\", false)
+    assert b.0 == 1 && b.1
+    let c = stream_write_flags(mut t, "\x1B]5522;type=write:pw=b3RoZXI=:name=YXBw\x1B\\", false)
+    assert c.0 == 1 && !c.1 && c.2
+    let _ = replies(mut t)
+    let r = stream_read_flags(mut t, "\x1B]5522;type=read:pw=c2VjcmV0:name=YXBw\x1B\\", false)
+    assert r.0 == 1 && !r.1
+    let d = stream_write_flags(mut t, "\x1B]5522;type=write:pw=c2VjcmV0\x1B\\", true)
+    assert d.0 == 1 && d.3 == 0 && !d.1 && !d.2
+    let _ = replies(mut t)
+    feed(mut t, "\x1B]5522;type=write:id=d:pw=c2VjcmV0:name=YXBw\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata\x1B\\")
+    while t.next_event() is .Some(.ClipboardWrite(w)) {
+        assert w.granted
+        t.finish_clipboard_write(w, .Denied)
+    }
+    assert replies(mut t) == "\x1B]5522;type=write:status=EPERM:id=d\x1B\\"
+}
+
+test "stream_terminal: kitty clipboard malformed packets are silently dropped" {
+    let t = terminal(80, 24)
+    t.host.clipboard_write = true
+    feed(mut t, "\x1B]5522;loc=primary\x1B\\")
+    feed(mut t, "\x1B]5522;type=bobr\x1B\\")
+    feed(mut t, "\x1B]5522;type=read:bare\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata:mime=!!!;R2hvc3Q=\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata:mime=dGV4dC9wbGFpbg==;R2hvc3Q=\x1B\\")
+    feed(mut t, "\x1B]5522;type=walias:mime=dGV4dC9wbGFpbg==;VEVYVA==\x1B\\")
+    assert events(mut t).len() == 0
+    assert replies(mut t) == ""
+    feed(mut t, "ok")
+    assert stream_plain(t) == "ok"
+}
+
+test "stream_terminal: kitty clipboard new write replaces in-flight transaction" {
+    let t = terminal(80, 24)
+    t.host.clipboard_write = true
+    feed(mut t, "\x1B]5522;type=write:id=old\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata:mime=dGV4dC9wbGFpbg==;b2xk\x1B\\")
+    feed(mut t, "\x1B]5522;type=write:id=new\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata:mime=dGV4dC9wbGFpbg==;bmV3\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata\x1B\\")
+    let n: u64 = 0
+    while t.next_event() is .Some(.ClipboardWrite(w)) {
+        n += 1
+        assert w.contents.len() == 1 && stream_clip_text(w.contents[0].data.clone()) == "new"
+        t.finish_clipboard_write(w, .Success(false))
+    }
+    assert n == 1
+    assert replies(mut t) == "\x1B]5522;type=write:status=DONE:id=new\x1B\\"
+}
+
+test "stream_terminal: kitty clipboard invalid write packets abort with EINVAL" {
+    let t = terminal(80, 24)
+    t.host.clipboard_write = true
+    for packet in [
+        "\x1B]5522;type=walias:mime=dGV4dC9wbGFpbg==;/w==\x1B\\",
+        "\x1B]5522;type=walias;VEVYVA==\x1B\\",
+        "\x1B]5522;type=walias:mime=//4=;VEVYVA==\x1B\\",
+        "\x1B]5522;type=wdata:mime=//4=;R2hvc3Q=\x1B\\",
+    ] {
+        let _ = replies(mut t)
+        feed(mut t, "\x1B]5522;type=write:id=w\x1B\\")
+        feed(mut t, "\x1B]5522;type=wdata:mime=dGV4dC9wbGFpbg==;R2hvc3Q=\x1B\\")
+        feed(mut t, packet)
+        assert replies(mut t) == "\x1B]5522;type=write:status=EINVAL:id=w\x1B\\"
+        feed(mut t, "\x1B]5522;type=wdata\x1B\\")
+        assert events(mut t).len() == 0
+        assert replies(mut t) == ""
+    }
+}
+
+test "stream_terminal: kitty clipboard invalid read text does not abort a write" {
+    let t = terminal(80, 24)
+    t.host.clipboard_write = true
+    t.host.clipboard_read = true
+    feed(mut t, "\x1B]5522;type=write:id=w\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata:mime=dGV4dC9wbGFpbg==;R2hvc3Q=\x1B\\")
+    feed(mut t, "\x1B]5522;type=read;/w==\x1B\\")
+    assert events(mut t).len() == 0
+    assert replies(mut t) == ""
+    feed(mut t, "\x1B]5522;type=wdata\x1B\\")
+    let n: u64 = 0
+    while t.next_event() is .Some(.ClipboardWrite(w)) {
+        n += 1
+        t.finish_clipboard_write(w, .Success(false))
+    }
+    assert n == 1
+    assert replies(mut t) == "\x1B]5522;type=write:status=DONE:id=w\x1B\\"
+}
+
+test "stream_terminal: kitty clipboard oversized text write aborts with EFBIG" {
+    let t = terminal(80, 24)
+    t.host.clipboard_write = true
+    feed(mut t, "\x1B]5522;type=write:id=w\x1B\\")
+    // Each packet holds 3 MiB of decoded text; the 22nd passes the 64 MiB limit.
+    let body = times("AAAA", 1048576)
+    let packet = "\x1B]5522;type=wdata:mime=dGV4dC9wbGFpbg==;${body}\x1B\\"
+    for i in 0..21 { feed(mut t, packet) }
+    assert replies(mut t) == ""
+    feed(mut t, packet)
+    assert replies(mut t) == "\x1B]5522;type=write:status=EFBIG:id=w\x1B\\"
+    feed(mut t, "\x1B]5522;type=wdata:mime=dGV4dC9wbGFpbg==;IQ==\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata\x1B\\")
+    assert events(mut t).len() == 0
+    assert replies(mut t) == ""
+}
+
+test "stream_terminal: kitty clipboard invalid wdata chunk aborts with EINVAL" {
+    let t = terminal(80, 24)
+    t.host.clipboard_write = true
+    feed(mut t, "\x1B]5522;type=write:id=w\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata:mime=dGV4dC9wbGFpbg==;SGVsbG8=\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata:mime=dGV4dC9wbGFpbg==;!!!bad!!!\x1B\\")
+    assert replies(mut t) == "\x1B]5522;type=write:status=EINVAL:id=w\x1B\\"
+    feed(mut t, "\x1B]5522;type=wdata:mime=dGV4dC9wbGFpbg==;V29ybGQ=\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata\x1B\\")
+    assert events(mut t).len() == 0
+    assert replies(mut t) == ""
+}
+
+test "stream_terminal: kitty clipboard wdata chunks split one base64 stream" {
+    let t = terminal(80, 24)
+    t.host.clipboard_write = true
+    feed(mut t, "\x1B]5522;type=write\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata:mime=dGV4dC9wbGFpbg==;c29\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata:mime=dGV4dC9wbGFpbg==;tZSBk\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata:mime=dGV4dC9wbGFpbg==;YXRh\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata\x1B\\")
+    let n: u64 = 0
+    while t.next_event() is .Some(.ClipboardWrite(w)) {
+        n += 1
+        assert stream_clip_text(w.contents[0].data.clone()) == "some data"
+        t.finish_clipboard_write(w, .Success(false))
+    }
+    assert n == 1
+    assert replies(mut t) == "\x1B]5522;type=write:status=DONE\x1B\\"
+}
+
+test "stream_terminal: kitty clipboard unpadded wdata stream aborts at commit" {
+    let t = terminal(80, 24)
+    t.host.clipboard_write = true
+    feed(mut t, "\x1B]5522;type=write:id=w\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata:mime=dGV4dC9wbGFpbg==;SGVsbG8\x1B\\")
+    assert replies(mut t) == ""
+    feed(mut t, "\x1B]5522;type=wdata\x1B\\")
+    assert events(mut t).len() == 0
+    assert replies(mut t) == "\x1B]5522;type=write:status=EINVAL:id=w\x1B\\"
+}
+
+test "stream_terminal: kitty clipboard in-flight transaction is freed on deinit" {
+    let t = terminal(80, 24)
+    t.host.clipboard_write = true
+    feed(mut t, "\x1B]5522;type=write\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata:mime=dGV4dC9wbGFpbg==;R2hvc3Q=\x1B\\")
+    assert events(mut t).len() == 0
+}
+
+test "stream_terminal: kitty clipboard without write_pty still commits writes" {
+    let t = terminal(80, 24)
+    t.host.clipboard_write = true
+    feed(mut t, "\x1B]5522;type=write\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata:mime=dGV4dC9wbGFpbg==;R2hvc3Q=\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata\x1B\\")
+    let n: u64 = 0
+    while t.next_event() is .Some(.ClipboardWrite(w)) {
+        n += 1
+        assert w.contents.len() == 1 && w.contents[0].mime == "text/plain" && stream_clip_text(w.contents[0].data.clone()) == "Ghost"
+        t.finish_clipboard_write(w, .Success(false))
+    }
+    assert n == 1
+    assert replies(mut t) == "\x1B]5522;type=write:status=DONE\x1B\\"
+    feed(mut t, "\x1B]5522;type=read\x1B\\")
+    assert replies(mut t) == "\x1B]5522;type=read:status=EPERM\x1B\\"
+}
+
+test "stream_terminal: request mode DECRQM with write_pty callback" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[?7$$p")
+    assert replies(mut t) == "\x1b[?7;1$$y"
+    feed(mut t, "\x1b[?7l")
+    feed(mut t, "\x1b[?7$$p")
+    assert replies(mut t) == "\x1b[?7;2$$y"
+    feed(mut t, "\x1b[?32775$$p")
+    assert replies(mut t) == "\x1b[?32775;0$$y"
+    feed(mut t, "\x1b[?9999$$p")
+    assert replies(mut t) == "\x1b[?9999;0$$y"
+    feed(mut t, "\x1b[?117$$p")
+    assert replies(mut t) == "\x1b[?117;4$$y"
+}
+
+test "stream_terminal: request mode DECRQM ANSI responses" {
+    let t = terminal(80, 24)
+    for (num, mode) in [("2", tsvt.MODE_KEYBOARD_LOCK), ("4", tsvt.MODE_INSERT), ("12", tsvt.MODE_SEND_RECEIVE), ("20", tsvt.MODE_LINEFEED)] {
+        for enabled in [false, true, false] {
+            if enabled { feed(mut t, "\x1b[${num}h") } else { feed(mut t, "\x1b[${num}l") }
+            assert t.has_mode(mode) == enabled
+            let want = if enabled { "\x1b[${num};1$$y" } else { "\x1b[${num};2$$y" }
+            assert stream_decrqm_split(mut t, num) == want
+            assert t.has_mode(mode) == enabled
+        }
+    }
+    feed(mut t, "\x1b[4h\x1b[?4l")
+    assert stream_decrqm_split(mut t, "4") == "\x1b[4;1$$y"
+    assert replies(mut t) == ""
+    feed(mut t, "\x1b[?4$$p")
+    assert replies(mut t) == "\x1b[?4;2$$y"
+    feed(mut t, "\x1b[9999$$p")
+    assert replies(mut t) == "\x1b[9999;0$$y"
+    feed(mut t, "\x1b[1$$p")
+    assert replies(mut t) == "\x1b[1;4$$y"
+    feed(mut t, "\x1b[19$$p")
+    assert replies(mut t) == "\x1b[19;4$$y"
+}
+
+test "stream_terminal: stream: CSI W with intermediate but no params" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[?W")
+    assert stream_plain(t) == ""
+}
+
+test "stream_terminal: window_title effect is called" {
+    let t = terminal(80, 24)
+    assert stream_title_events(mut t, "\x1b]2;Hello World\x1b\\") == 1
+    assert stream_clip_text(t.title) == "Hello World"
+}
+
+test "stream_terminal: window_title effect not called without callback" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]2;Hello World\x1b\\")
+    assert stream_clip_text(t.title) == "Hello World"
+    feed(mut t, "Test")
+    assert stream_plain(t) == "Test"
+}
+
+test "stream_terminal: window_title effect with empty title" {
+    let t = terminal(80, 24)
+    assert stream_title_events(mut t, "\x1b]2;\x1b\\") == 1
+    assert t.title.len() == 0
+}
+
+test "stream_terminal: window_title not changed by cancelled OSC" {
+    let t = terminal(80, 24)
+    assert stream_title_events(mut t, "\x1b]2;before\x07") == 1
+    assert stream_clip_text(t.title) == "before"
+    assert stream_title_events(mut t, "\x1b]2;can\x18") == 0
+    assert stream_clip_text(t.title) == "before"
+    assert stream_title_events(mut t, "\x1b]2;sub\x1a") == 0
+    assert stream_clip_text(t.title) == "before"
+    for c in std.bytes.of_str("\x1b]2;can\x18") { feed_bytes(mut t, [c]) }
+    assert stream_clip_text(t.title) == "before"
+    for c in std.bytes.of_str("\x1b]2;sub\x1a") { feed_bytes(mut t, [c]) }
+    assert stream_clip_text(t.title) == "before"
+    assert stream_title_events(mut t, "\x1b]2;after\x1b\\") == 1
+    assert stream_clip_text(t.title) == "after"
+}
+
+test "stream_terminal: modifyOtherKeys query XTQMODKEYS" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[?4m")
+    assert replies(mut t) == "\x1b[>4;1m"
+    feed(mut t, "\x1b[>4;2m")
+    feed(mut t, "\x1b[?4m")
+    assert replies(mut t) == "\x1b[>4;2m"
+    feed(mut t, "\x1b[>4m")
+    feed(mut t, "\x1b[?4m")
+    assert replies(mut t) == "\x1b[>4;1m"
+}
+
+test "stream_terminal: kitty_keyboard_query" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[?u")
+    assert replies(mut t) == "\x1b[?0u"
+    feed(mut t, "\x1b[>1u")
+    feed(mut t, "\x1b[?u")
+    assert replies(mut t) == "\x1b[?1u"
+}
+
+test "stream_terminal: xtversion default" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[>0q")
+    assert replies(mut t) == "\x1bP>|tsvt\x1b\\"
+}
+
+test "stream_terminal: xtversion with effect" {
+    let t = terminal(80, 24)
+    t.host.version.push_str("ghostty 1.2.3")
+    feed(mut t, "\x1b[>0q")
+    assert replies(mut t) == "\x1bP>|ghostty 1.2.3\x1b\\"
+}
+
+test "stream_terminal: xtversion with empty string effect" {
+    let t = terminal(80, 24)
+    t.host.version.push_str("")
+    feed(mut t, "\x1b[>0q")
+    assert replies(mut t) == "\x1bP>|tsvt\x1b\\"
+}
+
+test "stream_terminal: size report csi_14_t with effect" {
+    let t = terminal(80, 24)
+    t.host.cell_width = 9
+    t.host.cell_height = 18
+    feed(mut t, "\x1b[14t")
+    assert replies(mut t) == "\x1b[4;432;720t"
+}
+
+test "stream_terminal: mode 2048 enable reports current geometry and disable is silent" {
+    let t = terminal(80, 24)
+    t.host.cell_width = 8
+    t.host.cell_height = 16
+    feed(mut t, "\x1b[?2048h")
+    feed(mut t, "\x1b[?2048h")
+    assert replies(mut t) == "\x1b[48;24;80;384;640t\x1b[48;24;80;384;640t"
+    feed(mut t, "\x1b[?2048l")
+    assert replies(mut t) == ""
+    assert !t.has_mode(tsvt.MODE_REPORT_SIZE)
+}
+
+test "stream_terminal: mode 2048 enable tolerates missing effects" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[?2048h")
+    assert t.has_mode(tsvt.MODE_REPORT_SIZE)
+    assert replies(mut t) == "\x1b[48;24;80;0;0t"
+    let sized = terminal(80, 24)
+    sized.host.cell_width = 8
+    sized.host.cell_height = 16
+    feed(mut sized, "\x1b[?2048h")
+    assert replies(mut sized) == "\x1b[48;24;80;384;640t"
+}
+
+test "stream_terminal: size report csi_16_t with effect" {
+    let t = terminal(80, 24)
+    t.host.cell_width = 9
+    t.host.cell_height = 18
+    feed(mut t, "\x1b[16t")
+    assert replies(mut t) == "\x1b[6;18;9t"
+}
+
+test "stream_terminal: size report csi_18_t with effect" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[18t")
+    assert replies(mut t) == "\x1b[8;24;80t"
+}
+
+test "stream_terminal: size report csi_19_t with effect" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[19t")
+    assert replies(mut t) == "\x1b[9;24;80t"
+}
+
+test "stream_terminal: size report no effect callback" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[14t")
+    assert replies(mut t) == ""
+}
+
+test "stream_terminal: size report csi_21_t title disabled by default" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]2;My Title\x1b\\")
+    feed(mut t, "\x1b[21t")
+    assert replies(mut t) == ""
+}
+
+test "stream_terminal: size report csi_21_t title enabled" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]2;My Title\x1b\\")
+    feed(mut t, "\x1b[21t")
+    assert replies(mut t) == ""
+}
+
+test "stream_terminal: DECRQCRA disabled" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello\x1b[1;1;1;1;1;5*y")
+    assert replies(mut t) == ""
+}
+
+test "stream_terminal: DECRQCRA enabled" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello\x1b[3;1;1;1;1;5*y")
+    assert replies(mut t) == ""
+    feed(mut t, "\x1b[1#y\x1b[4;1;1;1;1;5*y")
+    assert replies(mut t) == ""
+    feed(mut t, "\x1bchello\x1b[5;1;1;1;1;5*y")
+    assert replies(mut t) == ""
+}
+
+test "stream_terminal: XTCHECKSUM ignored without xt checksum report" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[1#y")
+    assert replies(mut t) == ""
+    assert stream_plain(t) == ""
+}
+
+test "stream_terminal: enquiry no effect" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x05")
+    assert replies(mut t) == ""
+}
+
+test "stream_terminal: enquiry with effect" {
+    let t = terminal(80, 24)
+    t.host.answerback.push_str("ghostty")
+    feed(mut t, "\x05")
+    assert replies(mut t) == "ghostty"
+}
+
+test "stream_terminal: enquiry with empty response" {
+    let t = terminal(80, 24)
+    t.host.answerback.push_str("")
+    feed(mut t, "\x05")
+    assert replies(mut t) == ""
+}
+
+test "stream_terminal: device status: operating status" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B[5n")
+    assert replies(mut t) == "\x1B[0n"
+}
+
+test "stream_terminal: device status: cursor position" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B[6n")
+    assert replies(mut t) == "\x1B[1;1R"
+    feed(mut t, "\x1B[5;10H")
+    feed(mut t, "\x1B[6n")
+    assert replies(mut t) == "\x1B[5;10R"
+}
+
+test "stream_terminal: device status: cursor position with origin mode" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B[5;20r")
+    feed(mut t, "\x1B[?6h")
+    feed(mut t, "\x1B[3;5H")
+    feed(mut t, "\x1B[6n")
+    assert replies(mut t) == "\x1B[3;5R"
+}
+
+test "stream_terminal: device status: extended cursor position" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B[5;3H")
+    feed(mut t, "\x1B[?6n")
+    assert replies(mut t) == "\x1B[?5;3;1R"
+}
+
+test "stream_terminal: device status: extended cursor position with origin mode" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B[5;20r")
+    feed(mut t, "\x1B[?6h")
+    feed(mut t, "\x1B[3;5H")
+    feed(mut t, "\x1B[?6n")
+    assert replies(mut t) == "\x1B[?3;5;1R"
+}
+
+test "stream_terminal: device status: hardware Ghostty doesn't have" {
+    let t = terminal(80, 24)
+    for (query, reply) in [("\x1B[?15n", "\x1B[?13n"), ("\x1B[?25n", "\x1B[?21n"), ("\x1B[?55n", "\x1B[?50n"), ("\x1B[?56n", "\x1B[?57;0n"), ("\x1B[?62n", "\x1B[0*{"), ("\x1B[?63;123n", "\x1BP123!~0000\x1B\\"), ("\x1B[?75n", "\x1B[?70n"), ("\x1B[?85n", "\x1B[?83n")] {
+        feed(mut t, query)
+        assert replies(mut t) == reply
+    }
+}
+
+test "stream_terminal: device status: keyboard follows conformance level" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B[?26n")
+    assert replies(mut t) == "\x1b[?27;0n"
+    t.host.conformance_level = 64
+    feed(mut t, "\x1B[?26n")
+    assert replies(mut t) == "\x1b[?27;0;0;0n"
+    t.host.conformance_level = 63
+    feed(mut t, "\x1B[?26n")
+    assert replies(mut t) == "\x1b[?27;0;0n"
+}
+
+test "stream_terminal: device status: color scheme dark" {
+    let t = terminal(80, 24)
+    t.host.color_scheme = .Some(.Dark)
+    feed(mut t, "\x1B[?996n")
+    assert replies(mut t) == "\x1B[?997;1n"
+}
+
+test "stream_terminal: device status: color scheme light" {
+    let t = terminal(80, 24)
+    t.host.color_scheme = .Some(.Light)
+    feed(mut t, "\x1B[?996n")
+    assert replies(mut t) == "\x1B[?997;2n"
+}
+
+test "stream_terminal: device status: color scheme without callback" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B[?996n")
+    assert replies(mut t) == ""
+}
+
+test "stream_terminal: visibility reports" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B[?2033$$p")
+    assert replies(mut t) == "\x1B[?2033;2$$y"
+    feed(mut t, "\x1B[?998n")
+    assert replies(mut t) == "\x1B[?999;1n"
+    assert !t.has_mode(tsvt.MODE_REPORT_VISIBILITY)
+    t.host.visible = false
+    feed(mut t, "\x1B[?2033h")
+    assert replies(mut t) == "\x1B[?999;2n"
+    feed(mut t, "\x1B[?2033h")
+    assert replies(mut t) == "\x1B[?999;2n"
+    feed(mut t, "\x1B[?2033l")
+    assert replies(mut t) == ""
+    feed(mut t, "\x1Bc")
+    feed(mut t, "\x1B[?998n")
+    assert replies(mut t) == "\x1B[?999;2n"
+}
+
+test "stream_terminal: device status: readonly ignores all" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B[5n\x1B[6n\x1B[?996n\x1B[?998n\x1B[?63;1n")
+    feed(mut t, "Test")
+    assert stream_plain(t) == "Test"
+}
+
+test "stream_terminal: device attributes: primary DA" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B[c")
+    assert replies(mut t) == "\x1b[?62;22c"
+}
+
+test "stream_terminal: device attributes: secondary DA" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B[>c")
+    assert replies(mut t) == "\x1b[>1;0;0c"
+}
+
+test "stream_terminal: device attributes: tertiary DA" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B[=c")
+    assert replies(mut t) == "\x1bP!|00000000\x1b\\"
+}
+
+test "stream_terminal: device attributes: readonly ignores" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B[c\x1B[>c\x1B[=c")
+    feed(mut t, "Test")
+    assert stream_plain(t) == "Test"
+}
+
+test "stream_terminal: device attributes: custom response" {
+    let t = terminal(80, 24)
+    t.host.conformance_level = 64
+    t.host.features.clear()
+    t.host.features.push(22)
+    t.host.features.push(52)
+    t.host.device_type = 41
+    t.host.firmware_version = 100
+    feed(mut t, "\x1B[c")
+    assert replies(mut t) == "\x1b[?64;22;52c"
+    feed(mut t, "\x1B[>c")
+    assert replies(mut t) == "\x1b[>41;100;0c"
+}
+
+test "stream_terminal: kitty graphics APC response" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b_Ga=t,t=d,f=24,i=1,s=1,v=2,c=10,r=1;////////\x1b\\")
+    assert replies(mut t) == "\x1b_Gi=1;OK\x1b\\"
+}
+
+test "stream_terminal: kitty graphics via APC" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b_Ga=t,t=d,f=24,i=1,s=1,v=2,c=10,r=1;////////\x1b\\")
+    assert replies(mut t) == "\x1b_Gi=1;OK\x1b\\"
+    feed(mut t, "\x1b_Ga=p,i=1\x1b\\")
+    assert replies(mut t) == "\x1b_Gi=1;OK\x1b\\"
+}
+
+test "stream_terminal: kitty graphics APC cancelled or aborted is discarded" {
+    let t = terminal(80, 24)
+    for ending in ["\x18", "\x1a"] {
+        feed(mut t, "\x1b_Ga=t,f=24,s=1,v=1,i=7;AAAA")
+        feed(mut t, ending)
+        feed(mut t, "\x1b_Ga=p,i=7\x1b\\")
+        assert replies(mut t) == "\x1b_Gi=7;ENOENT: image not found\x1b\\"
+    }
+    feed(mut t, "\x1b_Ga=t,f=24,s=1,v=1,i=7;AAAA")
+    feed_bytes(mut t, [155])
+    feed(mut t, "\x1b_Ga=p,i=7\x1b\\")
+    assert replies(mut t) == "\x1b_Gi=7;ENOENT: image not found\x1b\\"
+}
+
+test "stream_terminal: kitty dnd: ignored without drop effect" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B]72;t=q\x1B\\")
+    assert replies(mut t) == ""
+    feed(mut t, "\x1B]72;t=a;text/plain\x1B\\")
+    assert stream_drop_events(mut t).len() == 0
+}
+
+test "stream_terminal: kitty dnd: query response" {
+    let t = drop_terminal(80, 24)
+    feed(mut t, "\x1B]72;t=q:i=3\x1B\\")
+    assert replies(mut t) == "\x1b]72;t=q:i=3\x1b\\"
+}
+
+test "stream_terminal: kitty dnd: register, drop, and serve data from the effect" {
+    let t = drop_terminal(20, 5)
+    feed(mut t, "\x1B]72;t=a;text/plain text/uri-list\x1B\\")
+    assert replies(mut t) == ""
+    let evs = stream_drop_events(mut t)
+    assert evs.len() == 1 && evs[0] is .Registration
+    let items: Vec<tsvt.DropItem> = [tsvt.DropItem { mime: "text/plain", data: stream_bytes("hello") }]
+    assert t.drag_drop(stream_drag_at(), items)
+    assert replies(mut t) == "\x1b]72;t=M:x=2:y=1:X=20:Y=18:o=1:m=0;text/plain \x1b\\"
+    feed(mut t, "\x1B]72;t=r:x=1\x1B\\")
+    assert replies(mut t) == "\x1b]72;t=r:x=1:m=0;aGVsbG8=\x1b\\\x1b]72;t=r:x=1\x1b\\"
+    feed(mut t, "\x1B]72;t=r\x1B\\")
+    assert replies(mut t) == ""
+}
+
+test "stream_terminal: kitty dnd: state updates work without write_pty effect" {
+    let t = drop_terminal(20, 5)
+    feed(mut t, "\x1B]72;t=q\x1B\\")
+    feed(mut t, "\x1B]72;t=a\x1B\\")
+    assert t.drag_move(stream_drag_at(), ["text/plain"])
+    feed(mut t, "ok")
+    assert stream_plain(t) == "ok"
+}
+
+test "stream_terminal: kitty dnd: registration survives terminal reset" {
+    let t = drop_terminal(20, 5)
+    feed(mut t, "\x1B]72;t=a:i=5\x1B\\")
+    feed(mut t, "\x1B]72;t=m:o=1:m=1;text/pl\x1B\\")
+    feed(mut t, "\x1Bc")
+    assert t.drag_move(stream_drag_at(), ["text/plain"])
+    let _ = replies(mut t)
+    feed(mut t, "\x1B]72;t=q\x1B\\")
+    assert replies(mut t) == "\x1b]72;t=q\x1b\\"
+}
+
+test "stream_terminal: kitty dnd: effect reports registration, acceptance, and conclusion" {
+    let t = drop_terminal(20, 5)
+    feed(mut t, "\x1B]72;t=a;image/png text/plain\x1B\\")
+    let e1 = stream_drop_events(mut t)
+    assert e1.len() == 1 && e1[0] is .Registration
+    let items: Vec<tsvt.DropItem> = [tsvt.DropItem { mime: "text/plain", data: std.bytes.Bytes.new() }]
+    let _ = t.drag_drop(tsvt.DragMove { cell_x: 0, cell_y: 0, pixel_x: 0, pixel_y: 0, allow_copy: true, allow_move: false }, move items)
+    let _ = replies(mut t)
+    feed(mut t, "\x1B]72;t=m:o=2;text/plain\x1B\\")
+    let e2 = stream_drop_events(mut t)
+    assert e2.len() == 1 && e2[0] is .Acceptance
+    feed(mut t, "\x1B]72;t=r:o=2\x1B\\")
+    let e3 = stream_drop_events(mut t)
+    assert e3.len() == 1 && e3[0] is .ConcludedMove
+    feed(mut t, "\x1B]72;t=A\x1B\\")
+    let e4 = stream_drop_events(mut t)
+    assert e4.len() == 1 && e4[0] is .Registration
+}
+
+test "stream_terminal: kitty dnd: drag offers refused without drag effect" {
+    let t = drop_terminal(20, 5)
+    feed(mut t, "\x1B]72;t=o:x=1\x1B\\")
+    assert replies(mut t) == ""
+    feed(mut t, "\x1B]72;t=P:x=-1\x1B\\")
+    assert replies(mut t) == "\x1b]72;t=E:m=0;EPERM:drag out is not supported by this terminal\x1b\\"
+}
+
+test "stream_terminal: kitty dnd: drops ignored without drop effect" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B]72;t=a;text/plain\x1B\\")
+    assert stream_drop_events(mut t).len() == 0
+    feed(mut t, "\x1B]72;t=q\x1B\\")
+    assert replies(mut t) == ""
+}
+
+test "stream_terminal: paste: plain text converts newlines and strips unsafe bytes" {
+    let out = std.bytes.Bytes.new()
+    tsvt.paste_encode(std.bytes.of_str("hel\x1blo\nwor\x00ld"), false, mut out)
+    assert stream_clip_text(out) == "hel lo\rwor ld"
+}
+
+test "stream_terminal: paste: bracketed paste frames the text" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[?2004h")
+    assert t.has_mode(tsvt.MODE_BRACKETED_PASTE)
+    let out = std.bytes.Bytes.new()
+    tsvt.paste_encode(std.bytes.of_str("hello\nworld"), true, mut out)
+    assert stream_clip_text(out) == "\x1b[200~hello\nworld\x1b[201~"
+    let crlf = std.bytes.Bytes.new()
+    tsvt.paste_encode(std.bytes.of_str("hello\r\nworld"), true, mut crlf)
+    assert stream_clip_text(crlf) == "\x1b[200~hello\r\nworld\x1b[201~"
+    let frame = std.bytes.Bytes.new()
+    tsvt.paste_encode(std.bytes.of_str("he\x1b[201~llo"), true, mut frame)
+    assert stream_clip_text(frame) == "\x1b[200~he [201~llo\x1b[201~"
+}
+
+test "stream_terminal: paste: mode 5522 without clipboard_read pastes text" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[?5522h")
+    assert t.has_mode(tsvt.MODE_PASTE_EVENTS)
+    let out = std.bytes.Bytes.new()
+    tsvt.paste_encode(std.bytes.of_str("hello"), false, mut out)
+    assert stream_clip_text(out) == "hello"
+    assert replies(mut t) == ""
+}
+
+test "stream_terminal: paste: text source never becomes an event" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[?5522h")
+    t.host.clipboard_read = true
+    let out = std.bytes.Bytes.new()
+    tsvt.paste_encode(std.bytes.of_str("committed"), false, mut out)
+    assert stream_clip_text(out) == "committed"
+    assert events(mut t).len() == 0
+    assert replies(mut t) == ""
+}
+
+test "stream_terminal: paste: mode 5522 DECRQM requires clipboard read effect" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B[?5522$$p")
+    assert replies(mut t) == "\x1B[?5522;0$$y"
+    feed(mut t, "\x1B[?5522h")
+    assert t.has_mode(tsvt.MODE_PASTE_EVENTS)
+    feed(mut t, "\x1B[?5522$$p")
+    assert replies(mut t) == "\x1B[?5522;0$$y"
+    t.host.clipboard_read = true
+    feed(mut t, "\x1B[?5522$$p")
+    assert replies(mut t) == "\x1B[?5522;1$$y"
+    feed(mut t, "\x1B[?5522l")
+    assert !t.has_mode(tsvt.MODE_PASTE_EVENTS)
+    feed(mut t, "\x1B[?5522$$p")
+    assert replies(mut t) == "\x1B[?5522;2$$y"
+    t.host.clipboard_read = false
+    feed(mut t, "\x1B[?5522$$p")
+    assert replies(mut t) == "\x1B[?5522;0$$y"
+}
+
+test "stream_terminal: full reset drops kitty clipboard grants" {
+    let t = terminal(80, 24)
+    t.host.clipboard_write = true
+    t.host.clipboard_read = true
+    let _ = stream_write_flags(mut t, "\x1B]5522;type=write:pw=cHc=:name=YXBw\x1B\\", true)
+    feed(mut t, "\x1Bc")
+    let _ = events(mut t)
+    let _ = replies(mut t)
+    let r = stream_read_flags(mut t, "\x1B]5522;type=read:pw=cHc=:name=YXBw;dGV4dC9wbGFpbg==\x1B\\", false)
+    assert r.0 == 1 && !r.1
+}

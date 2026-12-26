@@ -1,0 +1,39 @@
+{
+  "cellFlags": {
+    "BLINK": 64,
+    "BOLD": 1,
+    "FAINT": 128,
+    "INVERSE": 16,
+    "INVISIBLE": 32,
+    "ITALIC": 2,
+    "OVERLINE": 2048,
+    "STRIKETHROUGH": 8,
+    "UL_STYLE_B0": 256,
+    "UL_STYLE_B1": 512,
+    "UL_STYLE_B2": 1024,
+    "UNDERLINE": 4
+  },
+  "modeBits": {
+    "ALT_SCREEN": 1,
+    "AUTOWRAP": 131072,
+    "BRACKETED_PASTE": 2,
+    "CURSOR_KEY_APP": 512,
+    "FOCUS_EVENTS": 4,
+    "KEYPAD_APP": 1024,
+    "KITTY_KBD_1": 2048,
+    "KITTY_KBD_2": 4096,
+    "KITTY_KBD_3": 8192,
+    "KITTY_KBD_4": 16384,
+    "KITTY_KBD_5": 32768,
+    "MOUSE_ALT_SCROLL_DISABLED": 1048576,
+    "MOUSE_ANY_EVENT": 64,
+    "MOUSE_BTN_EVENT": 32,
+    "MOUSE_SGR": 128,
+    "MOUSE_SGR_PIXEL": 256,
+    "MOUSE_VT200": 16,
+    "MOUSE_X10": 8,
+    "ORIGIN_MODE": 65536,
+    "REVERSE_COLORS": 524288,
+    "SYNC_OUTPUT": 262144
+  }
+}

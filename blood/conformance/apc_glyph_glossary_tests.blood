@@ -1,0 +1,146 @@
+/// Translated from Ghostty terminal/apc/glyph/Glossary.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "apc/glyph/Glossary: Entry init decodes glyf payload and applies register fields" {
+    let t = terminal(80, 24)
+    let _ = kitty_glyph(mut t, "r;cp=E000;upm=2048;aw=1024;lh=1536;width=2;size=stretch;align=end,start;pad=0.1,0.2,0.3,0.4;${KITTY_TRIANGLE}")
+    match t.glyphs() {
+        .Some(g) => match g.get_view(0xE000) {
+            .Some(slot) => {
+                assert slot.entry.design.units_per_em == 2048
+                assert slot.entry.design.advance_width == 1024
+                assert slot.entry.design.line_height == 1536
+                assert slot.entry.width == tsvt.GlyphWidth.Wide
+                assert slot.entry.constraint.size == tsvt.GlyphConstraintSize.Stretch
+                assert slot.entry.constraint.align_horizontal == tsvt.GlyphConstraintAlign.End
+                assert slot.entry.constraint.align_vertical == tsvt.GlyphConstraintAlign.Start
+                assert slot.entry.constraint.pad_top == 0.1
+                assert slot.entry.constraint.pad_right == 0.2
+                assert slot.entry.constraint.pad_bottom == 0.3
+                assert slot.entry.constraint.pad_left == 0.4
+                assert slot.entry.outline.points.len() == 3
+                assert slot.entry.outline.contours.len() == 1
+            }
+            .None => assert false
+        }
+        .None => assert false
+    }
+}
+
+test "apc/glyph/Glossary: Entry init rejects invalid register payload" {
+    let t = terminal(80, 24)
+    assert kitty_glyph(mut t, "r;cp=e000;%%%not-base64%%%") == "\x1b_25a1;r;cp=e000;status=1;reason=malformed_payload\x1b\\"
+    assert !kitty_glyph_has(t, 0xE000)
+}
+
+test "apc/glyph/Glossary: Entry init rejects glyf allocation over limit" {
+    let t = terminal(80, 24)
+    assert kitty_glyph(mut t, "r;cp=e000;AAEAAAAAAAAAABVVAAA5/zn/Of85/zn/Of85/zn/Of85/zn/Of85/zn/Of85/zn/Of85/zn/Of85VQ==") == "\x1b_25a1;r;cp=e000;status=0\x1b\\"
+    assert kitty_glyph_has(t, 0xE000)
+}
+
+test "apc/glyph/Glossary: Entry init accepts largest glyf points allocation under limit" {
+    let t = terminal(80, 24)
+    assert kitty_glyph(mut t, "r;cp=e000;AAIAAAAAAAAAAAAAFVQAADn/Of85/zn/Of85/zn/Of85/zn/Of85/zn/Of85/zn/Of85/zn/Of85/zlU") == "\x1b_25a1;r;cp=e000;status=0\x1b\\"
+    assert kitty_glyph_has(t, 0xE000)
+    match t.glyphs() {
+        .Some(g) => match g.get_view(0xE000) {
+            .Some(slot) => {
+                assert slot.entry.outline.points.len() == 5461
+                assert slot.entry.outline.contours.len() == 2
+            }
+            .None => assert false
+        }
+        .None => assert false
+    }
+}
+
+test "apc/glyph/Glossary: Glossary register overwrites and moves entry to newest position" {
+    let t = terminal(80, 24)
+    let _ = kitty_glyph(mut t, "r;cp=E000;${KITTY_TRIANGLE}")
+    let _ = kitty_glyph(mut t, "r;cp=E001;${KITTY_TRIANGLE}")
+    let _ = kitty_glyph(mut t, "r;cp=E000;${KITTY_TRIANGLE}")
+    match t.glyphs() {
+        .Some(g) => {
+            assert g.len() == 2
+            assert g.codepoint_at(0) == 0xE001
+            assert g.codepoint_at(1) == 0xE000
+        }
+        .None => assert false
+    }
+}
+
+test "apc/glyph/Glossary: Glossary register evicts oldest entry" {
+    let t = terminal(80, 24)
+    for i in 0..1025u64 {
+        let _ = kitty_glyph(mut t, "r;cp=${kitty_hex(0xE000 + i)};${KITTY_TRIANGLE}")
+    }
+    match t.glyphs() {
+        .Some(g) => {
+            assert g.len() == 1024
+            assert !g.contains(0xE000)
+            assert g.contains(0xE001)
+            assert g.contains(0xE400)
+        }
+        .None => assert false
+    }
+}
+
+test "apc/glyph/Glossary: Glossary register rejects non-PUA codepoint" {
+    let t = terminal(80, 24)
+    assert kitty_glyph(mut t, "r;cp=41;${KITTY_TRIANGLE}") == "\x1b_25a1;r;cp=41;status=1;reason=out_of_namespace\x1b\\"
+    assert !kitty_glyph_has(t, 0x41)
+}
+
+test "apc/glyph/Glossary: Glossary delete removes one PUA slot and ignores empty PUA slot" {
+    let t = terminal(80, 24)
+    let _ = kitty_glyph(mut t, "r;cp=E000;${KITTY_TRIANGLE}")
+    let _ = kitty_glyph(mut t, "r;cp=E001;${KITTY_TRIANGLE}")
+    assert kitty_glyph(mut t, "c;cp=E000") == "\x1b_25a1;c;status=0\x1b\\"
+    assert !kitty_glyph_has(t, 0xE000)
+    assert kitty_glyph_has(t, 0xE001)
+    assert kitty_glyph(mut t, "c;cp=E000") == "\x1b_25a1;c;status=0\x1b\\"
+    match t.glyphs() {
+        .Some(g) => assert g.len() == 1
+        .None => assert false
+    }
+    assert kitty_glyph_has(t, 0xE001)
+}
+
+test "apc/glyph/Glossary: Glossary delete rejects non-PUA codepoint" {
+    let t = terminal(80, 24)
+    let _ = kitty_glyph(mut t, "r;cp=E000;${KITTY_TRIANGLE}")
+    assert kitty_glyph(mut t, "c;cp=41") == "\x1b_25a1;c;status=1;reason=out_of_namespace\x1b\\"
+    match t.glyphs() {
+        .Some(g) => assert g.len() == 1
+        .None => assert false
+    }
+    assert kitty_glyph_has(t, 0xE000)
+}
+
+test "apc/glyph/Glossary: Glossary clearAndFree removes all slots and remains reusable" {
+    let t = terminal(80, 24)
+    let _ = kitty_glyph(mut t, "r;cp=E000;${KITTY_TRIANGLE}")
+    let _ = kitty_glyph(mut t, "r;cp=E001;${KITTY_TRIANGLE}")
+    assert kitty_glyph(mut t, "c") == "\x1b_25a1;c;status=0\x1b\\"
+    match t.glyphs() {
+        .Some(g) => assert g.len() == 0
+        .None => {}
+    }
+    assert !kitty_glyph_has(t, 0xE000)
+    assert !kitty_glyph_has(t, 0xE001)
+    let _ = kitty_glyph(mut t, "r;cp=E002;${KITTY_TRIANGLE}")
+    match t.glyphs() {
+        .Some(g) => assert g.len() == 1
+        .None => assert false
+    }
+    assert kitty_glyph_has(t, 0xE002)
+}
+
+test "apc/glyph/Glossary: Glossary contains reports registered slots" {
+    let t = terminal(80, 24)
+    assert !kitty_glyph_has(t, 0xE000)
+    let _ = kitty_glyph(mut t, "r;cp=E000;${KITTY_TRIANGLE}")
+    assert kitty_glyph_has(t, 0xE000)
+    assert !kitty_glyph_has(t, 0xE001)
+}

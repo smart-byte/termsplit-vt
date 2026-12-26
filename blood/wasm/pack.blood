@@ -1,0 +1,133 @@
+/// Cells in the form that the renderer reads, six little-endian words each:
+///
+/// 0. first scalar, zero for a blank
+/// 1. foreground red, green, blue, background red
+/// 2. background green, blue, then 16 bits of `FLAG_*`
+/// 3. width (2 for a wide character, 0 for its second half), further scalars, low half of the link
+/// 4. high half of the link, underline red, green
+/// 5. underline blue, `META_*`
+namespace tsvt_wasm
+
+priv const CELL_WORDS: u64 = 6
+
+priv const FLAG_BOLD: u32 = 1
+priv const FLAG_ITALIC: u32 = 2
+priv const FLAG_UNDERLINE: u32 = 4
+priv const FLAG_STRIKETHROUGH: u32 = 8
+priv const FLAG_INVERSE: u32 = 16
+priv const FLAG_INVISIBLE: u32 = 32
+priv const FLAG_BLINK: u32 = 64
+priv const FLAG_FAINT: u32 = 128
+priv const FLAG_UNDERLINE_SHIFT: u32 = 8
+priv const FLAG_OVERLINE: u32 = 0x800
+
+priv const META_FOREGROUND_DEFAULT: u32 = 1
+priv const META_BACKGROUND_DEFAULT: u32 = 2
+priv const META_UNDERLINE_COLORED: u32 = 4
+
+priv fn rgb(value: u32) -> tsvt.Rgb {
+    tsvt.Rgb { r: ((value >> 16) & 0xFF).to_u8(), g: ((value >> 8) & 0xFF).to_u8(), b: (value & 0xFF).to_u8() }
+}
+
+priv fn rgb_pack(c: tsvt.Rgb) -> u32 { (c.r.to_u32() << 16) | (c.g.to_u32() << 8) | c.b.to_u32() }
+
+/// Foreground or background of cells without a color, `0xRRGGBB`.
+priv fn default_color(t: tsvt.Terminal, foreground: bool) -> u32 {
+    let color = if foreground != t.has_mode(tsvt.MODE_REVERSE_COLORS) { t.color(.Foreground) } else { t.color(.Background) }
+    if color is .Some(c) { return rgb_pack(c) }
+    if foreground != t.has_mode(tsvt.MODE_REVERSE_COLORS) { 0xFF_FFFF } else { 0 }
+}
+
+/// A `COLOR_*` value of a foreground or background as `0xRRGGBB`.
+@inline
+priv fn resolve(t: tsvt.Terminal, color: u32, foreground: bool) -> u32 {
+    if color & tsvt.COLOR_RGB != 0 { return color & 0xFF_FFFF }
+    if color == tsvt.COLOR_NONE { default_color(t, foreground) } else { rgb_pack(t.palette((color & 0xFF).to_u8())) }
+}
+
+/// Everything in a packed cell that does not depend on its text.
+@derive(Copy)
+priv struct Paint {
+    colors: u32
+    background: u32
+    shape: u32
+    link: u32
+    tail: u32
+}
+
+/// `FLAG_*` for the attributes of a style.
+priv fn flags_of(attrs: u32) -> u32 {
+    let kind = (attrs & tsvt.ATTR_UNDERLINE) >> tsvt.ATTR_UNDERLINE_SHIFT
+    let flags = kind << FLAG_UNDERLINE_SHIFT
+    if kind != 0 { flags |= FLAG_UNDERLINE }
+    if attrs & tsvt.ATTR_BOLD != 0 { flags |= FLAG_BOLD }
+    if attrs & tsvt.ATTR_ITALIC != 0 { flags |= FLAG_ITALIC }
+    if attrs & tsvt.ATTR_STRIKETHROUGH != 0 { flags |= FLAG_STRIKETHROUGH }
+    if attrs & tsvt.ATTR_INVERSE != 0 { flags |= FLAG_INVERSE }
+    if attrs & tsvt.ATTR_INVISIBLE != 0 { flags |= FLAG_INVISIBLE }
+    if attrs & tsvt.ATTR_BLINK != 0 { flags |= FLAG_BLINK }
+    if attrs & tsvt.ATTR_FAINT != 0 { flags |= FLAG_FAINT }
+    if attrs & tsvt.ATTR_OVERLINE != 0 { flags |= FLAG_OVERLINE }
+    flags
+}
+
+priv fn paint_of(mut b: Browser, style: tsvt.Style, key: std.crypto.SipKey) -> Paint {
+    let foreground = resolve(b.t, style.fg, true)
+    let background = resolve(b.t, style.bg, false)
+    let underline = if style.underline == tsvt.COLOR_NONE { foreground } else { resolve(b.t, style.underline, true) }
+    let flags = flags_of(style.attrs)
+    let meta: u32 = 0
+    if style.fg == tsvt.COLOR_NONE { meta |= META_FOREGROUND_DEFAULT }
+    if style.bg == tsvt.COLOR_NONE { meta |= META_BACKGROUND_DEFAULT }
+    if style.underline != tsvt.COLOR_NONE { meta |= META_UNDERLINE_COLORED }
+    let link: u32 = if style.link == 0 { 0 } else { link_number(mut b, style.link, key) }
+    Paint {
+        colors: (foreground >> 16) | (foreground & 0xFF00) | ((foreground & 0xFF) << 16) | ((background >> 16) << 24)
+        background: ((background >> 8) & 0xFF) | ((background & 0xFF) << 8) | (flags << 16)
+        shape: (link & 0xFFFF) << 16
+        link: (link >> 16) | (underline & 0xFF_0000) | ((underline & 0xFF00) << 16)
+        tail: (underline & 0xFF) | (meta << 8)
+    }
+}
+
+/// Packs a copied row and returns its number of cells. Writes nothing when `out` is too small.
+@overflow(wrap)
+priv fn pack(mut b: Browser, row: tsvt.Row, key: std.crypto.SipKey, mut scalars: buf<u32>, mut out: [u32]) -> u32 {
+    let cols = b.t.cols()
+    if out.len() < cols * CELL_WORDS { return cols.to_u32() }
+    let x: u64 = 0
+    for run in std.buf.view_of(row.runs) {
+        let style = b.t.run_style(row, run)
+        let paint = paint_of(mut b, style, key)
+        while x < run.end {
+            let cell = row.cells.get(x)
+            let scalar: u32 = if cell & tsvt.TAG_BG_PALETTE == 0 { (cell & tsvt.CELL_PAYLOAD).to_u32() } else { 0 }
+            // Widths 1, 2, 0 and 1 for a narrow and a wide character, its second half and a spacer.
+            let shape = paint.shape | ((0x49 >> ((cell & tsvt.CELL_WIDTH) >> 25).to_u32()) & 3)
+            if cell & tsvt.CELL_TAG == tsvt.TAG_CLUSTER {
+                scalars.clear()
+                b.t.row_scalars(row, x, mut scalars)
+                scalar = scalars.get(0)
+                shape |= std.num.min(scalars.len() - 1, 0xFF).to_u32() << 8
+            }
+            cell_put(mut out[x * CELL_WORDS..(x + 1) * CELL_WORDS], scalar, shape, paint)
+            x += 1
+        }
+    }
+    let blank = paint_of(mut b, tsvt.Style {}, key)
+    while x < cols {
+        cell_put(mut out[x * CELL_WORDS..(x + 1) * CELL_WORDS], 0, 1, blank)
+        x += 1
+    }
+    cols.to_u32()
+}
+
+@inline(always)
+priv fn cell_put(mut out: [u32], scalar: u32, shape: u32, paint: Paint) {
+    out[0] = scalar
+    out[1] = paint.colors
+    out[2] = paint.background
+    out[3] = shape
+    out[4] = paint.link
+    out[5] = paint.tail
+}

@@ -1,0 +1,463 @@
+/// A terminal: two screens, scrollback, modes, colors and the parser that drives them.
+///
+/// The engine performs no I/O and calls nothing back. `write` changes state, queues events for the
+/// embedder and collects replies for the program; facts it cannot know are plain fields of `Host`.
+namespace tsvt
+
+/// KAM, ANSI mode 2. The embedder should drop key presses while it is on.
+pub const MODE_KEYBOARD_LOCK: u64 = 0x1
+/// IRM, ANSI mode 4: text moves the rest of the row to the right.
+pub const MODE_INSERT: u64 = 0x2
+/// SRM, ANSI mode 12: off when the program wants keys echoed locally.
+pub const MODE_SEND_RECEIVE: u64 = 0x4
+/// LNM, ANSI mode 20: a line feed also returns to the first column.
+pub const MODE_LINEFEED: u64 = 0x8
+/// DECCKM, ?1: arrow keys send their application form.
+pub const MODE_CURSOR_KEYS: u64 = 0x10
+/// DECCOLM, ?3.
+pub const MODE_132_COLUMNS: u64 = 0x20
+/// DECSCLM, ?4.
+pub const MODE_SLOW_SCROLL: u64 = 0x40
+/// DECSCNM, ?5: foreground and background change places on the whole screen.
+pub const MODE_REVERSE_COLORS: u64 = 0x80
+/// DECOM, ?6: the cursor is addressed inside the scrolling region.
+pub const MODE_ORIGIN: u64 = 0x100
+/// DECAWM, ?7: text goes on in the next row.
+pub const MODE_WRAPAROUND: u64 = 0x200
+/// DECARM, ?8.
+pub const MODE_AUTOREPEAT: u64 = 0x400
+/// ?9: the mouse reports presses only.
+pub const MODE_MOUSE_X10: u64 = 0x800
+/// ?12.
+pub const MODE_CURSOR_BLINK: u64 = 0x1000
+/// DECTCEM, ?25.
+pub const MODE_CURSOR_VISIBLE: u64 = 0x2000
+/// ?40: DECCOLM may ask for another number of columns.
+pub const MODE_ALLOW_132_COLUMNS: u64 = 0x4000
+/// ?45: backspace goes back into a row that was wrapped.
+pub const MODE_REVERSE_WRAP: u64 = 0x8000
+/// ?47: the alternate screen.
+pub const MODE_ALT_SCREEN: u64 = 0x1_0000
+/// DECNKM, ?66, also set by `ESC =`: the keypad sends its application form.
+pub const MODE_KEYPAD: u64 = 0x2_0000
+/// DECBKM, ?67: backspace sends BS instead of DEL.
+pub const MODE_BACKARROW: u64 = 0x4_0000
+/// DECLRMM, ?69: DECSLRM may set a left and a right margin.
+pub const MODE_SIDE_MARGINS: u64 = 0x8_0000
+/// ?1000: the mouse reports presses and releases.
+pub const MODE_MOUSE_NORMAL: u64 = 0x10_0000
+/// ?1002: also motion while a button is held.
+pub const MODE_MOUSE_BUTTON: u64 = 0x20_0000
+/// ?1003: every motion.
+pub const MODE_MOUSE_ANY: u64 = 0x40_0000
+/// ?1004: gaining and losing the keyboard is reported, see `focus_encode`.
+pub const MODE_FOCUS: u64 = 0x80_0000
+/// ?1005: mouse coordinates as UTF-8.
+pub const MODE_MOUSE_UTF8: u64 = 0x100_0000
+/// ?1006: mouse coordinates as decimal numbers.
+pub const MODE_MOUSE_SGR: u64 = 0x200_0000
+/// ?1007: the wheel sends arrow keys on the alternate screen.
+pub const MODE_ALTERNATE_SCROLL: u64 = 0x400_0000
+/// ?1015.
+pub const MODE_MOUSE_URXVT: u64 = 0x800_0000
+/// ?1016: mouse coordinates in pixels.
+pub const MODE_MOUSE_PIXELS: u64 = 0x1000_0000
+/// ?1035: Num Lock does not change what the keypad sends.
+pub const MODE_IGNORE_NUM_LOCK: u64 = 0x2000_0000
+/// ?1036: a key pressed with Alt sends ESC first.
+pub const MODE_ALT_ESCAPE: u64 = 0x4000_0000
+/// ?1039.
+pub const MODE_ALT_SENDS_ESCAPE: u64 = 0x8000_0000
+/// ?1045: as `MODE_REVERSE_WRAP`, for every row up to the top of the screen.
+pub const MODE_REVERSE_WRAP_EXTENDED: u64 = 0x1_0000_0000
+/// ?1047: the alternate screen, cleared when it is left.
+pub const MODE_ALT_CLEAR: u64 = 0x2_0000_0000
+/// ?1048: saves the cursor when set and restores it when reset.
+pub const MODE_SAVE_CURSOR: u64 = 0x4_0000_0000
+/// ?1049: the alternate screen, cleared when it is entered, and the cursor saved.
+pub const MODE_ALT_SAVE: u64 = 0x8_0000_0000
+/// ?2004: pasted text is marked, see `paste_encode`.
+pub const MODE_BRACKETED_PASTE: u64 = 0x10_0000_0000
+/// ?2026: a renderer should wait until the program resets it, for a limited time.
+pub const MODE_SYNC: u64 = 0x20_0000_0000
+/// ?2027: characters that belong together share a cell.
+pub const MODE_CLUSTERS: u64 = 0x40_0000_0000
+/// ?2031: a change between light and dark is reported.
+pub const MODE_REPORT_COLOR_SCHEME: u64 = 0x80_0000_0000
+/// ?2033: showing and hiding the terminal is reported.
+pub const MODE_REPORT_VISIBILITY: u64 = 0x100_0000_0000
+/// ?2048: a change of size is reported.
+pub const MODE_REPORT_SIZE: u64 = 0x200_0000_0000
+/// ?5522: a paste is announced instead of sent, see `ClipboardRead`.
+pub const MODE_PASTE_EVENTS: u64 = 0x400_0000_0000
+
+/// Modes that are on in a new terminal: 12, ?7, ?25, ?1007, ?1035 and ?1036.
+pub const MODE_DEFAULTS: u64 = 0x6400_2204
+
+/// Styles kept before unused ones are looked for; a screen of few cells gets by with less.
+priv const STYLE_LIMIT_MIN: u64 = 1024
+/// Words of grapheme clusters kept before unused ones are looked for.
+priv const CLUSTER_LIMIT_MIN: u64 = 4096
+
+/// How a terminal begins and what it may keep.
+@derive(Copy)
+pub struct Config {
+    pub cols: u64 = 80
+    pub rows: u64 = 24
+    /// Rows kept after they scroll off the primary screen.
+    pub scrollback_rows: u64 = 10_000
+    /// Most bytes for those rows, as their contents need them; the buffers that hold them can be larger by
+    /// half and 4 KiB for each block of rows. Whole blocks are dropped to stay below it. The newest
+    /// block, up to 1,024 rows, is neither counted nor dropped. Hyperlinks may take as much again, but
+    /// no more than 4 KiB for each of `scrollback_rows`, and always 1 MiB. Beyond that new text gets no
+    /// links until rows with links are gone.
+    pub scrollback_bytes: u64 = 0xFFFF_FFFF_FFFF_FFFF
+    pub cursor_shape: CursorShape = .Block
+    pub cursor_blink: bool = false
+    /// Most memory for Kitty images, per screen. An image that is still arriving may take as much
+    /// again. Zero turns the graphics protocol off.
+    pub graphics_bytes: u64 = 320_000_000
+    /// `MODE_*` bits that are on after a reset.
+    pub modes: u64 = MODE_DEFAULTS
+    /// Whether `Terminal.next_event` reports anything.
+    pub events: bool = true
+}
+
+/// What the embedder knows and programs ask for. Change the fields at any time.
+pub struct Host {
+    /// Answer to ENQ.
+    pub answerback: std.bytes.Bytes
+    /// Name and version reported to XTVERSION.
+    pub version: std.bytes.Bytes
+    /// Terminfo name reported to XTGETTCAP.
+    pub terminal_name: std.bytes.Bytes
+    /// Size of one cell in pixels, at most 65,535 each. While one is zero, questions for sizes in
+    /// pixels stay unanswered, mode 2048 reports zero pixels, and an image counts as placed only when
+    /// the program gave its size in cells.
+    pub cell_width: u64 = 0
+    pub cell_height: u64 = 0
+    pub color_scheme: Option<ColorScheme> = .None
+    pub visible: bool = true
+    /// What the embedder takes part in. To programs the others look unsupported.
+    pub clipboard_read: bool = false
+    pub clipboard_write: bool = false
+    pub program_status: bool = false
+    pub program_resume: bool = false
+    /// OSC 72: the embedder passes drags to `Terminal.drag_move`, `drag_leave` and `drag_drop`.
+    pub drag_and_drop: bool = false
+    /// Primary device attributes (DA1): the level, then the features.
+    pub conformance_level: u16 = 62
+    pub features: Vec<u16>
+    /// Secondary device attributes (DA2).
+    pub device_type: u16 = 1
+    pub firmware_version: u16 = 0
+    /// Tertiary device attributes (DA3).
+    pub unit_id: u32 = 0
+}
+
+/// One terminal. See `Terminal.new`, `Terminal.write` and `Terminal.update`.
+pub struct Terminal {
+    cols: u64
+    rows: u64
+    top: u64 = 0
+    bottom: u64 = 0
+    left: u64 = 0
+    right: u64 = 0
+    modes: u64
+    /// Style and marks of the next cell, up to date unless `PRINT_PEN` is set.
+    template: u64 = 0
+    print_flags: u32 = 0
+    /// Last printed scalar, for REP.
+    previous: u32 = 0
+    alternate: bool = false
+    screen: Screen
+    other: Screen
+    parser: Parser
+    styles: StyleTable
+    style_limit: u64
+    links: LinkTable
+    colors: Colors
+    /// What XTRESTORE brings back: the modes after a reset until XTSAVE stores others.
+    saved_modes: u64
+    /// Which of the saved mouse modes counted.
+    saved_events: MouseEventMode = .None
+    saved_format: MouseFormat = .X10
+    /// One bit per column; empty means a stop every eight columns.
+    tabs: buf<u64>
+    config: Config
+    pub host: Host
+    replies: std.bytes.Bytes
+    events: std.VecDeque<Event>
+    /// How many events the embedder has to take before the input goes on.
+    holding: u32 = 0
+    blocked: bool = false
+    title: std.bytes.Bytes
+    pwd: std.bytes.Bytes
+    title_stack: Vec<std.bytes.Bytes>
+    mouse_shape: MouseShape = .Text
+    mouse_events: MouseEventMode = .None
+    mouse_format: MouseFormat = .X10
+    /// The program asked for shift-click itself (XTSHIFTESCAPE).
+    mouse_shift_capture: Option<bool> = .None
+    modify_other_keys: bool = false
+    /// DECSCUSR 0 or nothing yet: the cursor follows `Config`.
+    cursor_default: bool = true
+    /// DECSACE selected rectangles over streams.
+    rectangle_extent: bool = false
+    /// Whether the shell draws its prompt again after a resize. Off until the shell says so: a prompt
+    /// that is cleared but not drawn again would be lost.
+    prompt_redraw: OscPromptRedraw = .False
+    /// Empty until a program uses one of the protocols.
+    extras: Vec<Extras>
+    glyph_revision: u64 = 0
+    /// Counts row revisions, and changes that affect every row.
+    revision: u64 = 0
+    epoch: u64 = 1
+    /// The epoch in which the rows of the screen got their revisions.
+    revised: u64 = 0
+    /// Counts changes of size, which renumber the rows.
+    resizes: u64 = 0
+}
+
+/// An empty terminal. Sizes outside 1 to 65,535 are brought into that range.
+pub fn Terminal.new(config: Config) -> Terminal {
+    let cols = std.num.max(1, std.num.min(config.cols, 0xFFFF))
+    let rows = std.num.max(1, std.num.min(config.rows, 0xFFFF))
+    let screen = screen_new(cols, rows, config.scrollback_rows, config.scrollback_bytes)
+    screen.cursor_shape = config.cursor_shape
+    let modes = config.modes
+    if config.cursor_blink { modes |= MODE_CURSOR_BLINK }
+    let t = Terminal {
+        cols
+        rows
+        bottom: rows - 1
+        right: cols - 1
+        modes
+        screen: move screen
+        other: screen_empty()
+        parser: Parser { capture: std.bytes.Bytes.new() }
+        styles: StyleTable.new()
+        style_limit: style_limit_min(cols * rows)
+        links: links_new(config)
+        colors: colors_new()
+        saved_modes: modes
+        tabs: std.buf.new<u64>()
+        config
+        host: Host {
+            answerback: std.bytes.Bytes.new()
+            version: std.bytes.Bytes.new()
+            terminal_name: std.bytes.Bytes.new()
+            features: [22]
+        }
+        replies: std.bytes.Bytes.new()
+        events: std.VecDeque.new<Event>()
+        title: std.bytes.Bytes.new()
+        pwd: std.bytes.Bytes.new()
+        title_stack: []
+        extras: []
+    }
+    print_flags_restore(mut t)
+    t
+}
+
+/// Rebuilds the reasons to leave the direct print path after modes or margins changed as a whole.
+priv fn print_flags_restore(mut t: Terminal) {
+    t.print_flags = PRINT_PEN | (t.print_flags & PRINT_STATUS_LINE)
+    print_flag(mut t, PRINT_INSERT, t.modes & MODE_INSERT != 0)
+    print_flag(mut t, PRINT_NO_WRAP, t.modes & MODE_WRAPAROUND == 0)
+    print_flag(mut t, PRINT_MARGINS, has_side_margins(t))
+    charset_changed(mut t)
+}
+
+/// Whether column `x` has a tab stop.
+@inline
+@overflow(wrap)
+priv fn tab_stop_at(t: Terminal, x: u64) -> bool {
+    if t.tabs.len() == 0 { return x & 7 == 0 && x != 0 && x + 1 != t.cols }
+    (t.tabs.get(x >> 6) >> (x & 63)) & 1 != 0
+}
+
+/// Replaces the implicit default stops by a bit set that can be edited.
+@overflow(wrap)
+priv fn tabs_edit(mut t: Terminal, x: u64, on: bool) {
+    if t.tabs.len() == 0 {
+        t.tabs = std.buf.filled<u64>((t.cols + 63) >> 6, 0x0101_0101_0101_0101)
+        t.tabs.set(0, 0x0101_0101_0101_0100)
+        let last = t.cols - 1
+        t.tabs.set(last >> 6, t.tabs.get(last >> 6) & ~(1u64 << (last & 63)))
+    }
+    let bit: u64 = 1u64 << (x & 63)
+    let word = t.tabs.get(x >> 6)
+    t.tabs.set(x >> 6, if on { word | bit } else { word & ~bit })
+}
+
+priv fn tabs_clear(mut t: Terminal) { t.tabs = std.buf.filled<u64>((t.cols + 63) >> 6, 0) }
+
+/// HT: the next tab stop or the right margin.
+@overflow(wrap)
+priv fn cursor_tab(mut t: Terminal) {
+    let x = t.screen.x
+    if x >= t.right { return }
+    if t.tabs.len() == 0 {
+        t.screen.x = std.num.min((x | 7) + 1, t.right)
+        return
+    }
+    while x < t.right {
+        x += 1
+        if tab_stop_at(t, x) { break }
+    }
+    t.screen.x = x
+}
+
+/// The tab stop before column `from`, or the left edge.
+@overflow(wrap)
+priv fn tab_before(t: Terminal, from: u64) -> u64 {
+    let limit: u64 = if t.modes & MODE_ORIGIN != 0 { t.left } else { 0 }
+    let x = from
+    while x > limit {
+        x -= 1
+        if tab_stop_at(t, x) { break }
+    }
+    x
+}
+
+@overflow(wrap)
+priv fn style_limit_min(cells: u64) -> u64 { std.num.min(STYLE_LIMIT_MIN, 4 + cells * 2) }
+
+/// Frees styles that no cell uses any more.
+@cold
+@overflow(wrap)
+priv fn styles_collect(mut t: Terminal) {
+    styles_mark(t.screen, mut t.styles)
+    styles_mark(t.other, mut t.styles)
+    style_table_sweep(mut t.styles)
+    history_forget_styles(mut t.screen.history, t.styles)
+    history_forget_styles(mut t.other.history, t.styles)
+    // The pen can have a style that no cell uses.
+    pen_changed(mut t)
+    t.style_limit = std.num.max(style_limit_min(t.cols * t.rows), t.styles.live * 2)
+}
+
+@overflow(wrap)
+priv fn styles_mark(s: Screen, mut table: StyleTable) {
+    for y in 0..s.rows {
+        let line = line_at(s, y)
+        if line & ROW_TEXT != 0 { continue }
+        if line & ROW_RUNS != 0 {
+            let (first, count) = row_words(s.history.page, line)
+            for run in std.buf.slice(s.history.page.words, first + 1, first + count) { style_table_mark(mut table, (run >> 32).to_u32()) }
+            continue
+        }
+        let at = line & ROW_OFFSET
+        let last: u32 = 0
+        for cell in std.buf.slice(s.cells, at, at + row_used(line)) {
+            let word = (cell >> 32).to_u32()
+            if word != last { style_table_mark(mut table, word) }
+            last = word
+        }
+    }
+}
+
+/// Whether `count` more numbers fit into the clusters of the screen. Drops the unused ones if there may be
+/// many.
+@inline(always)
+@overflow(wrap)
+priv fn clusters_have_room(mut s: Screen, count: u64) -> bool {
+    if s.history.page.clusters.len() + count <= s.history.cluster_limit { return true }
+    if s.history.cluster_limit == 0 { return false }
+    clusters_collect(mut s)
+    s.history.cluster_limit != 0
+}
+
+/// Drops clusters of the last page that no cell uses any more.
+@cold
+@overflow(wrap)
+priv fn clusters_collect(mut s: Screen) {
+    let old = std.mem.replace(mut s.history.page.clusters, std.buf.new<u32>())
+    let rows = s.history.base + s.rows
+    for i in 0..rows {
+        let line = s.history.page.lines.get(i)
+        if line & (ROW_TEXT | ROW_RUNS) != 0 { continue }
+        let at = line & ROW_OFFSET
+        let end = at + row_used(line)
+        if line & ROW_RAW != 0 {
+            clusters_move(mut std.buf.slice_mut(mut s.history.page.words, at, end), old, mut s.history.page.clusters)
+        } else {
+            clusters_move(mut std.buf.slice_mut(mut s.cells, at, end), old, mut s.history.page.clusters)
+        }
+    }
+    // The scan is paid for by the garbage it finds, so that grows with the page.
+    let used = s.history.page.clusters.len()
+    let most = std.num.clamp((used + s.cols * rows) * 2, CLUSTER_LIMIT_MIN, CELL_PAYLOAD)
+    s.history.cluster_limit = if used > CELL_PAYLOAD / 2 { 0 } else { most }
+}
+
+/// Does what RIS does, and forgets a sequence that has not ended. `host`, the default colors, and
+/// events and replies that were not taken yet stay.
+pub fn Terminal.reset(mut t: Terminal) {
+    t.parser = Parser { capture: std.bytes.Bytes.new() }
+    terminal_reset(mut t)
+}
+
+/// RIS. Replaced default colors stay, the palette does not.
+priv fn terminal_reset(mut t: Terminal) {
+    if t.alternate { let _ = screen_switch(mut t, false) }
+    // The rows of both screens keep their absolute numbers.
+    let hidden = t.other.scrolled
+    t.other = screen_empty()
+    t.other.scrolled = hidden
+    let scrolled = t.screen.scrolled
+    t.screen = screen_new(t.cols, t.rows, t.screen.history.row_limit, t.screen.history.byte_limit)
+    t.screen.scrolled = scrolled
+    t.screen.cursor_shape = t.config.cursor_shape
+    t.styles = StyleTable.new()
+    t.style_limit = style_limit_min(t.cols * t.rows)
+    t.links = links_new(t.config)
+    t.colors.set = std.buf.new<u32>()
+    t.modes = t.config.modes
+    if t.config.cursor_blink { t.modes |= MODE_CURSOR_BLINK }
+    t.saved_modes = t.modes
+    t.saved_events = .None
+    t.saved_format = .X10
+    t.tabs = std.buf.new<u64>()
+    t.previous = 0
+    t.title.clear()
+    t.pwd.clear()
+    t.title_stack = []
+    t.mouse_events = .None
+    t.mouse_format = .X10
+    t.mouse_shift_capture = .None
+    t.modify_other_keys = false
+    t.cursor_default = true
+    t.rectangle_extent = false
+    t.prompt_redraw = .False
+    extras_reset(mut t)
+    t.epoch += 1
+    margins_reset(mut t)
+    t.print_flags = 0
+    print_flags_restore(mut t)
+}
+
+/// DECSTR, with what xterm resets beyond the VT510 manual: the side margins, cursor style, palette and
+/// modifyOtherKeys. The screen, scrollback, cursor position, default colors, and the mouse, focus and
+/// paste modes stay.
+priv fn terminal_soft_reset(mut t: Terminal) {
+    t.modes = (t.modes & ~MODE_SOFT_RESET) | (t.config.modes & MODE_SOFT_RESET)
+    cursor_style(mut t, 0)
+    margins_reset(mut t)
+    t.rectangle_extent = false
+    t.modify_other_keys = false
+    if t.colors.set.len() != 0 { color_change(mut t, .PaletteAll, 0) }
+    t.screen.protection = PROTECT_OFF
+    t.screen.marks &= ~CELL_PROTECTED
+    t.screen.has_saved = false
+    t.screen.charset = 0
+    cursors_clear(mut t)
+    let link = t.screen.pen.link
+    t.screen.pen = Pen { link: link }
+    t.print_flags = 0
+    print_flags_restore(mut t)
+}
+
+priv const MODE_SOFT_RESET: u64 = MODE_KEYBOARD_LOCK | MODE_INSERT | MODE_CURSOR_KEYS | MODE_ORIGIN | MODE_WRAPAROUND
+    | MODE_CURSOR_VISIBLE | MODE_REVERSE_WRAP | MODE_REVERSE_WRAP_EXTENDED | MODE_KEYPAD | MODE_SIDE_MARGINS

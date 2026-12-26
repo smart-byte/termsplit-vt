@@ -1,0 +1,78 @@
+/// Input: the encoders turn keys, mouse events, pastes and focus changes into the bytes a program expects.
+namespace tsvt_examples.input
+
+/// Bytes as text, with ESC written as `ESC` and other control bytes as `^` and the letter after them.
+fn show(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b == 27 {
+            out.push_str("ESC")
+        } else if b < 32 {
+            out.push_byte('^')
+            out.push_byte(b + 64)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// A key press with the modifiers that the platform reports.
+fn press(key: tsvt.Key, mods: tsvt.KeyMods) -> tsvt.KeyEvent {
+    tsvt.KeyEvent { action: .Press, key, modifiers: mods, consumed: tsvt.KeyMods {}, composing: false, unshifted_codepoint: 0 }
+}
+
+/// Each encoder's output, separated by `|`: an arrow key before and after the program turns on application
+/// cursor keys (DECCKM), Ctrl+C, a paste without and with bracketed paste, a focus report and a mouse press
+/// in SGR format.
+pub fn input_report() -> str {
+    let t = tsvt.Terminal.new(tsvt.Config { cols: 10, rows: 2 })
+    let report = std.bytes.Bytes.new()
+
+    let arrow = std.bytes.Bytes.new()
+    let _ = tsvt.key_encode(press(tsvt.Key.ArrowUp, tsvt.KeyMods {}), b"", t.key_options(), mut arrow)
+    report.push_str(show(arrow.view_of()))
+    report.push_byte('|')
+
+    let _ = t.write(std.bytes.of_str("\x1b[?1h"))
+    let arrow_app = std.bytes.Bytes.new()
+    let _ = tsvt.key_encode(press(tsvt.Key.ArrowUp, tsvt.KeyMods {}), b"", t.key_options(), mut arrow_app)
+    report.push_str(show(arrow_app.view_of()))
+    report.push_byte('|')
+
+    let ctrl_c = std.bytes.Bytes.new()
+    let _ = tsvt.key_encode(press(tsvt.Key.KeyC, tsvt.KeyMods { ctrl: true }), b"c", t.key_options(), mut ctrl_c)
+    report.push_str(show(ctrl_c.view_of()))
+    report.push_byte('|')
+
+    let plain = std.bytes.Bytes.new()
+    tsvt.paste_encode(b"ls", false, mut plain)
+    report.push_str(show(plain.view_of()))
+    report.push_byte('|')
+
+    let bracketed = std.bytes.Bytes.new()
+    tsvt.paste_encode(b"ls", true, mut bracketed)
+    report.push_str(show(bracketed.view_of()))
+    report.push_byte('|')
+
+    let focus = std.bytes.Bytes.new()
+    tsvt.focus_encode(true, mut focus)
+    report.push_str(show(focus.view_of()))
+    report.push_byte('|')
+
+    let _ = t.write(std.bytes.of_str("\x1b[?1000h\x1b[?1006h"))
+    let size = tsvt.MouseSize { screen_width: 100, screen_height: 40, cell_width: 10, cell_height: 20, padding_top: 0, padding_bottom: 0, padding_right: 0, padding_left: 0 }
+    let options = tsvt.MouseOptions { event_mode: t.mouse_events(), format: t.mouse_format(), size, any_button_pressed: false }
+    let event = tsvt.MouseEvent { action: .Press, button: .Some(.Left), modifiers: tsvt.MouseModifiers {}, position: tsvt.MousePosition { x: 15.0, y: 25.0 } }
+    let mouse = std.bytes.Bytes.new()
+    let state = tsvt.MouseState { last_cell: .Untracked }
+    let _ = tsvt.mouse_encode(event, options, mut state, mut mouse)
+    report.push_str(show(mouse.view_of()))
+    std.text.from_utf8_lossy(report.view_of())
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(std.bytes.of_str(input_report()))?
+    0
+}

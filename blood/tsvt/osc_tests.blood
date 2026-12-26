@@ -1,0 +1,282 @@
+/// Unit tests for `osc.blood`.
+namespace tsvt
+
+priv fn osc_t_pwd_is(cmd: OscCommand, want: [u8]) -> bool {
+    if cmd is .ReportPwd(p) { p.view_of().eq(want) } else { false }
+}
+
+priv fn osc_t_progress_is(cmd: OscCommand, want_state: u8, want_value: Option<u8>) -> bool {
+    if cmd is .ProgressReport { state, value } {
+        state == want_state && value == want_value
+    } else {
+        false
+    }
+}
+
+priv fn osc_t_rxvt_is(cmd: OscCommand, want_title: [u8], want_body: [u8]) -> bool {
+    if cmd is .RxvtNotification { title, body } {
+        title.view_of().eq(want_title) && body.view_of().eq(want_body)
+    } else {
+        false
+    }
+}
+
+priv fn osc_t_clip_is(cmd: OscCommand, want_kind: u8, want_data: [u8]) -> bool {
+    if cmd is .ClipboardContents { kind, data } {
+        kind == want_kind && data.view_of().eq(want_data)
+    } else {
+        false
+    }
+}
+
+priv fn osc_t_raw_is(cmd: OscCommand, number: u64, want: [u8], want_end: StringEnd) -> bool {
+    if number == 72 && cmd is .KittyDnd { raw, end } {
+        raw.view_of().eq(want) && end == want_end
+    } else if number == 5522 && cmd is .KittyClipboard { raw, end } {
+        raw.view_of().eq(want) && end == want_end
+    } else if number == 7501 && cmd is .ProgramStatus { raw, end } {
+        raw.view_of().eq(want) && end == want_end
+    } else if number == 7577 && cmd is .ProgramResume { raw, end } {
+        raw.view_of().eq(want) && end == want_end
+    } else {
+        false
+    }
+}
+
+priv fn osc_t_title_is(cmd: OscCommand, want: [u8]) -> bool {
+    if cmd is .WindowTitle(t) { t.view_of().eq(want) } else { false }
+}
+
+priv fn osc_t_hyperlink_start(cmd: OscCommand, want_id: [u8], has_id: bool, want_uri: [u8]) -> bool {
+    if cmd is .Hyperlink(.Start { id, uri }) {
+        let id_ok = if has_id {
+            if id is .Some(v) { v.view_of().eq(want_id) } else { false }
+        } else {
+            id is .None
+        }
+        id_ok && uri.view_of().eq(want_uri)
+    } else {
+        false
+    }
+}
+
+test "osc 0 and 2 set the window title, keeping every byte" {
+    assert osc_t_title_is(osc_parse(b"0;hello world", .Bel), b"hello world")
+    assert osc_t_title_is(osc_parse(b"2;a;b", .St), b"a;b")
+    assert osc_t_title_is(osc_parse(b"0;", .Bel), b"")
+}
+
+test "osc title without a separator is ignored" {
+    assert osc_parse(b"0", .Bel) is .None
+    assert osc_parse(b"2", .St) is .None
+    assert osc_parse(b"", .Bel) is .None
+}
+
+test "osc 0 with a leading zero in the number is ignored" {
+    assert osc_parse(b"00;x", .Bel) is .None
+}
+
+test "osc 1 sets the icon name" {
+    assert osc_parse(b"1;icon", .Bel) is .WindowIcon(_)
+}
+
+test "osc 22 keeps the pointer shape" {
+    assert osc_parse(b"22;pointer", .Bel) is .MouseShape(_)
+}
+
+test "osc 7 keeps the working directory" {
+    assert osc_parse(b"7;file://host/tmp", .St) is .ReportPwd(_)
+}
+
+test "osc 8 start and end" {
+    assert osc_t_hyperlink_start(osc_parse(b"8;;https://example.com", .St), b"", false, b"https://example.com")
+    assert osc_t_hyperlink_start(osc_parse(b"8;id=a1:x=2;https://e.org/x", .Bel), b"a1", true, b"https://e.org/x")
+    assert osc_parse(b"8;;", .Bel) is .Hyperlink(.End)
+}
+
+test "osc 8 keeps the last non-empty id" {
+    assert osc_t_hyperlink_start(osc_parse(b"8;id=one:id=two;u", .Bel), b"two", true, b"u")
+    assert osc_t_hyperlink_start(osc_parse(b"8;id=one:id=;u", .Bel), b"one", true, b"u")
+}
+
+test "osc 8 with an id and no URI is ignored" {
+    assert osc_parse(b"8;id=a;", .Bel) is .None
+}
+
+test "osc 8 without a URI separator is ignored" {
+    assert osc_parse(b"8;id=a", .Bel) is .None
+    assert osc_parse(b"8", .Bel) is .None
+}
+
+test "osc 8 stops scanning options at a malformed one" {
+    assert osc_t_hyperlink_start(osc_parse(b"8;bad:id=z;u", .Bel), b"", false, b"u")
+}
+
+test "osc 777 notify keeps title and body" {
+    assert osc_t_rxvt_is(osc_parse(b"777;notify;Title;Body;with;semis", .St), b"Title", b"Body;with;semis")
+}
+
+test "osc 777 requires the notify extension and two separators" {
+    assert osc_parse(b"777;other;t;b", .Bel) is .None
+    assert osc_parse(b"777;notify;title", .Bel) is .None
+    assert osc_parse(b"777;notify", .Bel) is .None
+}
+
+test "osc 52 with and without a selector" {
+    assert osc_t_clip_is(osc_parse(b"52;;SGk=", .Bel), 'c', b"SGk=")
+    assert osc_t_clip_is(osc_parse(b"52;p;SGk=", .Bel), 'p', b"SGk=")
+    assert osc_t_clip_is(osc_parse(b"52;p;", .Bel), 'p', b"")
+}
+
+test "osc 52 rejects an empty body and a missing selector separator" {
+    assert osc_parse(b"52;", .Bel) is .None
+    assert osc_parse(b"52;pq", .Bel) is .None
+}
+
+test "osc 104 and 112 reset with and without a separator" {
+    assert osc_parse(b"104", .Bel) is .ColorReset(.Palette)
+    assert osc_parse(b"104;", .Bel) is .ColorReset(.Palette)
+    assert osc_parse(b"112", .St) is .ColorReset(.DynamicCursor)
+    assert osc_parse(b"112;", .St) is .ColorReset(.DynamicCursor)
+}
+
+test "osc 72, 5522, 7501 and 7577 forward the raw body and the terminator" {
+    assert osc_t_raw_is(osc_parse(b"72;a=b;c", .Bel), 72, b"a=b;c", .Bel)
+    assert osc_t_raw_is(osc_parse(b"5522;x", .St), 5522, b"x", .St)
+    assert osc_t_raw_is(osc_parse(b"7501;state=idle", .St), 7501, b"state=idle", .St)
+    assert osc_t_raw_is(osc_parse(b"7577;v=1", .Bel), 7577, b"v=1", .Bel)
+}
+
+test "unknown numbers and families without an effect give None" {
+    assert osc_parse(b"9999;x", .Bel) is .None
+    assert osc_parse(b"66;x", .Bel) is .None
+    assert osc_parse(b"99;x", .Bel) is .None
+    assert osc_parse(b"3008;x", .Bel) is .None
+    assert osc_parse(b"1;", .Bel) is .WindowIcon(_)
+}
+
+test "osc capture limits for title and hyperlink leave room for the sentinel" {
+    assert osc_capture_limit(b"0;") == 2047
+    assert osc_capture_limit(b"8;id=x;") == 2047
+    assert osc_capture_limit(b"777;") == 2047
+}
+
+test "osc capture limits for the other families" {
+    assert osc_capture_limit(b"4;") == 2048
+    assert osc_capture_limit(b"133;") == 2048
+    assert osc_capture_limit(b"3008;") == 2048
+    assert osc_capture_limit(b"72;") == 8388608
+    assert osc_capture_limit(b"5522;") == 8388608
+    assert osc_capture_limit(b"52;") == 8388607
+    assert osc_capture_limit(b"7501;") == 4087
+    assert osc_capture_limit(b"7577;") == 4087
+}
+
+test "osc capture limit is zero without a separator or a body" {
+    assert osc_capture_limit(b"0") == 0
+    assert osc_capture_limit(b"104") == 0
+    assert osc_capture_limit(b"9999;") == 0
+    assert osc_capture_limit(b"00;") == 0
+    assert osc_capture_limit(b"") == 0
+}
+
+test "osc payload over the limit is ignored" {
+    let big: std.bytes.Bytes = std.bytes.Bytes.new()
+    big.push_bytes(b"0;")
+    let i: u64 = 0
+    while i < 2047 {
+        big.push_byte('x')
+        i += 1
+    }
+    assert osc_t_title_is(osc_parse(big.view_of(), .Bel), big.view_of()[2..big.len()])
+    big.push_byte('x')
+    assert osc_parse(big.view_of(), .Bel) is .None
+}
+
+test "osc 9 without a recognized form is a notification with an empty title" {
+    assert osc_t_rxvt_is(osc_parse(b"9;hello", .Bel), b"", b"hello")
+    assert osc_t_rxvt_is(osc_parse(b"9;", .Bel), b"", b"")
+    assert osc_t_rxvt_is(osc_parse(b"9;1", .Bel), b"", b"1")
+    assert osc_t_rxvt_is(osc_parse(b"9;10;4", .Bel), b"", b"10;4")
+    assert osc_t_rxvt_is(osc_parse(b"9;4;5", .Bel), b"", b"4;5")
+    assert osc_t_rxvt_is(osc_parse(b"9;3", .Bel), b"", b"3")
+}
+
+test "osc 9 forms with an effect here: working directory and progress" {
+    assert osc_t_pwd_is(osc_parse(b"9;9;C:\\tmp", .Bel), b"C:\\tmp")
+    assert osc_t_pwd_is(osc_parse(b"9;9;", .Bel), b"")
+    assert osc_t_progress_is(osc_parse(b"9;4;0", .Bel), 0, .None)
+    assert osc_t_progress_is(osc_parse(b"9;4;0;99", .Bel), 0, .None)
+    assert osc_t_progress_is(osc_parse(b"9;4;1", .Bel), 1, .Some(0))
+    assert osc_t_progress_is(osc_parse(b"9;4;1x", .Bel), 1, .Some(0))
+    assert osc_t_progress_is(osc_parse(b"9;4;1;", .Bel), 1, .None)
+    assert osc_t_progress_is(osc_parse(b"9;4;1;9", .Bel), 1, .Some(9))
+    assert osc_t_progress_is(osc_parse(b"9;4;1;101", .Bel), 1, .Some(100))
+    assert osc_t_progress_is(osc_parse(b"9;4;1;18446744073709551615", .Bel), 1, .Some(100))
+    assert osc_t_progress_is(osc_parse(b"9;4;1;18446744073709551616", .Bel), 1, .None)
+    assert osc_t_progress_is(osc_parse(b"9;4;1;+5", .Bel), 1, .None)
+    assert osc_t_progress_is(osc_parse(b"9;4;2", .Bel), 2, .None)
+    assert osc_t_progress_is(osc_parse(b"9;4;2;94", .Bel), 2, .Some(94))
+    assert osc_t_progress_is(osc_parse(b"9;4;3;94", .Bel), 3, .None)
+    assert osc_t_progress_is(osc_parse(b"9;4;4", .Bel), 4, .None)
+    assert osc_t_progress_is(osc_parse(b"9;4;4;999", .Bel), 4, .Some(100))
+}
+
+test "osc 9 forms without an effect here give None" {
+    assert osc_parse(b"9;1;0", .Bel) is .None
+    assert osc_parse(b"9;1;1;x", .Bel) is .None
+    assert osc_parse(b"9;1;", .Bel) is .None
+    assert osc_parse(b"9;10", .Bel) is .None
+    assert osc_parse(b"9;2;msg", .Bel) is .None
+    assert osc_parse(b"9;3;", .Bel) is .None
+    assert osc_parse(b"9;3;t", .Bel) is .None
+    assert osc_parse(b"9;5x", .Bel) is .None
+    assert osc_parse(b"9;6;x", .Bel) is .None
+    assert osc_parse(b"9;8;z", .Bel) is .None
+}
+
+test "osc 9 keeps the fixed capture's sentinel room for notifications and working directories" {
+    let note: std.bytes.Bytes = std.bytes.Bytes.new()
+    note.push_str("9;")
+    let i: u64 = 0
+    while i < 2047 {
+        note.push_byte('a')
+        i += 1
+    }
+    assert osc_t_rxvt_is(osc_parse(note.view_of(), .Bel), b"", note.view_of()[2..note.len()])
+    note.push_byte('a')
+    assert osc_parse(note.view_of(), .Bel) is .None
+    assert osc_parse(b"9;12anything", .Bel) is .SemanticPrompt(_)
+}
+
+test "osc 1337 CurrentDir and Copy keys, ASCII case-insensitive" {
+    assert osc_t_pwd_is(osc_parse(b"1337;CurrentDir=/tmp/x", .Bel), b"/tmp/x")
+    assert osc_t_pwd_is(osc_parse(b"1337;cUrReNtDiR=abc=123", .Bel), b"abc=123")
+    assert osc_t_clip_is(osc_parse(b"1337;Copy=:YWJjMTIz", .Bel), 'c', b"YWJjMTIz")
+    assert osc_t_clip_is(osc_parse(b"1337;cOpY=:abc123", .Bel), 'c', b"abc123")
+    assert osc_t_clip_is(osc_parse(b"1337;Copy=:raw=bytes", .Bel), 'c', b"raw=bytes")
+}
+
+test "osc 1337 other keys and empty or query copies give None" {
+    assert osc_parse(b"1337;SetBadgeFormat", .Bel) is .None
+    assert osc_parse(b"1337;BobrKurwa=abc123", .Bel) is .None
+    assert osc_parse(b"1337;Copy", .Bel) is .None
+    assert osc_parse(b"1337;Copy=", .Bel) is .None
+    assert osc_parse(b"1337;Copy=:", .Bel) is .None
+    assert osc_parse(b"1337;Copy=:?", .Bel) is .None
+    assert osc_parse(b"1337;CurrentDir", .Bel) is .None
+    assert osc_parse(b"1337;CurrentDir=", .Bel) is .None
+}
+
+test "osc 1337 fixed capture fence: 2047 body bytes are kept, 2048 are ignored" {
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    body.push_str("1337;Copy=:")
+    let i: u64 = 0
+    while i < 2041 {
+        body.push_byte('a')
+        i += 1
+    }
+    assert osc_t_clip_is(osc_parse(body.view_of(), .Bel), 'c', body.view_of()[11..body.len()])
+    body.push_byte('a')
+    assert osc_parse(body.view_of(), .Bel) is .None
+}

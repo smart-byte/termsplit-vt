@@ -1,0 +1,8 @@
+/// Translated from Ghostty terminal/osc/parsers/rxvt_extension.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "osc/parsers/rxvt_extension: OSC: OSC 777 show desktop notification with title" {
+    let evs = osc2_events("\x1b]777;notify;Title;Body\x1b\\", false, false)
+    assert evs.len() == 1
+    assert evs[0] is .Notification { title, body } && osc2_text(title) == "Title" && osc2_text(body) == "Body"
+}

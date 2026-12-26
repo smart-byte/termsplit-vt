@@ -1,0 +1,21 @@
+/// Translated from Ghostty terminal/osc/parsers/kitty_color.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "osc/parsers/kitty_color: OSC 21: kitty color protocol" {
+    let t = terminal(80, 24)
+    t.set_default_color(.Foreground, tsvt.Rgb { r: 0, g: 0, b: 0 })
+    feed(mut t, "\x1b]21;foreground=?;background=rgb:f0/f8/ff;cursor=aliceblue;cursor_text;visual_bell=;selection_foreground=#xxxyyzz;selection_background=?;selection_background=#aabbcc;2=?;3=rgbi:1.0/1.0/1.0\x1b\\")
+    assert t.color(.Background) == .Some(tsvt.Rgb { r: 0xf0, g: 0xf8, b: 0xff })
+    assert t.color(.Cursor) == .Some(tsvt.Rgb { r: 0xf0, g: 0xf8, b: 0xff })
+    assert t.color(.Palette(3)) == .Some(tsvt.Rgb { r: 0xff, g: 0xff, b: 0xff })
+    assert replies(mut t) == "\x1b]21;foreground=rgb:00/00/00;2=rgb:b5/bd/68\x1b\\"
+    feed(mut t, "\x1b]21;selection_background=?\x1b\\")
+    assert replies(mut t) == ""
+}
+
+test "osc/parsers/kitty_color: OSC 21: kitty color protocol no key" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]21;\x1b\\")
+    assert replies(mut t) == ""
+    assert events(mut t).len() == 0
+}

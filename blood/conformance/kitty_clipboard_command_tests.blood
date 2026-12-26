@@ -1,0 +1,99 @@
+/// Translated from Ghostty terminal/kitty/clipboard_command.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "kitty/clipboard_command: metadata: empty is dropped" {
+    assert osc2_events("\x1b]5522;\x07", true, true).len() == 0
+    assert osc2_replies("\x1b]5522;\x07", true, true) == ""
+}
+
+test "kitty/clipboard_command: metadata: record without = is dropped" {
+    assert osc2_events("\x1b]5522;type=read:bare\x07", true, true).len() == 0
+    assert osc2_events("\x1b]5522;bare:type=read\x07", true, true).len() == 0
+}
+
+test "kitty/clipboard_command: metadata: missing or unknown type is dropped" {
+    assert osc2_events("\x1b]5522;loc=primary\x07", true, true).len() == 0
+    assert osc2_events("\x1b]5522;type=bobr\x07", true, true).len() == 0
+    assert osc2_events("\x1b]5522;type=\x07", true, true).len() == 0
+}
+
+test "kitty/clipboard_command: metadata: duplicate keys keep the last occurrence" {
+    let a = osc2_events("\x1b]5522;type=bobr:type=read\x07", true, true)
+    assert a.len() == 1 && a[0] is .ClipboardRead(_)
+    assert osc2_events("\x1b]5522;type=read:type=bobr\x07", true, true).len() == 0
+}
+
+test "kitty/clipboard_command: metadata: basic read" {
+    let evs = osc2_events("\x1b]5522;type=read\x07", true, true)
+    assert evs.len() == 1
+    assert evs[0] is .ClipboardRead(r) && r.location == .Standard && r.id.len() == 0
+}
+
+test "kitty/clipboard_command: metadata: unknown keys ignored" {
+    let evs = osc2_events("\x1b]5522;type=read:bobr=kurwa\x07", true, true)
+    assert evs.len() == 1 && evs[0] is .ClipboardRead(_)
+}
+
+test "kitty/clipboard_command: metadata: loc" {
+    let a = osc2_events("\x1b]5522;type=read:loc=primary\x07", true, true)
+    assert a.len() == 1 && a[0] is .ClipboardRead(r) && r.location == .Primary
+    let b = osc2_events("\x1b]5522;type=read:loc=bobr\x07", true, true)
+    assert b.len() == 1 && b[0] is .ClipboardRead(r) && r.location == .Standard
+}
+
+test "kitty/clipboard_command: metadata: id sanitized" {
+    let a = osc2_events("\x1b]5522;type=read:id=abc-123_x.Y+z\x07", true, true)
+    assert a.len() == 1 && a[0] is .ClipboardRead(r) && r.id == "abc-123_x.Y+z"
+    let b = osc2_events("\x1b]5522;type=read:id=*4 2*\x07", true, true)
+    assert b.len() == 1 && b[0] is .ClipboardRead(r) && r.id == "42"
+}
+
+test "kitty/clipboard_command: metadata: id truncated to max" {
+    let evs = osc2_events("\x1b]5522;type=read:id=${"a".repeat(612)}\x07", true, true)
+    assert evs.len() == 1 && evs[0] is .ClipboardRead(r) && r.id.len() == 512
+}
+
+test "kitty/clipboard_command: metadata: mime decoded" {
+    let evs = osc2_events("\x1b]5522;type=write\x07\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;QUFB\x07\x1b]5522;type=wdata\x07", true, true)
+    assert evs.len() == 1 && evs[0] is .ClipboardWrite(w) && w.contents.len() == 1 && w.contents[0].mime == "text/plain"
+}
+
+test "kitty/clipboard_command: metadata: invalid mime base64 reported" {
+    for mime in ["!!!", "dGV4dC9wbGFpbg", "dGV4dC9wbGFpbg=!"] {
+        assert osc2_replies("\x1b]5522;type=write\x07\x1b]5522;type=wdata:mime=${mime}\x07", true, true) == "\x1b]5522;type=write:status=EINVAL\x07"
+    }
+}
+
+test "kitty/clipboard_command: metadata: invalid mime utf8 reported" {
+    assert osc2_replies("\x1b]5522;type=write\x07\x1b]5522;type=wdata:mime=//4=\x07", true, true) == "\x1b]5522;type=write:status=EINVAL\x07"
+}
+
+test "kitty/clipboard_command: metadata: pw and name" {
+    let evs = osc2_events("\x1b]5522;type=read:pw=c2VjcmV0:name=YXBw\x07", true, true)
+    assert evs.len() == 1 && evs[0] is .ClipboardRead(r) && r.password == "secret" && r.name == "app"
+}
+
+test "kitty/clipboard_command: metadata: over-long name reported" {
+    assert osc2_events("\x1b]5522;type=read:name=bm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm4=\x07", true, true).len() == 0
+}
+
+test "kitty/clipboard_command: metadata: empty name" {
+    let evs = osc2_events("\x1b]5522;type=read:pw=c2VjcmV0:name=\x07", true, true)
+    assert evs.len() == 1 && evs[0] is .ClipboardRead(r) && r.name.len() == 0
+}
+
+test "kitty/clipboard_command: payload: mime iterator" {
+    let evs = osc2_events("\x1b]5522;type=read;dGV4dC9wbGFpbiAgdGV4dC9odG1sCnRleHQvdXJpLWxpc3Q=\x07", true, true)
+    assert evs.len() == 1
+    assert evs[0] is .ClipboardRead(r) && r.mimes.len() == 3 && r.mimes[0] == "text/plain" && r.mimes[1] == "text/html" && r.mimes[2] == "text/uri-list"
+}
+
+test "kitty/clipboard_command: payload: invalid base64" {
+    for payload in ["!!!", "dGV4dC9wbGFpbg"] {
+        assert osc2_events("\x1b]5522;type=read;${payload}\x07", true, true).len() == 0
+    }
+}
+
+test "kitty/clipboard_command: payload: decoded text must be valid utf8" {
+    assert osc2_events("\x1b]5522;type=read;/w==\x07", true, true).len() == 0
+}

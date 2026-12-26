@@ -1,0 +1,56 @@
+/// Translated from Ghostty terminal/kitty/clipboard_write.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "kitty/clipboard_write: write: basic transaction" {
+    assert osc2_write_summary("\x1b]5522;type=write:id=42\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;R2hvc3R0eQ==\x1b\\\x1b]5522;type=wdata\x1b\\") == .Some("42:text/plain=Ghostty;")
+}
+
+test "kitty/clipboard_write: write: chunked data accumulates" {
+    assert osc2_write_summary("\x1b]5522;type=write\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;SGVsbG8=\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;V29ybGQ=\x1b\\\x1b]5522;type=wdata\x1b\\") == .Some(":text/plain=HelloWorld;")
+}
+
+test "kitty/clipboard_write: write: multiple mimes in order" {
+    assert osc2_write_summary("\x1b]5522;type=write\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;YQ==\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9odG1s;Yg==\x1b\\\x1b]5522;type=wdata\x1b\\") == .Some(":text/plain=a;text/html=b;")
+}
+
+test "kitty/clipboard_write: write: reused mime overwrites" {
+    assert osc2_write_summary("\x1b]5522;type=write\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;YQ==\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9odG1s;Yg==\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;Yw==\x1b\\\x1b]5522;type=wdata\x1b\\") == .Some(":text/plain=c;text/html=b;")
+}
+
+test "kitty/clipboard_write: write: invalid base64 chunk aborts the transaction" {
+    assert osc2_write_summary("\x1b]5522;type=write\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;!!!\x1b\\\x1b]5522;type=wdata\x1b\\") == .None
+    assert osc2_write_summary("\x1b]5522;type=write\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;Z29vZA==\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;SGVs!!!bG8=\x1b\\\x1b]5522;type=wdata\x1b\\") == .None
+}
+
+test "kitty/clipboard_write: write: chunks split one base64 stream at arbitrary boundaries" {
+    assert osc2_write_summary("\x1b]5522;type=write\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;c29\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;tZSB\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;kYXRh\x1b\\\x1b]5522;type=wdata\x1b\\") == .Some(":text/plain=some data;")
+    assert osc2_write_summary("\x1b]5522;type=write\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;c\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;2\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;9\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;t\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;Z\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;S\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;B\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;k\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;Y\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;X\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;R\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;h\x1b\\\x1b]5522;type=wdata\x1b\\") == .Some(":text/plain=some data;")
+}
+
+test "kitty/clipboard_write: write: incorrectly padded stream aborts at commit" {
+    assert osc2_write_summary("\x1b]5522;type=write\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;SGVsbG8\x1b\\\x1b]5522;type=wdata\x1b\\") == .None
+}
+
+test "kitty/clipboard_write: write: incorrectly padded stream aborts at MIME switch" {
+    assert osc2_write_summary("\x1b]5522;type=write\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;SGVsbG8\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9odG1s;PGI+aGk8L2I+\x1b\\\x1b]5522;type=wdata\x1b\\") == .None
+}
+
+test "kitty/clipboard_write: write: independently padded chunks accumulate" {
+    assert osc2_write_summary("\x1b]5522;type=write\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;Z29vZA==\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;bW9yZQ==\x1b\\\x1b]5522;type=wdata\x1b\\") == .Some(":text/plain=goodmore;")
+}
+
+test "kitty/clipboard_write: write: data after padding within one chunk aborts" {
+    assert osc2_write_summary("\x1b]5522;type=write\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;Z29vZA==bW9yZQ==\x1b\\\x1b]5522;type=wdata\x1b\\") == .None
+}
+
+test "kitty/clipboard_write: write: aliases resolve at commit" {
+    assert osc2_write_summary("\x1b]5522;type=write\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;R2hvc3R0eQ==\x1b\\\x1b]5522;type=walias:mime=dGV4dC9wbGFpbg==;VEVYVCBVVEY4X1NUUklORw==\x1b\\\x1b]5522;type=wdata\x1b\\") == .Some(":text/plain=Ghostty;TEXT=Ghostty;UTF8_STRING=Ghostty;")
+}
+
+test "kitty/clipboard_write: write: alias payload must be valid utf8" {
+    assert osc2_write_summary("\x1b]5522;type=write\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;R2hvc3R0eQ==\x1b\\\x1b]5522;type=walias:mime=dGV4dC9wbGFpbg==;/w==\x1b\\\x1b]5522;type=wdata\x1b\\") == .None
+}
+
+test "kitty/clipboard_write: write: alias without data target is dropped" {
+    assert osc2_write_summary("\x1b]5522;type=write\x1b\\\x1b]5522;type=walias:mime=dGV4dC9wbGFpbg==;VEVYVA==\x1b\\\x1b]5522;type=wdata\x1b\\") == .Some(":")
+}

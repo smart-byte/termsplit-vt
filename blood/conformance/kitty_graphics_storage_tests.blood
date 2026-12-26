@@ -1,0 +1,783 @@
+/// Translated from Ghostty terminal/kitty/graphics_storage.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "kitty/graphics_storage: storage: add placement with zero placement id" {
+    let t = images2_terminal(320_000_000)
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=1,v=1;AAAA")
+    let _ = images2_send(mut t, "a=t,i=2,f=24,s=1,v=1;AAAA")
+    feed(mut t, "\x1b[26;26H")
+    let _ = images2_send(mut t, "a=p,i=1,c=1,r=1,C=1")
+    let _ = images2_send(mut t, "a=p,i=1,c=1,r=1,C=1")
+    assert images2_count(t) == 2
+    assert t.image(1).is_some() && t.image(2).is_some()
+}
+
+test "kitty/graphics_storage: storage: replacing placement releases tracked pin" {
+    let t = images2_terminal(320_000_000)
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=1,v=1;AAAA")
+    feed(mut t, "\x1b[2;2H")
+    let _ = images2_send(mut t, "a=p,i=1,p=1,c=1,r=1,C=1")
+    feed(mut t, "\x1b[3;3H")
+    let _ = images2_send(mut t, "a=p,i=1,p=1,c=1,r=1,C=1")
+    let shown = images2_list(t)
+    assert shown.len() == 1
+    assert shown[0].row == 2 && shown[0].column == 2
+}
+
+test "kitty/graphics_storage: storage: delete all visible placements and matching images" {
+    let t = images2_terminal(320_000_000)
+    for id in [1u32, 2, 3] { let _ = images2_send(mut t, "a=t,i=${id},f=24,s=1,v=1;AAAA") }
+    feed(mut t, "\x1b[2;2H")
+    let _ = images2_send(mut t, "a=p,i=1,c=1,r=1,C=1")
+    let _ = images2_send(mut t, "a=p,i=2,c=1,r=1,C=1")
+    let before = t.images_revision()
+    let _ = images2_send(mut t, "a=d,d=A")
+    assert t.images_revision() != before
+    assert images2_count(t) == 0
+    assert t.image(1).is_none() && t.image(2).is_none()
+    assert t.image(3).is_some()
+}
+
+test "kitty/graphics_storage: storage: delete all placements and images preserves limit" {
+    let t = images2_terminal(320_000_000)
+    for id in [1u32, 2, 3] { let _ = images2_send(mut t, "a=t,i=${id},f=24,s=1,v=1;AAAA") }
+    feed(mut t, "\x1b[2;2H")
+    let _ = images2_send(mut t, "a=p,i=1,c=1,r=1,C=1")
+    let _ = images2_send(mut t, "a=p,i=2,c=1,r=1,C=1")
+    let before = t.images_revision()
+    let _ = images2_send(mut t, "a=d,d=A")
+    assert t.images_revision() != before
+    assert images2_count(t) == 0
+    assert t.image(1).is_none() && t.image(2).is_none()
+    assert t.image(3).is_some()
+}
+
+test "kitty/graphics_storage: storage: delete all includes placements spanning into active area" {
+    let t = images2_terminal(320_000_000)
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=1,v=2;AAAAAAAA")
+    let _ = images2_send(mut t, "a=p,i=1,c=1,r=2,C=1")
+    feed(mut t, "\x1b[S")
+    let shown = images2_list(t)
+    assert shown.len() == 1 && shown[0].row == -1
+    let _ = images2_send(mut t, "a=d,d=A")
+    assert images2_count(t) == 0
+    assert t.image(1).is_none()
+}
+
+test "kitty/graphics_storage: storage: delete all placements" {
+    let t = images2_terminal(320_000_000)
+    for id in [1u32, 2, 3] { let _ = images2_send(mut t, "a=t,i=${id},f=24,s=1,v=1;AAAA") }
+    feed(mut t, "\x1b[2;2H")
+    let _ = images2_send(mut t, "a=p,i=1,c=1,r=1,C=1")
+    let _ = images2_send(mut t, "a=p,i=2,c=1,r=1,C=1")
+    let before = t.images_revision()
+    let _ = images2_send(mut t, "a=d,d=a")
+    assert t.images_revision() != before
+    assert images2_count(t) == 0
+    assert t.image(1).is_some() && t.image(2).is_some() && t.image(3).is_some()
+}
+
+test "kitty/graphics_storage: storage: delete all placements by image id" {
+    let t = images2_terminal(320_000_000)
+    for id in [1u32, 2, 3] { let _ = images2_send(mut t, "a=t,i=${id},f=24,s=1,v=1;AAAA") }
+    feed(mut t, "\x1b[2;2H")
+    let _ = images2_send(mut t, "a=p,i=1,c=1,r=1,C=1")
+    let _ = images2_send(mut t, "a=p,i=2,c=1,r=1,C=1")
+    let before = t.images_revision()
+    let _ = images2_send(mut t, "a=d,d=i,i=2")
+    assert t.images_revision() != before
+    let shown = images2_list(t)
+    assert shown.len() == 1 && shown[0].image_id == 1
+    assert t.image(1).is_some() && t.image(2).is_some() && t.image(3).is_some()
+}
+
+test "kitty/graphics_storage: storage: delete all placements by image id and unused images" {
+    let t = images2_terminal(320_000_000)
+    for id in [1u32, 2, 3] { let _ = images2_send(mut t, "a=t,i=${id},f=24,s=1,v=1;AAAA") }
+    images2_place_at(mut t, 1, 0, 2, 2, 1, 1)
+    images2_place_at(mut t, 2, 0, 2, 2, 1, 1)
+    let _ = images2_send(mut t, "a=d,d=I,i=2")
+    let shown = images2_list(t)
+    assert shown.len() == 1 && shown[0].image_id == 1
+    assert t.image(1).is_some() && t.image(2).is_none() && t.image(3).is_some()
+}
+
+test "kitty/graphics_storage: storage: delete placement by specific id" {
+    let t = images2_terminal(320_000_000)
+    for id in [1u32, 2, 3] { let _ = images2_send(mut t, "a=t,i=${id},f=24,s=1,v=1;AAAA") }
+    images2_place_at(mut t, 1, 1, 2, 2, 1, 1)
+    images2_place_at(mut t, 1, 2, 2, 2, 1, 1)
+    images2_place_at(mut t, 2, 1, 2, 2, 1, 1)
+    let _ = images2_send(mut t, "a=d,d=I,i=1,p=2")
+    assert images2_count(t) == 2
+    assert t.image(1).is_some() && t.image(2).is_some() && t.image(3).is_some()
+}
+
+test "kitty/graphics_storage: storage: uppercase id delete preserves image when placement does not match" {
+    let t = images2_terminal(320_000_000)
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=1,v=1;AAAA")
+    let before = t.images_revision()
+    let _ = images2_send(mut t, "a=d,d=I,i=1,p=7")
+    assert t.image(1).is_some()
+    assert t.images_revision() == before
+}
+
+test "kitty/graphics_storage: storage: uppercase id delete frees image after placement matches" {
+    let t = images2_terminal(320_000_000)
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=1,v=1;AAAA")
+    images2_place_at(mut t, 1, 9, 2, 2, 1, 1)
+    let before = t.images_revision()
+    let _ = images2_send(mut t, "a=d,d=I,i=1,p=9")
+    assert images2_count(t) == 0 && t.image(1).is_none()
+    assert t.images_revision() != before
+}
+
+test "kitty/graphics_storage: storage: uppercase id delete without placement frees unplaced image" {
+    let t = images2_terminal(320_000_000)
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=1,v=1;AAAA")
+    let before = t.images_revision()
+    let _ = images2_send(mut t, "a=d,d=I,i=1")
+    assert t.image(1).is_none()
+    assert t.images_revision() != before
+}
+
+test "kitty/graphics_storage: storage: delete intersecting cursor" {
+    let t = images2_big()
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=1,v=1;AAAA")
+    let _ = images2_send(mut t, "a=t,i=2,f=24,s=1,v=1;AAAA")
+    images2_place_at(mut t, 1, 1, 1, 1, 50, 50)
+    images2_place_at(mut t, 1, 2, 26, 26, 50, 50)
+    feed(mut t, "\x1b[13;13H")
+    let _ = images2_send(mut t, "a=d,d=c")
+    let shown = images2_list(t)
+    assert shown.len() == 1 && shown[0].placement_id == 2
+    assert t.image(1).is_some() && t.image(2).is_some()
+}
+
+test "kitty/graphics_storage: storage: delete intersecting cursor checks interior row column" {
+    let t = images2_terminal(320_000_000)
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=1,v=1;AAAA")
+    images2_place_at(mut t, 1, 1, 1, 1, 10, 10)
+    images2_place_at(mut t, 1, 2, 21, 1, 10, 10)
+    feed(mut t, "\x1b[6;22H")
+    let _ = images2_send(mut t, "a=d,d=c")
+    let shown = images2_list(t)
+    assert shown.len() == 1 && shown[0].placement_id == 1
+}
+
+test "kitty/graphics_storage: storage: delete intersecting cell checks interior row column" {
+    let t = images2_big()
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=1,v=1;AAAA")
+    images2_place_at(mut t, 1, 1, 1, 1, 10, 10)
+    images2_place_at(mut t, 1, 2, 21, 1, 10, 10)
+    let _ = images2_send(mut t, "a=d,d=p,x=22,y=6")
+    let shown = images2_list(t)
+    assert shown.len() == 1 && shown[0].placement_id == 1
+}
+
+test "kitty/graphics_storage: storage: delete intersecting cursor plus unused" {
+    let t = images2_big()
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=1,v=1;AAAA")
+    let _ = images2_send(mut t, "a=t,i=2,f=24,s=1,v=1;AAAA")
+    images2_place_at(mut t, 1, 1, 1, 1, 50, 50)
+    images2_place_at(mut t, 1, 2, 26, 26, 50, 50)
+    feed(mut t, "\x1b[13;13H")
+    let _ = images2_send(mut t, "a=d,d=C")
+    let shown = images2_list(t)
+    assert shown.len() == 1 && shown[0].placement_id == 2
+    assert t.image(1).is_some() && t.image(2).is_some()
+}
+
+test "kitty/graphics_storage: storage: delete intersecting cursor hits multiple" {
+    let t = images2_big()
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=1,v=1;AAAA")
+    let _ = images2_send(mut t, "a=t,i=2,f=24,s=1,v=1;AAAA")
+    images2_place_at(mut t, 1, 1, 1, 1, 50, 50)
+    images2_place_at(mut t, 1, 2, 26, 26, 50, 50)
+    feed(mut t, "\x1b[27;27H")
+    let _ = images2_send(mut t, "a=d,d=C")
+    assert images2_count(t) == 0
+    assert t.image(1).is_none() && t.image(2).is_some()
+}
+
+test "kitty/graphics_storage: storage: delete by column" {
+    let t = images2_big()
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=1,v=1;AAAA")
+    let _ = images2_send(mut t, "a=t,i=2,f=24,s=1,v=1;AAAA")
+    images2_place_at(mut t, 1, 1, 1, 1, 50, 50)
+    images2_place_at(mut t, 1, 2, 26, 26, 50, 50)
+    let _ = images2_send(mut t, "a=d,d=x,x=60")
+    let shown = images2_list(t)
+    assert shown.len() == 1 && shown[0].placement_id == 1
+    assert t.image(1).is_some() && t.image(2).is_some()
+}
+
+test "kitty/graphics_storage: storage: delete by column 1x1" {
+    let t = images2_big()
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=1,v=1;AAAA")
+    images2_place_at(mut t, 1, 1, 1, 1, 1, 1)
+    images2_place_at(mut t, 1, 2, 2, 1, 1, 1)
+    images2_place_at(mut t, 1, 3, 3, 1, 1, 1)
+    let _ = images2_send(mut t, "a=d,d=x,x=2")
+    let shown = images2_list(t)
+    assert shown.len() == 2
+    assert shown[0].placement_id == 1 && shown[1].placement_id == 3
+    assert t.image(1).is_some()
+}
+
+test "kitty/graphics_storage: storage: delete by row" {
+    let t = images2_big()
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=1,v=1;AAAA")
+    let _ = images2_send(mut t, "a=t,i=2,f=24,s=1,v=1;AAAA")
+    images2_place_at(mut t, 1, 1, 1, 1, 50, 50)
+    images2_place_at(mut t, 1, 2, 26, 26, 50, 50)
+    let before = t.images_revision()
+    let _ = images2_send(mut t, "a=d,d=y,y=60")
+    assert t.images_revision() != before
+    let shown = images2_list(t)
+    assert shown.len() == 1 && shown[0].placement_id == 1
+    assert t.image(1).is_some() && t.image(2).is_some()
+}
+
+test "kitty/graphics_storage: storage: delete by row 1x1" {
+    let t = images2_big()
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=1,v=1;AAAA")
+    images2_place_at(mut t, 1, 1, 1, 1, 1, 1)
+    images2_place_at(mut t, 1, 2, 1, 2, 1, 1)
+    images2_place_at(mut t, 1, 3, 1, 3, 1, 1)
+    let _ = images2_send(mut t, "a=d,d=y,y=2")
+    let shown = images2_list(t)
+    assert shown.len() == 2
+    assert shown[0].placement_id == 1 && shown[1].placement_id == 3
+    assert t.image(1).is_some()
+}
+
+test "kitty/graphics_storage: storage: delete images by range 1" {
+    let t = images2_terminal(320_000_000)
+    for id in [1u32, 2, 3] { let _ = images2_send(mut t, "a=t,i=${id},f=24,s=1,v=1;AAAA") }
+    images2_place_at(mut t, 1, 1, 2, 2, 1, 1)
+    images2_place_at(mut t, 2, 1, 2, 2, 1, 1)
+    let _ = images2_send(mut t, "a=d,d=r,x=1,y=2")
+    assert images2_count(t) == 0
+    assert t.image(1).is_some() && t.image(2).is_some() && t.image(3).is_some()
+}
+
+test "kitty/graphics_storage: storage: delete images by range 2" {
+    let t = images2_terminal(320_000_000)
+    for id in [1u32, 2, 3] { let _ = images2_send(mut t, "a=t,i=${id},f=24,s=1,v=1;AAAA") }
+    images2_place_at(mut t, 1, 1, 2, 2, 1, 1)
+    images2_place_at(mut t, 2, 1, 2, 2, 1, 1)
+    let _ = images2_send(mut t, "a=d,d=R,x=1,y=2")
+    assert images2_count(t) == 0
+    assert t.image(1).is_none() && t.image(2).is_none() && t.image(3).is_some()
+}
+
+test "kitty/graphics_storage: storage: delete images by range 3" {
+    let t = images2_terminal(320_000_000)
+    for id in [1u32, 2, 3] { let _ = images2_send(mut t, "a=t,i=${id},f=24,s=1,v=1;AAAA") }
+    images2_place_at(mut t, 1, 1, 2, 2, 1, 1)
+    images2_place_at(mut t, 2, 1, 2, 2, 1, 1)
+    images2_place_at(mut t, 3, 1, 2, 2, 1, 1)
+    let _ = images2_send(mut t, "a=d,d=r,x=2,y=2")
+    let shown = images2_list(t)
+    assert shown.len() == 2
+    assert images2_find(t, 1).is_some() && images2_find(t, 2).is_none() && images2_find(t, 3).is_some()
+    assert t.image(1).is_some() && t.image(2).is_some() && t.image(3).is_some()
+}
+
+test "kitty/graphics_storage: storage: delete images by range 4" {
+    let t = images2_terminal(320_000_000)
+    for id in [1u32, 2, 3] { let _ = images2_send(mut t, "a=t,i=${id},f=24,s=1,v=1;AAAA") }
+    images2_place_at(mut t, 1, 1, 2, 2, 1, 1)
+    images2_place_at(mut t, 2, 1, 2, 2, 1, 1)
+    images2_place_at(mut t, 3, 1, 2, 2, 1, 1)
+    let _ = images2_send(mut t, "a=d,d=R,x=2,y=2")
+    assert t.image(2).is_none()
+    assert t.image(1).is_some() && t.image(3).is_some()
+    assert images2_list(t).len() == 2
+}
+
+test "kitty/graphics_storage: storage: uppercase range deletes unplaced image data" {
+    let t = images2_terminal(320_000_000)
+    for id in [1u32, 2, 3] { let _ = images2_send(mut t, "a=t,i=${id},f=24,s=1,v=1;AAAA") }
+    let _ = images2_send(mut t, "a=d,d=R,y=2")
+    assert t.image(1).is_none() && t.image(2).is_none()
+    assert t.image(3).is_some()
+}
+
+test "kitty/graphics_storage: storage: delete images by empty range" {
+    let t = images2_terminal(320_000_000)
+    for id in [1u32, 2] { let _ = images2_send(mut t, "a=t,i=${id},f=24,s=1,v=1;AAAA") }
+    images2_place_at(mut t, 1, 1, 2, 2, 1, 1)
+    images2_place_at(mut t, 2, 1, 2, 2, 1, 1)
+    let _ = images2_send(mut t, "a=d,d=R,x=5,y=4")
+    assert images2_list(t).len() == 2 && t.image(1).is_some() && t.image(2).is_some()
+    let _ = images2_send(mut t, "a=d,d=R,x=5,y=0")
+    assert images2_list(t).len() == 2 && t.image(1).is_some() && t.image(2).is_some()
+    let _ = images2_send(mut t, "a=d,d=R,x=0,y=0")
+    assert images2_list(t).len() == 2 && t.image(1).is_some() && t.image(2).is_some()
+}
+
+test "kitty/graphics_storage: storage: erase scrollback removes placements in history" {
+    let t = images2_terminal(320_000_000)
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=1,v=1;AAAA")
+    images2_place_at(mut t, 1, 1, 1, 1, 1, 1)
+    feed(mut t, "\x1b[S")
+    let _ = images2_send(mut t, "a=t,i=2,f=24,s=1,v=1;AAAA")
+    images2_place_at(mut t, 2, 1, 1, 1, 1, 1)
+    feed(mut t, "\x1b[3J")
+    let shown = images2_list(t)
+    assert shown.len() == 1 && shown[0].image_id == 2
+    assert t.image(1).is_none() && t.image(2).is_some()
+}
+
+test "kitty/graphics_storage: storage: generation stamps on image add and replace" {
+    let t = images2_terminal(320_000_000)
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=1,v=1;AAAA")
+    let rev1 = images2_revision(t, 1)
+    let _ = images2_send(mut t, "a=t,i=2,f=24,s=1,v=1;AAAA")
+    let rev2 = images2_revision(t, 2)
+    assert rev1 != 0 && rev2 != 0 && rev1 != rev2
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=1,v=1;AAAA")
+    assert images2_revision(t, 1) != rev1
+    assert images2_revision(t, 2) == rev2
+}
+
+test "kitty/graphics_storage: storage: generation bumps on placement and delete" {
+    let t = images2_terminal(320_000_000)
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=1,v=1;AAAA")
+    let added = t.images_revision()
+    images2_place_at(mut t, 1, 1, 2, 2, 1, 1)
+    let placed = t.images_revision()
+    assert placed != added
+    assert t.image(1).is_some()
+    assert t.images_revision() == placed
+    let _ = images2_send(mut t, "a=d,d=A")
+    assert t.images_revision() != placed
+}
+
+test "kitty/graphics_storage: storage: imageByNumber returns most recently transmitted" {
+    let t = images2_terminal(320_000_000)
+    assert images2_send(mut t, "a=t,I=7,f=24,s=1,v=1;AAAA") == "\x1b_Gi=1,I=7;OK\x1b\\"
+    assert images2_send(mut t, "a=t,I=7,f=24,s=1,v=1;AAAA") == "\x1b_Gi=2,I=7;OK\x1b\\"
+    let _ = images2_send(mut t, "a=p,I=7,p=1,c=1,r=1,C=1")
+    assert images2_find(t, 2).is_some() && images2_find(t, 1).is_none()
+    assert images2_send(mut t, "a=t,I=7,f=24,s=1,v=1;AAAA") == "\x1b_Gi=3,I=7;OK\x1b\\"
+    let _ = images2_send(mut t, "a=p,I=7,p=2,c=1,r=1,C=1")
+    assert images2_find(t, 3).is_some()
+}
+
+test "kitty/graphics_storage: storage: no-op delete does not mark a mutation" {
+    let t = images2_terminal(320_000_000)
+    let empty = t.images_revision()
+    let _ = images2_send(mut t, "a=d,d=A")
+    assert t.images_revision() == empty
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=1,v=1;AAAA")
+    images2_place_at(mut t, 1, 1, 2, 2, 1, 1)
+    let placed = t.images_revision()
+    let _ = images2_send(mut t, "a=d,d=i,i=42")
+    assert t.images_revision() == placed
+    let _ = images2_send(mut t, "a=d,d=i,i=1")
+    assert t.images_revision() != placed
+}
+
+test "kitty/graphics_storage: storage: evicts images in priority order" {
+    let t = images2_terminal(9)
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=1,v=1;AAAA")
+    let _ = images2_send(mut t, "a=t,i=2,f=24,s=1,v=1,N=1;AAAA")
+    let _ = images2_send(mut t, "a=p,i=2,p=1,C=1")
+    let _ = images2_send(mut t, "a=t,i=3,f=24,s=1,v=1,N=1;AAAA")
+    assert t.image(1).is_some() && t.image(2).is_some() && t.image(3).is_some()
+    let _ = images2_send(mut t, "a=t,i=4,f=24,s=2,v=1;AAAAAAAA")
+    assert t.image(1).is_none() && t.image(2).is_some() && t.image(3).is_none()
+    assert t.image(4).is_some()
+}
+
+test "kitty/graphics_storage: storage: nextImageId number matches Kitty get_free_client_id" {
+    let t = images2_terminal(320_000_000)
+    assert images2_send(mut t, "a=t,I=1,f=24,s=1,v=1;AAAA") == "\x1b_Gi=1,I=1;OK\x1b\\"
+    assert images2_send(mut t, "a=t,I=2,f=24,s=1,v=1;AAAA") == "\x1b_Gi=2,I=2;OK\x1b\\"
+    assert images2_send(mut t, "a=t,I=3,f=24,s=1,v=1;AAAA") == "\x1b_Gi=3,I=3;OK\x1b\\"
+    assert images2_send(mut t, "a=t,I=4,f=24,s=1,v=1;AAAA") == "\x1b_Gi=4,I=4;OK\x1b\\"
+    let _ = images2_send(mut t, "a=t,i=100,f=24,s=1,v=1;AAAA")
+    let _ = images2_send(mut t, "a=d,d=I,i=2")
+    assert images2_send(mut t, "a=t,I=5,f=24,s=1,v=1;AAAA") == "\x1b_Gi=2,I=5;OK\x1b\\"
+    let _ = images2_send(mut t, "a=d,d=I,i=1")
+    assert images2_send(mut t, "a=t,I=6,f=24,s=1,v=1;AAAA") == "\x1b_Gi=1,I=6;OK\x1b\\"
+}
+
+test "kitty/graphics_storage: storage: scroll margins placement inside region scrolls and clips at top" {
+    let t = images2_sized(10, 6)
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=10,v=20;${images2_zeros(200)}")
+    images2_place_at(mut t, 1, 1, 1, 3, 1, 2)
+    feed(mut t, "\x1b[2;5r\x1b[5;1H")
+    feed(mut t, "\x1bD")
+    assert images2_row(t, 1) == 1
+    feed(mut t, "\x1bD")
+    assert images2_row(t, 1) == 1 && images2_source_rows(t, 1) == (10, 10)
+    feed(mut t, "\x1bD")
+    assert images2_find(t, 1).is_none()
+    assert t.image(1).is_some()
+}
+
+test "kitty/graphics_storage: storage: scroll margins placement straddling region does not move" {
+    let t = images2_sized(10, 6)
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=10,v=30;${images2_zeros(300)}")
+    images2_place_at(mut t, 1, 1, 1, 1, 1, 3)
+    feed(mut t, "\x1b[1;2r\x1b[2;1H")
+    feed(mut t, "\x1bD")
+    assert images2_row(t, 1) == 0
+    assert images2_source_rows(t, 1) == (0, 30)
+}
+
+test "kitty/graphics_storage: storage: scroll margins placement below region does not move" {
+    let t = images2_sized(10, 6)
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=10,v=10;${images2_zeros(100)}")
+    images2_place_at(mut t, 1, 1, 1, 6, 1, 1)
+    feed(mut t, "\x1b[1;4r\x1b[4;1H")
+    feed(mut t, "\x1bD")
+    feed(mut t, "\x1bD")
+    assert images2_row(t, 1) == 5
+}
+
+test "kitty/graphics_storage: storage: scroll margins reverse index clips at bottom" {
+    let t = images2_sized(10, 6)
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=10,v=20;${images2_zeros(200)}")
+    images2_place_at(mut t, 1, 1, 1, 4, 1, 2)
+    feed(mut t, "\x1b[2;5r\x1b[2;1H")
+    feed(mut t, "\x1bM")
+    assert images2_row(t, 1) == 4
+    assert images2_source_rows(t, 1) == (0, 10)
+    feed(mut t, "\x1bM")
+    assert images2_find(t, 1).is_none()
+}
+
+test "kitty/graphics_storage: storage: scroll margins scaled placement clips proportionally" {
+    let t = images2_sized(10, 6)
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=10,v=40;${images2_zeros(400)}")
+    images2_place_at(mut t, 1, 1, 1, 2, 1, 2)
+    feed(mut t, "\x1b[2;3r\x1b[3;1H")
+    feed(mut t, "\x1bD")
+    assert images2_row(t, 1) == 1
+    assert images2_source_rows(t, 1) == (20, 20)
+    if images2_find(t, 1) is .Some(p) { assert p.rows == 1 } else { assert false }
+}
+
+test "kitty/graphics_storage: storage: scroll margins left/right margins respect columns" {
+    let t = images2_sized(10, 6)
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=10,v=10;${images2_zeros(100)}")
+    images2_place_at(mut t, 1, 1, 1, 3, 1, 1)
+    images2_place_at(mut t, 1, 2, 3, 3, 1, 1)
+    feed(mut t, "\x1b[?69h\x1b[2;8s")
+    feed(mut t, "\x1b[S")
+    assert images2_row_of(t, 1, 1) == 2
+    assert images2_row_of(t, 1, 2) == 1
+}
+
+test "kitty/graphics_storage: storage: scroll margins insert/delete lines do not move placements" {
+    let t = images2_sized(10, 6)
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=10,v=10;${images2_zeros(100)}")
+    images2_place_at(mut t, 1, 1, 1, 3, 1, 1)
+    feed(mut t, "\x1b[2;5r\x1b[2;1H")
+    feed(mut t, "\x1b[1M")
+    assert images2_row(t, 1) == 2
+    feed(mut t, "\x1b[1L")
+    assert images2_row(t, 1) == 2
+}
+
+test "kitty/graphics_storage: storage: scroll without margins moves placement into scrollback" {
+    let t = images2_sized(10, 6)
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=10,v=20;${images2_zeros(200)}")
+    images2_place_at(mut t, 1, 1, 1, 1, 1, 2)
+    feed(mut t, "\x1b[6;1H\x1bD")
+    assert images2_row(t, 1) == -1
+}
+
+test "kitty/graphics_storage: storage: scroll that prunes history frees anonymous images" {
+    for by_index in [true, false] {
+        let t = tsvt.Terminal.new(tsvt.Config { cols: 10, rows: 5, scrollback_rows: 1, graphics_bytes: 320_000_000 })
+        feed(mut t, "\x1b[1;1H")
+        feed(mut t, "\x1b_Ga=T,f=24,s=1,v=1,c=1,r=1,C=1;AAAA\x1b\\")
+        let id = images2_list(t)[0].image_id
+        feed(mut t, "\x1b[5;1H")
+        for _ in 0..20 {
+            if by_index { feed(mut t, "\x1bD") } else { feed(mut t, "\x1b[S") }
+        }
+        assert images2_count(t) == 0
+        assert t.image(id).is_none()
+    }
+}
+
+test "kitty/graphics_storage: storage: scroll without scrollback clips and deletes at the top" {
+    for by_index in [true, false] {
+        let t = tsvt.Terminal.new(tsvt.Config { cols: 10, rows: 5, scrollback_rows: 0, graphics_bytes: 320_000_000 })
+        let _ = images2_send(mut t, "a=t,i=1,f=24,s=10,v=20;${images2_zeros(200)}")
+        images2_place_at(mut t, 1, 1, 4, 2, 1, 2)
+        feed(mut t, "\x1b[2;4H\x1b_Ga=T,f=24,s=10,v=80,c=1,r=8,C=1;${images2_zeros(800)}\x1b\\")
+        let anon = images2_other(t, 1)
+        feed(mut t, "\x1b[5;1H")
+        if by_index { feed(mut t, "\x1bD") } else { feed(mut t, "\x1b[S") }
+        assert images2_row(t, 1) == 0 && images2_source_rows(t, 1).0 == 0
+        if by_index { feed(mut t, "\x1bD") } else { feed(mut t, "\x1b[S") }
+        assert images2_row(t, 1) == -1 && images2_source_rows(t, 1).0 == 0
+        if by_index { feed(mut t, "\x1bD") } else { feed(mut t, "\x1b[S") }
+        assert images2_find(t, 1).is_none()
+        assert images2_find(t, anon).is_some()
+        for _ in 0..6 {
+            if by_index { feed(mut t, "\x1bD") } else { feed(mut t, "\x1b[S") }
+        }
+        assert images2_list(t).len() == 0
+        assert t.image(anon).is_some()
+        let _ = images2_send(mut t, "a=t,i=9,f=24,s=1,v=1;AAAA")
+        assert t.image(anon).is_none()
+        assert t.image(1).is_some()
+    }
+}
+
+test "kitty/graphics_storage: storage: scroll margins large scroll deletes inside placement" {
+    let t = images2_sized(10, 6)
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=10,v=10;${images2_zeros(100)}")
+    images2_place_at(mut t, 1, 1, 1, 3, 1, 1)
+    feed(mut t, "\x1b[2;5r")
+    feed(mut t, "\x1b[10S")
+    assert images2_list(t).len() == 0
+}
+
+test "kitty/graphics_storage: storage: scroll margins straddling placement pin inside region restored" {
+    let t = images2_sized(10, 6)
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=10,v=20;${images2_zeros(200)}")
+    images2_place_at(mut t, 1, 1, 1, 5, 1, 2)
+    feed(mut t, "\x1b[2;5r\x1b[5;1H")
+    feed(mut t, "\x1bD")
+    assert images2_row(t, 1) == 4
+}
+
+test "kitty/graphics_storage: storage: scroll margins multi-line scroll up with scrollback" {
+    let t = images2_sized(10, 6)
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=10,v=10;${images2_zeros(100)}")
+    images2_place_at(mut t, 1, 1, 1, 3, 1, 1)
+    feed(mut t, "\x1b[1;4r")
+    feed(mut t, "\x1b[2S")
+    assert images2_row(t, 1) == 0
+    feed(mut t, "\x1b[2S")
+    assert images2_list(t).len() == 0
+}
+
+test "kitty/graphics_storage: storage: placeholderTarget lookup" {
+    let t = tsvt.Terminal.new(tsvt.Config { cols: 10, rows: 5, graphics_bytes: 320_000_000 })
+    feed(mut t, "\x1b[?2027h")
+    let cell = "\u{10EEEE}\u{305}\u{305}"
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=1,v=1;AAAA")
+    let _ = images2_send(mut t, "a=p,i=1,p=5,U=1,c=2,r=1")
+    let _ = images2_send(mut t, "a=p,i=1,p=3,U=1,c=2,r=1")
+    let _ = images2_send(mut t, "a=p,i=1,p=11,P=1,Q=5,H=0,V=0,c=1,r=1")
+    let _ = images2_send(mut t, "a=p,i=1,p=12,P=1,Q=3,H=0,V=0,c=1,r=1")
+    let _ = images2_send(mut t, "a=p,i=1,p=13,P=1,Q=9,H=0,V=0,c=1,r=1")
+    feed(mut t, "\x1b[38;5;1m\x1b[58;5;5m\x1b[2;5H${cell}")
+    feed(mut t, "\x1b[58;5;9m\x1b[1;3H${cell}")
+    feed(mut t, "\x1b[59m\x1b[5;1H${cell}")
+    if images2_placed(t, 1, 11) is .Some(p) {
+        assert p.row == 1 && p.column == 4
+    } else {
+        assert false
+    }
+    if images2_placed(t, 1, 12) is .Some(p) {
+        assert p.row == 4 && p.column == 0
+    } else {
+        assert false
+    }
+    assert images2_placed(t, 1, 13).is_none()
+}
+
+test "kitty/graphics_storage: storage: animation tick advances and schedules" {
+    let t = images2_sized(10, 10)
+    let _ = images2_send(mut t, "a=t,i=1,f=32,s=1,v=1;AQIDBA==")
+    let _ = images2_send(mut t, "a=f,i=1,f=32,s=1,v=1,z=40;CQgH/w==")
+    let _ = images2_send(mut t, "a=a,i=1,s=3")
+    assert t.tick_images(0u64).next_delay_ms.is_none()
+    let _ = images2_send(mut t, "a=p,i=1,p=1,C=1")
+    let before = t.images_revision()
+    let first = t.tick_images(0u64)
+    assert first.changed && first.next_delay_ms == .Some(40)
+    assert t.images_revision() != before
+    assert images2_first_byte(t, 1) == 9u8
+    let second = t.tick_images(10u64)
+    assert !second.changed && second.next_delay_ms == .Some(30)
+    assert t.tick_images(40u64).next_delay_ms == .Some(40)
+}
+
+test "kitty/graphics_storage: storage: animation tick loading state parks on last frame" {
+    let t = images2_sized(10, 10)
+    let _ = images2_send(mut t, "a=t,i=1,f=32,s=1,v=1;AQIDBA==")
+    let _ = images2_send(mut t, "a=f,i=1,f=32,s=1,v=1,z=40;CQgH/w==")
+    let _ = images2_send(mut t, "a=p,i=1,p=1,C=1")
+    let _ = images2_send(mut t, "a=a,i=1,s=2")
+    assert t.tick_images(0u64).next_delay_ms == .Some(40)
+    assert images2_first_byte(t, 1) == 9u8
+    let parked = t.tick_images(100u64)
+    assert !parked.changed && parked.next_delay_ms.is_none()
+    assert images2_first_byte(t, 1) == 9u8
+    let _ = images2_send(mut t, "a=f,i=1,f=32,s=1,v=1,z=25;AP8A/w==")
+    let resumed = t.tick_images(150u64)
+    assert resumed.changed && resumed.next_delay_ms == .Some(25)
+    assert images2_first_byte(t, 1) == 0u8
+}
+
+test "kitty/graphics_storage: storage: animation tick exhausts loop budget" {
+    let t = images2_sized(10, 10)
+    let _ = images2_send(mut t, "a=t,i=1,f=32,s=1,v=1;AQIDBA==")
+    let _ = images2_send(mut t, "a=f,i=1,f=32,s=1,v=1,z=40;CQgH/w==")
+    let _ = images2_send(mut t, "a=a,i=1,r=1,z=10")
+    let _ = images2_send(mut t, "a=p,i=1,p=1,C=1")
+    let _ = images2_send(mut t, "a=a,i=1,s=3,v=2")
+    assert t.tick_images(0u64).next_delay_ms == .Some(10)
+    assert images2_first_byte(t, 1) == 1u8
+    assert t.tick_images(10u64).next_delay_ms == .Some(40)
+    assert images2_first_byte(t, 1) == 9u8
+    let frozen = t.tick_images(50u64)
+    assert !frozen.changed && frozen.next_delay_ms.is_none()
+    assert t.tick_images(500u64).next_delay_ms.is_none()
+    assert images2_first_byte(t, 1) == 9u8
+}
+
+test "kitty/graphics_storage: storage: animation tick ignores ineligible animations" {
+    let stopped = images2_sized(10, 10)
+    let _ = images2_send(mut stopped, "a=t,i=1,f=32,s=1,v=1;AQIDBA==")
+    let _ = images2_send(mut stopped, "a=f,i=1,f=32,s=1,v=1,z=40;CQgH/w==")
+    let _ = images2_send(mut stopped, "a=p,i=1,p=1,C=1")
+    assert stopped.tick_images(0u64).next_delay_ms.is_none()
+    assert images2_first_byte(stopped, 1) == 1u8
+    let gapless = images2_sized(10, 10)
+    let _ = images2_send(mut gapless, "a=t,i=1,f=32,s=1,v=1;AQIDBA==")
+    let _ = images2_send(mut gapless, "a=f,i=1,f=32,s=1,v=1,z=-1;CQgH/w==")
+    let _ = images2_send(mut gapless, "a=p,i=1,p=1,C=1")
+    let _ = images2_send(mut gapless, "a=a,i=1,s=3")
+    assert gapless.tick_images(0u64).next_delay_ms.is_none()
+    assert images2_first_byte(gapless, 1) == 1u8
+}
+
+test "kitty/graphics_storage: storage: animation tick skips the walk while idle" {
+    let t = images2_sized(10, 10)
+    let _ = images2_send(mut t, "a=t,i=1,f=32,s=1,v=1;AQIDBA==")
+    let _ = images2_send(mut t, "a=f,i=1,f=32,s=1,v=1,z=40;CQgH/w==")
+    let _ = images2_send(mut t, "a=p,i=1,p=1,C=1")
+    assert t.tick_images(0u64).next_delay_ms.is_none()
+    let _ = images2_send(mut t, "a=a,i=1,s=3")
+    assert t.tick_images(20u64).next_delay_ms == .Some(40)
+    assert images2_first_byte(t, 1) == 9u8
+}
+
+test "kitty/graphics_storage: storage: animation tick re-anchors a restarted clock" {
+    let t = images2_sized(10, 10)
+    let _ = images2_send(mut t, "a=t,i=1,f=32,s=1,v=1;AQIDBA==")
+    let _ = images2_send(mut t, "a=f,i=1,f=32,s=1,v=1,z=40;CQgH/w==")
+    let _ = images2_send(mut t, "a=p,i=1,p=1,C=1")
+    let _ = images2_send(mut t, "a=a,i=1,s=3")
+    let _ = t.tick_images(18446744073709551000u64)
+    let back = t.tick_images(5u64)
+    assert back.next_delay_ms == .Some(40)
+    assert t.tick_images(45u64).changed
+}
+
+test "kitty/graphics_storage: storage: aspect ratio calculation when only columns or rows specified" {
+    let t = images2_sized(100, 100)
+    t.host.cell_width = 10
+    t.host.cell_height = 20
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=16,v=9;${images2_zeros(144)}")
+    let _ = images2_send(mut t, "a=t,i=2,f=24,s=16,v=9;${images2_zeros(144)}")
+    let _ = images2_send(mut t, "a=p,i=1,p=1,c=10")
+    let _ = images2_send(mut t, "a=p,i=2,p=1,r=5")
+    if images2_find(t, 1) is .Some(p) {
+        assert p.width == 100 && p.height == 56
+    } else {
+        assert false
+    }
+    if images2_find(t, 2) is .Some(p) {
+        assert p.width == 178 && p.height == 100
+    } else {
+        assert false
+    }
+}
+
+test "kitty/graphics_storage: storage: cell offsets stay within explicit destination rectangle" {
+    let t = images2_sized(5, 5)
+    t.host.cell_width = 10
+    t.host.cell_height = 20
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=4,v=3;${images2_zeros(12)}")
+    let _ = images2_send(mut t, "a=p,i=1,p=1,X=3,Y=4,c=2,r=1")
+    if images2_find(t, 1) is .Some(p) {
+        assert p.width == 17 && p.height == 16
+        assert p.x_offset == 3 && p.y_offset == 4
+        assert p.columns == 2 && p.rows == 1
+    } else {
+        assert false
+    }
+}
+
+test "kitty/graphics_storage: storage: cell offsets clamp to cell bounds" {
+    let t = images2_sized(5, 5)
+    t.host.cell_width = 10
+    t.host.cell_height = 20
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=1,v=1;${images2_zeros(1)}")
+    let _ = images2_send(mut t, "a=p,i=1,p=1,X=4294967295,Y=4294967295,c=1,r=1")
+    if images2_find(t, 1) is .Some(p) {
+        assert p.x_offset == 9 && p.y_offset == 19
+        assert p.width == 1 && p.height == 1
+    } else {
+        assert false
+    }
+}
+
+test "kitty/graphics_storage: storage: default source rectangle is intersected before sizing" {
+    let t = images2_sized(5, 5)
+    t.host.cell_width = 10
+    t.host.cell_height = 20
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=4,v=3;${images2_zeros(12)}")
+    let _ = images2_send(mut t, "a=p,i=1,p=1,x=3,y=1")
+    if images2_find(t, 1) is .Some(p) {
+        assert p.source.x == 3 && p.source.y == 1 && p.source.width == 1 && p.source.height == 2
+    } else {
+        assert false
+    }
+}
+
+test "kitty/graphics_storage: storage: explicit source rectangle is intersected before sizing" {
+    let t = images2_sized(10, 10)
+    t.host.cell_width = 10
+    t.host.cell_height = 10
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=10,v=10;${images2_zeros(100)}")
+    let _ = images2_send(mut t, "a=p,i=1,p=1,x=8,y=7,w=8,h=8,c=2")
+    if images2_find(t, 1) is .Some(p) {
+        assert p.source.x == 8 && p.source.y == 7 && p.source.width == 2 && p.source.height == 3
+        assert p.width == 20 && p.height == 30
+    } else {
+        assert false
+    }
+}
+
+test "kitty/graphics_storage: storage: scroll margins clips a placement scaled by its columns" {
+    let t = images2_sized(10, 8)
+    t.host.cell_width = 10
+    t.host.cell_height = 10
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=40,v=80;${images2_zeros(3200)}")
+    feed(mut t, "\x1b[2;1H")
+    let _ = images2_send(mut t, "a=p,i=1,p=1,c=2")
+    feed(mut t, "\x1b[2;5r\x1b[1S")
+    if images2_find(t, 1) is .Some(p) {
+        assert p.source.y == 20 && p.source.height == 60
+    } else {
+        assert false
+    }
+    let u = images2_sized(10, 8)
+    u.host.cell_width = 10
+    u.host.cell_height = 10
+    let _ = images2_send(mut u, "a=t,i=1,f=24,s=40,v=80;${images2_zeros(3200)}")
+    feed(mut u, "\x1b[2;1H")
+    let _ = images2_send(mut u, "a=p,i=1,p=1,c=2")
+    feed(mut u, "\x1b[2;5r\x1b[1T")
+    if images2_find(u, 1) is .Some(q) {
+        assert q.source.y == 0 && q.source.height == 60
+    } else {
+        assert false
+    }
+}

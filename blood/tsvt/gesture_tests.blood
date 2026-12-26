@@ -1,0 +1,171 @@
+/// Tests of the pointer gestures: click counting, drag granularity, rectangles and autoscroll.
+namespace tsvt
+
+priv fn gt_geometry() -> GestureGeometry {
+    GestureGeometry { columns: 10, cell_width: 10, padding_left: 0, screen_height: 100.0 }
+}
+
+priv fn gt_press(row: u64, x: u64, time: u64, xpos: f64) -> GesturePress {
+    GesturePress {
+        time,
+        at: Point { row, x },
+        xpos,
+        ypos: 5.0,
+        max_distance: 4.0,
+        repeat_interval: 500,
+        behaviors: DEFAULT_SELECTION_BEHAVIORS,
+    }
+}
+
+priv fn gt_drag(row: u64, x: u64, xpos: f64, ypos: f64) -> GestureDrag {
+    GestureDrag { at: Point { row, x }, xpos, ypos, rectangle: false, geometry: gt_geometry() }
+}
+
+test "a single click selects nothing until the pointer moves" {
+    let t = test_terminal(10, 2, "abcdef")
+    let g = SelectionGesture.new()
+    assert SelectionGesture.press(mut g, t, gt_press(0, 1, 0, 12.0), DEFAULT_WORD_BOUNDARIES) == .None
+    assert SelectionGesture.drag(mut g, t, gt_drag(0, 4, 45.0, 5.0), DEFAULT_WORD_BOUNDARIES) == .Some(Selection { start: Point { row: 0, x: 1 }, end: Point { row: 0, x: 3 } })
+}
+
+test "a drag that stays in the press cell selects nothing" {
+    let t = test_terminal(10, 2, "abcdef")
+    let g = SelectionGesture.new()
+    assert SelectionGesture.press(mut g, t, gt_press(0, 1, 0, 12.0), DEFAULT_WORD_BOUNDARIES) == .None
+    assert SelectionGesture.drag(mut g, t, gt_drag(0, 1, 13.0, 5.0), DEFAULT_WORD_BOUNDARIES) == .None
+}
+
+test "double click drag selects whole words" {
+    let t = test_terminal(20, 2, "foo bar baz")
+    let g = SelectionGesture.new()
+    assert SelectionGesture.press(mut g, t, gt_press(0, 1, 0, 12.0), DEFAULT_WORD_BOUNDARIES) == .None
+    assert SelectionGesture.press(mut g, t, gt_press(0, 1, 100, 12.0), DEFAULT_WORD_BOUNDARIES) == .Some(Selection { start: Point { row: 0, x: 0 }, end: Point { row: 0, x: 2 } })
+    assert SelectionGesture.drag(mut g, t, gt_drag(0, 9, 95.0, 5.0), DEFAULT_WORD_BOUNDARIES) == .Some(Selection { start: Point { row: 0, x: 0 }, end: Point { row: 0, x: 10 } })
+}
+
+test "triple click drag selects whole lines in both directions" {
+    let t = test_terminal(10, 3, "ab\r\ncd\r\nef")
+    let g = SelectionGesture.new()
+    assert SelectionGesture.press(mut g, t, gt_press(1, 0, 0, 2.0), DEFAULT_WORD_BOUNDARIES) == .None
+    assert SelectionGesture.press(mut g, t, gt_press(1, 0, 100, 2.0), DEFAULT_WORD_BOUNDARIES) == .Some(Selection { start: Point { row: 1, x: 0 }, end: Point { row: 1, x: 1 } })
+    assert SelectionGesture.press(mut g, t, gt_press(1, 0, 200, 2.0), DEFAULT_WORD_BOUNDARIES) == .Some(Selection { start: Point { row: 1, x: 0 }, end: Point { row: 1, x: 9 } })
+    assert SelectionGesture.drag(mut g, t, gt_drag(2, 1, 15.0, 5.0), DEFAULT_WORD_BOUNDARIES) == .Some(Selection { start: Point { row: 1, x: 0 }, end: Point { row: 2, x: 9 } })
+    assert SelectionGesture.drag(mut g, t, gt_drag(0, 0, 2.0, 5.0), DEFAULT_WORD_BOUNDARIES) == .Some(Selection { start: Point { row: 0, x: 0 }, end: Point { row: 1, x: 9 } })
+}
+
+test "triple click keeps the indentation and reaches blank lines" {
+    let t = test_terminal(10, 3, "  ab\r\n\r\n  cd")
+    let g = SelectionGesture.new()
+    for time in 0u64..3 { let _ = SelectionGesture.press(mut g, t, gt_press(0, 3, time * 100, 32.0), DEFAULT_WORD_BOUNDARIES) }
+    assert SelectionGesture.drag(mut g, t, gt_drag(1, 4, 45.0, 5.0), DEFAULT_WORD_BOUNDARIES) == .Some(Selection { start: Point { row: 0, x: 0 }, end: Point { row: 1, x: 9 } })
+    SelectionGesture.release(mut g, t, .Some(Point { row: 1, x: 4 }))
+    for time in 10u64..12 { let _ = SelectionGesture.press(mut g, t, gt_press(1, 4, time * 100, 42.0), DEFAULT_WORD_BOUNDARIES) }
+    assert SelectionGesture.press(mut g, t, gt_press(1, 4, 1200, 42.0), DEFAULT_WORD_BOUNDARIES) == .Some(Selection { start: Point { row: 1, x: 0 }, end: Point { row: 1, x: 9 } })
+}
+
+test "a click after the repeat interval starts a new sequence" {
+    let t = test_terminal(10, 2, "foo bar")
+    let g = SelectionGesture.new()
+    assert SelectionGesture.press(mut g, t, gt_press(0, 1, 0, 12.0), DEFAULT_WORD_BOUNDARIES) == .None
+    assert SelectionGesture.press(mut g, t, gt_press(0, 1, 501, 12.0), DEFAULT_WORD_BOUNDARIES) == .None
+    assert SelectionGesture.press(mut g, t, gt_press(0, 1, 600, 12.0), DEFAULT_WORD_BOUNDARIES) == .Some(Selection { start: Point { row: 0, x: 0 }, end: Point { row: 0, x: 2 } })
+}
+
+test "a click farther than the distance limit starts a new sequence" {
+    let t = test_terminal(10, 2, "foo bar")
+    let g = SelectionGesture.new()
+    assert SelectionGesture.press(mut g, t, gt_press(0, 1, 0, 12.0), DEFAULT_WORD_BOUNDARIES) == .None
+    assert SelectionGesture.press(mut g, t, gt_press(0, 1, 100, 30.0), DEFAULT_WORD_BOUNDARIES) == .None
+}
+
+test "a click before the previous one does not repeat" {
+    let t = test_terminal(10, 2, "foo bar")
+    let g = SelectionGesture.new()
+    assert SelectionGesture.press(mut g, t, gt_press(0, 1, 100, 12.0), DEFAULT_WORD_BOUNDARIES) == .None
+    assert SelectionGesture.press(mut g, t, gt_press(0, 1, 50, 12.0), DEFAULT_WORD_BOUNDARIES) == .None
+}
+
+test "release on the press cell is not a drag" {
+    let t = test_terminal(10, 2, "abcdef")
+    let g = SelectionGesture.new()
+    assert SelectionGesture.press(mut g, t, gt_press(0, 1, 0, 12.0), DEFAULT_WORD_BOUNDARIES) == .None
+    SelectionGesture.release(mut g, t, .Some(Point { row: 0, x: 1 }))
+    assert SelectionGesture.dragged(g) == false
+}
+
+test "release on another cell or off the grid is a drag" {
+    let t = test_terminal(10, 2, "abcdef")
+    let g = SelectionGesture.new()
+    assert SelectionGesture.press(mut g, t, gt_press(0, 1, 0, 12.0), DEFAULT_WORD_BOUNDARIES) == .None
+    SelectionGesture.release(mut g, t, .Some(Point { row: 0, x: 3 }))
+    assert SelectionGesture.dragged(g)
+    let h = SelectionGesture.new()
+    assert SelectionGesture.press(mut h, t, gt_press(0, 1, 0, 12.0), DEFAULT_WORD_BOUNDARIES) == .None
+    SelectionGesture.release(mut h, t, .None)
+    assert SelectionGesture.dragged(h)
+}
+
+test "rectangle drag selects a block" {
+    let t = test_terminal(10, 3, "abcdef\r\nghijkl")
+    let g = SelectionGesture.new()
+    assert SelectionGesture.press(mut g, t, gt_press(0, 1, 0, 12.0), DEFAULT_WORD_BOUNDARIES) == .None
+    let ev = GestureDrag { at: Point { row: 1, x: 3 }, xpos: 35.0, ypos: 15.0, rectangle: true, geometry: gt_geometry() }
+    assert SelectionGesture.drag(mut g, t, ev, DEFAULT_WORD_BOUNDARIES) == .Some(Selection { start: Point { row: 0, x: 1 }, end: Point { row: 1, x: 2 }, rectangle: true })
+}
+
+test "a drag selects the cells it passed, however wide they are" {
+    let t = test_terminal(10, 2, "abcdef")
+    let passed = Option<Selection>.Some(Selection { start: Point { row: 0, x: 1 }, end: Point { row: 0, x: 3 } })
+    for cell_width in [1u64, 0xFFFF_FFFF, 0xFFFF_FFFF_FFFF_FFFF] {
+        let g = SelectionGesture.new()
+        let _ = SelectionGesture.press(mut g, t, gt_press(0, 1, 0, 12.0), DEFAULT_WORD_BOUNDARIES)
+        let drag = GestureDrag { at: Point { row: 0, x: 4 }, xpos: 45.0, ypos: 5.0, rectangle: false, geometry: GestureGeometry { cell_width, ..gt_geometry() } }
+        assert SelectionGesture.drag(mut g, t, drag, DEFAULT_WORD_BOUNDARIES) == passed
+    }
+}
+
+test "pointer below the grid asks for a scroll down" {
+    let t = test_terminal(10, 2, "abcdef")
+    let g = SelectionGesture.new()
+    assert SelectionGesture.press(mut g, t, gt_press(0, 1, 0, 12.0), DEFAULT_WORD_BOUNDARIES) == .None
+    assert SelectionGesture.drag(mut g, t, gt_drag(0, 1, 12.0, 150.0), DEFAULT_WORD_BOUNDARIES) == .None
+    assert SelectionGesture.autoscroll_rows(mut g, t) == 1
+}
+
+test "pointer above the grid asks for a scroll up, and release stops it" {
+    let t = test_terminal(10, 2, "abcdef")
+    let g = SelectionGesture.new()
+    assert SelectionGesture.press(mut g, t, gt_press(0, 1, 0, 12.0), DEFAULT_WORD_BOUNDARIES) == .None
+    assert SelectionGesture.drag(mut g, t, gt_drag(0, 1, 12.0, 0.5), DEFAULT_WORD_BOUNDARIES) == .None
+    assert SelectionGesture.autoscroll_rows(mut g, t) == -1
+    SelectionGesture.release(mut g, t, .None)
+    assert SelectionGesture.autoscroll_rows(mut g, t) == 0
+}
+
+test "autoscroll tick replays the drag at the cell under the pointer" {
+    let t = test_terminal(10, 2, "a\r\nb\r\nc\r\nd")
+    let g = SelectionGesture.new()
+    assert SelectionGesture.press(mut g, t, gt_press(3, 0, 0, 5.0), DEFAULT_WORD_BOUNDARIES) == .None
+    assert SelectionGesture.drag(mut g, t, gt_drag(3, 0, 5.0, 150.0), DEFAULT_WORD_BOUNDARIES) == .None
+    assert SelectionGesture.autoscroll_rows(mut g, t) == 1
+    let ev = gt_drag(3, 4, 45.0, 50.0)
+    assert SelectionGesture.autoscroll_tick(mut g, t, ev, DEFAULT_WORD_BOUNDARIES) == .Some(Selection { start: Point { row: 3, x: 0 }, end: Point { row: 3, x: 3 } })
+}
+
+test "a dropped anchor ends the drag" {
+    let t = Terminal.new(Config { cols: 10, rows: 2, scrollback_rows: 1 })
+    test_feed(mut t, "a\r\nb\r\nc\r\nd\r\ne")
+    let g = SelectionGesture.new()
+    assert SelectionGesture.press(mut g, t, gt_press(0, 1, 0, 12.0), DEFAULT_WORD_BOUNDARIES) == .None
+    assert SelectionGesture.drag(mut g, t, gt_drag(3, 1, 45.0, 150.0), DEFAULT_WORD_BOUNDARIES) == .None
+    assert SelectionGesture.autoscroll_rows(mut g, t) == 0
+}
+
+test "a resize ends the drag" {
+    let t = test_terminal(10, 2, "abcdef")
+    let g = SelectionGesture.new()
+    let _ = g.press(t, gt_press(0, 0, 0, 1.0), DEFAULT_WORD_BOUNDARIES)
+    assert g.drag(t, gt_drag(0, 3, 39.0, 15.0), DEFAULT_WORD_BOUNDARIES).is_some()
+    t.resize(9, 2)
+    assert g.drag(t, gt_drag(0, 3, 39.0, 15.0), DEFAULT_WORD_BOUNDARIES).is_none()
+}

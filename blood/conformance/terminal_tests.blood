@@ -1,0 +1,1923 @@
+/// Translated from Ghostty terminal/Terminal.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "Terminal: Terminal forwards optional scrollback limits" {
+    let t = terminal_with(80, 24, 123)
+    feed(mut t, times("\n", 200))
+    assert t.scrollback_rows() == 123
+}
+
+test "Terminal: linefeed on single row screen prunes cursor page" {
+    let t = terminal_with(3, 1, 0)
+    feed(mut t, "\x1b[1m\x1b]8;;http://example.com\x1b\\")
+    feed(mut t, times("a", 103))
+    t.resize(80, 1)
+    let x = t.cursor().x
+    feed(mut t, times("\n", 200))
+    assert t.cursor().x == x
+    assert t.scrollback_rows() == 0
+    feed(mut t, "b")
+    let at = active_at(t, x, 0)
+    assert codepoints(t, at) == [98]
+    assert (style_at(t, at).attrs & tsvt.ATTR_BOLD) != 0
+    assert term1_uri(t, at) == "http://example.com"
+}
+
+test "Terminal: resize resets synchronized output" {
+    let t = terminal(10, 5)
+    feed(mut t, "\x1b[?2026h")
+    assert t.has_mode(tsvt.MODE_SYNC)
+    t.resize(10, 5)
+    assert !t.has_mode(tsvt.MODE_SYNC)
+}
+
+test "Terminal: resize rejects zero dimensions before mutation" {
+    let t = terminal(10, 5)
+    t.host.cell_width = 10
+    t.host.cell_height = 20
+    feed(mut t, "\x1b[14t")
+    assert replies(mut t) == "\x1b[4;100;100t"
+    t.resize(0, 5)
+    t.resize(10, 0)
+    assert t.cols() == 10 && t.rows() == 5
+    feed(mut t, "\x1b[14t")
+    assert replies(mut t) == "\x1b[4;100;100t"
+}
+
+test "Terminal: resize preserves pixel dimensions when omitted" {
+    let t = terminal(10, 5)
+    t.host.cell_width = 9
+    t.host.cell_height = 18
+    t.resize(20, 10)
+    feed(mut t, "\x1b[14t")
+    assert replies(mut t) == "\x1b[4;180;180t"
+}
+
+test "Terminal: resize updates pixels without changing cell dimensions" {
+    let t = terminal(10, 5)
+    t.host.cell_width = 9
+    t.host.cell_height = 18
+    t.resize(10, 5)
+    feed(mut t, "\x1b[14t")
+    assert replies(mut t) == "\x1b[4;90;90t"
+}
+
+test "Terminal: resize pixel dimensions saturate" {
+    let t = terminal(2, 3)
+    t.host.cell_width = 0xFFFF_FFFF
+    t.host.cell_height = 0xFFFF_FFFF
+    t.resize(2, 3)
+    feed(mut t, "\x1b[14t")
+    assert replies(mut t) == "\x1b[4;196605;131070t"
+}
+
+test "Terminal: setPwd accepts its current value" {
+    let t = terminal(5, 1)
+    feed(mut t, "\x1b]7;file:///tmp\x07")
+    feed(mut t, "\x1b]7;${term1_wd(t)}\x07")
+    assert term1_wd(t) == "file:///tmp"
+}
+
+test "Terminal: setTitle accepts its current value" {
+    let t = terminal(5, 1)
+    feed(mut t, "\x1b]2;Ghostty\x07")
+    feed(mut t, "\x1b]2;${term1_title(t)}\x07")
+    assert term1_title(t) == "Ghostty"
+}
+
+test "Terminal: setCursorPos saturates overflowing origin offsets" {
+    let t = terminal(10, 10)
+    feed(mut t, "\x1b[?69h\x1b[4;9s\x1b[3;8r\x1b[?6h")
+    feed(mut t, "\x1b[18446744073709551615;18446744073709551615H")
+    assert t.cursor().x == 8
+    assert t.cursor().y == 7
+}
+
+test "Terminal: setCursorRow and setCursorCol in origin mode" {
+    let t = terminal(10, 10)
+    feed(mut t, "\x1b[?69h\x1b[4;9s\x1b[3;8r\x1b[?6h\x1b[2;2H")
+    feed(mut t, "\x1b[1G")
+    assert t.cursor().x == 3
+    assert t.cursor().y == 3
+    feed(mut t, "\x1b[1d")
+    assert t.cursor().x == 3
+    assert t.cursor().y == 2
+}
+
+test "Terminal: cursorRowRelative and cursorColRelative in origin mode" {
+    let t = terminal(10, 10)
+    feed(mut t, "\x1b[?69h\x1b[4;9s\x1b[3;8r\x1b[?6h\x1b[2;2H")
+    feed(mut t, "\x1b[2C")
+    assert t.cursor().x == 6
+    assert t.cursor().y == 3
+    feed(mut t, "\x1b[2B")
+    assert t.cursor().x == 6
+    assert t.cursor().y == 5
+    feed(mut t, "\x1b[100C\x1b[100B")
+    assert t.cursor().x == 8
+    assert t.cursor().y == 7
+}
+
+test "Terminal: cursorRowRelative and cursorColRelative stop at screen edge" {
+    let t = terminal(10, 10)
+    feed(mut t, "\x1b[3;4H\x1b[2C\x1b[1B")
+    assert t.cursor().x == 5
+    assert t.cursor().y == 3
+    feed(mut t, "\x1b[18446744073709551615C\x1b[18446744073709551615B")
+    assert t.cursor().x == 9
+    assert t.cursor().y == 9
+}
+
+test "Terminal: input with no control characters" {
+    let t = terminal(40, 40)
+    let frame = tsvt.Frame.new()
+    term1_clean(mut t, mut frame)
+    feed(mut t, "hello")
+    assert t.cursor().y == 0
+    assert t.cursor().x == 5
+    assert plain_string(t) == "hello"
+    assert term1_dirty(mut t, mut frame, 0)
+    assert !term1_dirty(mut t, mut frame, 1)
+}
+
+test "Terminal: input with basic wraparound" {
+    let t = terminal(5, 40)
+    feed(mut t, "helloworldabc12")
+    assert t.cursor().y == 2
+    assert t.cursor().x == 4
+    assert t.cursor().pending_wrap
+    assert plain_string(t) == "hello\nworld\nabc12"
+}
+
+test "Terminal: input with basic wraparound dirty" {
+    let t = terminal(5, 40)
+    let frame = tsvt.Frame.new()
+    term1_clean(mut t, mut frame)
+    feed(mut t, "hello")
+    assert term1_dirty(mut t, mut frame, 0)
+    frame.drawn()
+    feed(mut t, "w")
+    assert term1_dirty(mut t, mut frame, 0)
+    assert term1_dirty(mut t, mut frame, 1)
+}
+
+test "Terminal: input that forces scroll" {
+    let t = terminal(1, 5)
+    feed(mut t, "abcdef")
+    assert t.cursor().y == 4
+    assert t.cursor().x == 0
+    assert plain_string(t) == "b\nc\nd\ne\nf"
+}
+
+test "Terminal: input unique style per cell" {
+    let t = terminal(30, 30)
+    for y in 0..30 {
+        for x in 0..30 {
+            feed(mut t, "\x1b[${y + 1};${x + 1}H\x1b[48;2;${x};${y};0mx")
+        }
+    }
+    assert plain_string(t) == filled_rows(times("x", 30), 30)
+}
+
+test "Terminal: zero-width character at start" {
+    let t = terminal(80, 80)
+    let frame = tsvt.Frame.new()
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\u{200d}")
+    assert t.cursor().y == 0
+    assert t.cursor().x == 0
+    assert !term1_dirty(mut t, mut frame, 0)
+}
+
+test "Terminal: zero-width character attaches to pending wrap cell" {
+    let t = terminal(2, 2)
+    feed(mut t, "\x1b[?2027l")
+    feed(mut t, "x\u{e5}\u{332}")
+    assert plain_string(t) == "x\u{e5}\u{332}"
+}
+
+test "Terminal: caps zero-width codepoints attached to one cell" {
+    let t = terminal(2, 2)
+    feed(mut t, "A")
+    feed(mut t, times("\u{301}", 256))
+    let cps = codepoints(t, screen_at(t, 0, 0))
+    assert cps.len() == 65
+    assert cps[0] == 0x41
+    assert cps[64] == 0x301
+}
+
+test "Terminal: print single very long line" {
+    let t = terminal(5, 5)
+    feed(mut t, times("x", 1000))
+    assert plain_string(t) == filled_rows("xxxxx", 5)
+}
+
+test "Terminal: print wide char" {
+    let t = terminal(80, 80)
+    let frame = tsvt.Frame.new()
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\u{1f600}")
+    assert t.cursor().y == 0
+    assert t.cursor().x == 2
+    assert codepoints(t, screen_at(t, 0, 0)) == [0x1F600]
+    assert width_at(t, screen_at(t, 0, 0)) == tsvt.WIDTH_WIDE
+    assert width_at(t, screen_at(t, 1, 0)) == tsvt.WIDTH_TAIL
+    assert term1_dirty(mut t, mut frame, 0)
+}
+
+test "Terminal: print wide char at edge creates spacer head" {
+    let t = terminal(10, 10)
+    let frame = tsvt.Frame.new()
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[1;10H\u{1f600}")
+    assert t.cursor().y == 1
+    assert t.cursor().x == 2
+    assert width_at(t, screen_at(t, 9, 0)) == tsvt.WIDTH_HEAD
+    assert codepoints(t, screen_at(t, 0, 1)) == [0x1F600]
+    assert width_at(t, screen_at(t, 0, 1)) == tsvt.WIDTH_WIDE
+    assert width_at(t, screen_at(t, 1, 1)) == tsvt.WIDTH_TAIL
+    assert term1_dirty(mut t, mut frame, 0)
+    assert term1_dirty(mut t, mut frame, 1)
+}
+
+test "Terminal: print wide char with 1-column width" {
+    let t = terminal(1, 2)
+    let frame = tsvt.Frame.new()
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\u{1f600}")
+    assert term1_dirty(mut t, mut frame, 0)
+}
+
+test "Terminal: print wide char in single-width terminal" {
+    let t = terminal(1, 80)
+    let frame = tsvt.Frame.new()
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\u{1f600}")
+    assert t.cursor().y == 0
+    assert t.cursor().x == 0
+    assert t.cursor().pending_wrap
+    assert codepoints(t, screen_at(t, 0, 0)).len() == 0
+    assert width_at(t, screen_at(t, 0, 0)) == 0
+    assert term1_dirty(mut t, mut frame, 0)
+}
+
+test "Terminal: print over wide char at 0,0" {
+    let t = terminal(80, 80)
+    let frame = tsvt.Frame.new()
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\u{1f600}")
+    feed(mut t, "\x1b[1;1HA")
+    assert t.cursor().y == 0
+    assert t.cursor().x == 1
+    assert codepoints(t, screen_at(t, 0, 0)) == [65]
+    assert width_at(t, screen_at(t, 0, 0)) == 0
+    assert codepoints(t, screen_at(t, 1, 0)).len() == 0
+    assert width_at(t, screen_at(t, 1, 0)) == 0
+    assert term1_dirty(mut t, mut frame, 0)
+    assert !term1_dirty(mut t, mut frame, 1)
+}
+
+test "Terminal: print over wide char at col 0 corrupts previous row" {
+    let t = terminal(10, 3)
+    for i in 0..10 { feed(mut t, "\u{4e2d}") }
+    feed(mut t, "\x1b[2;1HA")
+    assert width_at(t, screen_at(t, 0, 1)) == 0
+    assert width_at(t, screen_at(t, 8, 0)) == tsvt.WIDTH_WIDE
+    assert width_at(t, screen_at(t, 9, 0)) == tsvt.WIDTH_TAIL
+}
+
+test "Terminal: print over wide spacer tail" {
+    let t = terminal(5, 5)
+    let frame = tsvt.Frame.new()
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\u{6a4b}")
+    feed(mut t, "\x1b[1;2HX")
+    assert codepoints(t, screen_at(t, 0, 0)).len() == 0
+    assert width_at(t, screen_at(t, 0, 0)) == 0
+    assert codepoints(t, screen_at(t, 1, 0)) == [88]
+    assert width_at(t, screen_at(t, 1, 0)) == 0
+    assert plain_string(t) == " X"
+    assert term1_dirty(mut t, mut frame, 0)
+}
+
+test "Terminal: print over wide char with bold" {
+    let t = terminal(80, 80)
+    let frame = tsvt.Frame.new()
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[1m\u{1f600}")
+    feed(mut t, "\x1b[1;1H\x1b[0mA")
+    assert (style_at(t, screen_at(t, 0, 0)).attrs & tsvt.ATTR_BOLD) == 0
+    assert term1_dirty(mut t, mut frame, 0)
+}
+
+test "Terminal: print over wide char with bg color" {
+    let t = terminal(80, 80)
+    let frame = tsvt.Frame.new()
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[48;2;255;0;0m\u{1f600}")
+    feed(mut t, "\x1b[1;1H\x1b[0mA")
+    assert style_at(t, screen_at(t, 0, 0)).bg == 0
+    assert term1_dirty(mut t, mut frame, 0)
+}
+
+test "Terminal: print multicodepoint grapheme, disabled mode 2027" {
+    let t = terminal(80, 80)
+    let frame = tsvt.Frame.new()
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[?2027l\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}")
+    assert t.cursor().y == 0
+    assert t.cursor().x == 6
+    assert codepoints(t, screen_at(t, 0, 0)) == [0x1F468, 0x200D]
+    assert width_at(t, screen_at(t, 0, 0)) == tsvt.WIDTH_WIDE
+    assert codepoints(t, screen_at(t, 1, 0)).len() == 0
+    assert width_at(t, screen_at(t, 1, 0)) == tsvt.WIDTH_TAIL
+    assert codepoints(t, screen_at(t, 2, 0)) == [0x1F469, 0x200D]
+    assert width_at(t, screen_at(t, 2, 0)) == tsvt.WIDTH_WIDE
+    assert codepoints(t, screen_at(t, 3, 0)).len() == 0
+    assert width_at(t, screen_at(t, 3, 0)) == tsvt.WIDTH_TAIL
+    assert codepoints(t, screen_at(t, 4, 0)) == [0x1F467]
+    assert width_at(t, screen_at(t, 4, 0)) == tsvt.WIDTH_WIDE
+    assert codepoints(t, screen_at(t, 5, 0)).len() == 0
+    assert width_at(t, screen_at(t, 5, 0)) == tsvt.WIDTH_TAIL
+    assert term1_dirty(mut t, mut frame, 0)
+}
+
+test "Terminal: enabling grapheme mode handles stored breaks" {
+    let t = terminal(5, 1)
+    feed(mut t, "\x1b[?2027la\u{200b}")
+    feed(mut t, "\x1b[?2027h\u{301}")
+    assert plain_string(t) == "a\u{200b}\u{301}"
+}
+
+test "Terminal: graphemeWidth parity" {
+    check_term1_parity([0x2764, 0xFE0F], 2)
+    check_term1_parity([0x78, 0xFE0F, 0xFE0F], 1)
+    check_term1_parity([0x231A, 0xFE0E, 0xFE0F], 1)
+    check_term1_parity([0x1F3F4, 0x200D, 0x2620, 0xFE0F], 2)
+    check_term1_parity([0x1F468, 0x200D, 0x1F469, 0x200D, 0x1F467], 2)
+    check_term1_parity([0x23, 0xFE0F, 0x20E3], 2)
+    check_term1_parity([0x31, 0x20E3], 1)
+    check_term1_parity([0x1F44B, 0x1F3FF], 2)
+    check_term1_parity([0x261D, 0x1F3FB], 2)
+    check_term1_parity([0x1F575, 0x1F3FB, 0x200D, 0x2642, 0xFE0F], 2)
+    check_term1_parity([0x1F1E6, 0x1F1E7, 0x1F1E8], 4)
+    check_term1_parity([0x61, 0x62], 2)
+    check_term1_parity([0x301, 0x302], 0)
+}
+
+test "Terminal: VS16 doesn't make character with 2027 disabled" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?2027l\u{2764}\u{fe0f}")
+    assert plain_string(t) == "\u{2764}\u{fe0f}"
+    assert codepoints(t, screen_at(t, 0, 0)) == [0x2764, 0xFE0F]
+    assert width_at(t, screen_at(t, 0, 0)) == 0
+}
+
+test "Terminal: ignored VS16 doesn't mark dirty" {
+    let t = terminal(5, 5)
+    let frame = tsvt.Frame.new()
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[?2027l\u{2764}")
+    assert term1_dirty(mut t, mut frame, 0)
+    frame.drawn()
+    feed(mut t, "\u{fe0f}")
+    assert term1_dirty(mut t, mut frame, 0)
+}
+
+test "Terminal: print invalid VS16 non-grapheme" {
+    let t = terminal(80, 80)
+    feed(mut t, "x\u{fe0f}")
+    assert t.cursor().y == 0
+    assert t.cursor().x == 1
+    assert codepoints(t, screen_at(t, 0, 0)) == [120]
+    assert width_at(t, screen_at(t, 0, 0)) == 0
+    assert codepoints(t, screen_at(t, 1, 0)).len() == 0
+}
+
+test "Terminal: invalid VS16 doesn't mark dirty" {
+    let t = terminal(5, 5)
+    let frame = tsvt.Frame.new()
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[?2027lx")
+    assert term1_dirty(mut t, mut frame, 0)
+    frame.drawn()
+    feed(mut t, "\u{fe0f}")
+    assert !term1_dirty(mut t, mut frame, 0)
+}
+
+test "Terminal: variation selectors apply to preceding codepoint" {
+    let t = terminal_with(5, 5, 0)
+    feed(mut t, "\x1b[?2027h\u{1F3F4}\u{200D}\u{2620}\u{FE0F}")
+    assert codepoints(t, active_at(t, 0, 0)) == [0x1F3F4, 0x200D, 0x2620, 0xFE0F]
+}
+
+test "Terminal: print multicodepoint grapheme, mode 2027" {
+    let t = terminal(80, 80)
+    let frame = tsvt.Frame.new()
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[?2027h\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}")
+    assert t.cursor().y == 0
+    assert t.cursor().x == 2
+    assert term1_dirty(mut t, mut frame, 0)
+    assert codepoints(t, screen_at(t, 0, 0)) == [0x1F468, 0x200D, 0x1F469, 0x200D, 0x1F467]
+    assert width_at(t, screen_at(t, 0, 0)) == tsvt.WIDTH_WIDE
+    assert codepoints(t, screen_at(t, 1, 0)).len() == 0
+    assert width_at(t, screen_at(t, 1, 0)) == tsvt.WIDTH_TAIL
+}
+
+test "Terminal: keypad sequence VS15" {
+    let t = terminal(80, 80)
+    let frame = tsvt.Frame.new()
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[?2027h#\u{fe0e}")
+    assert t.cursor().y == 0
+    assert t.cursor().x == 1
+    assert term1_dirty(mut t, mut frame, 0)
+    assert codepoints(t, screen_at(t, 0, 0)) == [0x23, 0xFE0E]
+    assert width_at(t, screen_at(t, 0, 0)) == 0
+}
+
+test "Terminal: keypad sequence VS16" {
+    let t = terminal(80, 80)
+    let frame = tsvt.Frame.new()
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[?2027h#\u{fe0f}")
+    assert t.cursor().y == 0
+    assert t.cursor().x == 2
+    assert term1_dirty(mut t, mut frame, 0)
+    assert codepoints(t, screen_at(t, 0, 0)) == [0x23, 0xFE0F]
+    assert width_at(t, screen_at(t, 0, 0)) == tsvt.WIDTH_WIDE
+}
+
+test "Terminal: Fitzpatrick skin tone next valid base" {
+    let t = terminal(80, 80)
+    let frame = tsvt.Frame.new()
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[?2027h\u{1f44b}\u{1f3ff}")
+    assert t.cursor().y == 0
+    assert t.cursor().x == 2
+    assert term1_dirty(mut t, mut frame, 0)
+    assert codepoints(t, screen_at(t, 0, 0)) == [0x1F44B, 0x1F3FF]
+    assert width_at(t, screen_at(t, 0, 0)) == tsvt.WIDTH_WIDE
+}
+
+test "Terminal: Fitzpatrick skin tone widens a narrow base like VS16" {
+    check_term1_fitzpatrick(0, true, 0, 0, true, 2, 0, false)
+    check_term1_fitzpatrick(0, false, 0, 0, true, 2, 0, false)
+    check_term1_fitzpatrick(1, true, 1, 0, true, 2, 0, true)
+    check_term1_fitzpatrick(1, false, 1, 0, true, 2, 0, true)
+    check_term1_fitzpatrick(2, true, 0, 1, true, 2, 1, false)
+    check_term1_fitzpatrick(2, false, 2, 0, false, 2, 0, true)
+}
+
+test "Terminal: Fitzpatrick skin tone next to non-base" {
+    let t = terminal(80, 80)
+    let frame = tsvt.Frame.new()
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[?2027h\"\u{1f3ff}\"")
+    assert t.cursor().y == 0
+    assert t.cursor().x == 4
+    assert term1_dirty(mut t, mut frame, 0)
+    assert codepoints(t, screen_at(t, 0, 0)) == [0x22]
+    assert width_at(t, screen_at(t, 0, 0)) == 0
+    assert codepoints(t, screen_at(t, 1, 0)) == [0x1F3FF]
+    assert width_at(t, screen_at(t, 1, 0)) == tsvt.WIDTH_WIDE
+    assert codepoints(t, screen_at(t, 3, 0)) == [0x22]
+    assert width_at(t, screen_at(t, 3, 0)) == 0
+}
+
+test "Terminal: multicodepoint grapheme marks dirty on every codepoint" {
+    let t = terminal(80, 80)
+    let frame = tsvt.Frame.new()
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[?2027h")
+    assert term1_dirty_after(mut t, mut frame, "\u{1f468}", 0)
+    assert term1_dirty_after(mut t, mut frame, "\u{200d}", 0)
+    assert term1_dirty_after(mut t, mut frame, "\u{1f469}", 0)
+    assert term1_dirty_after(mut t, mut frame, "\u{200d}", 0)
+    assert term1_dirty_after(mut t, mut frame, "\u{1f467}", 0)
+    assert t.cursor().y == 0
+    assert t.cursor().x == 2
+}
+
+test "Terminal: VS15 to make narrow character" {
+    let t = terminal(5, 5)
+    let frame = tsvt.Frame.new()
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[?2027h")
+    assert term1_dirty_after(mut t, mut frame, "\u{2614}", 0)
+    assert t.cursor().y == 0
+    assert t.cursor().x == 2
+    assert term1_dirty_after(mut t, mut frame, "\u{fe0e}", 0)
+    assert t.cursor().y == 0
+    assert t.cursor().x == 1
+    assert plain_string(t) == "\u{2614}\u{fe0e}"
+    assert codepoints(t, screen_at(t, 0, 0)) == [0x2614, 0xFE0E]
+    assert width_at(t, screen_at(t, 0, 0)) == 0
+}
+
+test "Terminal: VS15 on already narrow emoji" {
+    let t = terminal(5, 5)
+    let frame = tsvt.Frame.new()
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[?2027h")
+    assert term1_dirty_after(mut t, mut frame, "\u{26c8}", 0)
+    assert term1_dirty_after(mut t, mut frame, "\u{fe0e}", 0)
+    assert t.cursor().y == 0
+    assert t.cursor().x == 1
+    assert plain_string(t) == "\u{26c8}\u{fe0e}"
+    assert codepoints(t, screen_at(t, 0, 0)) == [0x26C8, 0xFE0E]
+    assert width_at(t, screen_at(t, 0, 0)) == 0
+}
+
+test "Terminal: print invalid VS15 following emoji is wide" {
+    let t = terminal(80, 80)
+    feed(mut t, "\x1b[?2027h\u{1f9e0}\u{fe0e}")
+    assert t.cursor().y == 0
+    assert t.cursor().x == 2
+    assert codepoints(t, screen_at(t, 0, 0)) == [0x1F9E0]
+    assert width_at(t, screen_at(t, 0, 0)) == tsvt.WIDTH_WIDE
+    assert codepoints(t, screen_at(t, 1, 0)).len() == 0
+    assert width_at(t, screen_at(t, 1, 0)) == tsvt.WIDTH_TAIL
+}
+
+test "Terminal: print invalid VS15 in emoji ZWJ sequence" {
+    let t = terminal(80, 80)
+    feed(mut t, "\x1b[?2027h\u{1f469}\u{fe0e}\u{200d}\u{1f466}")
+    assert t.cursor().y == 0
+    assert t.cursor().x == 2
+    assert codepoints(t, screen_at(t, 0, 0)) == [0x1F469, 0x200D, 0x1F466]
+    assert width_at(t, screen_at(t, 0, 0)) == tsvt.WIDTH_WIDE
+    assert codepoints(t, screen_at(t, 1, 0)).len() == 0
+    assert width_at(t, screen_at(t, 1, 0)) == tsvt.WIDTH_TAIL
+}
+
+test "Terminal: VS15 to make narrow character with pending wrap" {
+    let t = terminal(4, 5)
+    let frame = tsvt.Frame.new()
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[?2027h")
+    assert term1_dirty_after(mut t, mut frame, "\u{1f34b}\u{2614}", 0)
+    assert t.cursor().y == 0
+    assert t.cursor().x == 3
+    assert t.cursor().pending_wrap
+    assert term1_dirty_after(mut t, mut frame, "\u{fe0e}", 0)
+    assert t.cursor().y == 0
+    assert t.cursor().x == 3
+    assert !t.cursor().pending_wrap
+    assert plain_string(t) == "\u{1f34b}\u{2614}\u{fe0e}"
+    assert codepoints(t, screen_at(t, 2, 0)) == [0x2614, 0xFE0E]
+    assert width_at(t, screen_at(t, 2, 0)) == 0
+    assert codepoints(t, screen_at(t, 0, 0)) == [0x1F34B]
+    assert width_at(t, screen_at(t, 0, 0)) == tsvt.WIDTH_WIDE
+    assert width_at(t, screen_at(t, 1, 0)) == tsvt.WIDTH_TAIL
+}
+
+test "Terminal: VS15 narrows wide cell under cursor with wraparound disabled" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?2027h\x1b[?7l\x1b[1;4H\u{2614}")
+    feed(mut t, "\x1b[?69h\x1b[1;4s\x1b[1;4H\u{fe0e}")
+    assert t.cursor().x == 3
+    assert !t.cursor().pending_wrap
+    assert codepoints(t, screen_at(t, 3, 0)) == [0x2614, 0xFE0E]
+    assert width_at(t, screen_at(t, 3, 0)) == 0
+    assert width_at(t, screen_at(t, 4, 0)) == 0
+}
+
+test "Terminal: VS15 narrows wide cell under restored pending cursor" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?2027h\x1b[?69h\x1b[1;4s\x1b[1;4HX")
+    assert t.cursor().pending_wrap
+    feed(mut t, "\x1b7\x1b[1;5s\x1b[1;4H\u{2614}\x1b8")
+    assert t.cursor().pending_wrap
+    feed(mut t, "\u{fe0e}")
+    assert t.cursor().x == 4
+    assert !t.cursor().pending_wrap
+    assert codepoints(t, screen_at(t, 3, 0)) == [0x2614, 0xFE0E]
+    assert width_at(t, screen_at(t, 3, 0)) == 0
+    assert width_at(t, screen_at(t, 4, 0)) == 0
+}
+
+test "Terminal: VS16 to make wide character on next line" {
+    let t = terminal(3, 5)
+    let frame = tsvt.Frame.new()
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[?2027h\x1b[2C#")
+    assert t.cursor().x == 2
+    assert t.cursor().pending_wrap
+    assert term1_dirty(mut t, mut frame, 0)
+    frame.drawn()
+    assert term1_dirty_after(mut t, mut frame, "\u{fe0f}", 0)
+    assert t.cursor().y == 1
+    assert t.cursor().x == 2
+    assert !t.cursor().pending_wrap
+    assert codepoints(t, screen_at(t, 2, 0)).len() == 0
+    assert width_at(t, screen_at(t, 2, 0)) == tsvt.WIDTH_HEAD
+    assert codepoints(t, screen_at(t, 0, 1)) == [0x23, 0xFE0F]
+    assert width_at(t, screen_at(t, 0, 1)) == tsvt.WIDTH_WIDE
+    assert codepoints(t, screen_at(t, 1, 1)).len() == 0
+    assert width_at(t, screen_at(t, 1, 1)) == tsvt.WIDTH_TAIL
+}
+
+test "Terminal: VS16 to make wide character on next line with hyperlink" {
+    let t = terminal(3, 5)
+    feed(mut t, "\x1b[?2027h\x1b]8;;http://example.com\x1b\\\x1b[2C#")
+    assert t.cursor().x == 2
+    assert t.cursor().pending_wrap
+    feed(mut t, "\u{fe0f}")
+    assert t.cursor().y == 1
+    assert t.cursor().x == 2
+    assert !t.cursor().pending_wrap
+    assert width_at(t, screen_at(t, 2, 0)) == tsvt.WIDTH_HEAD
+    assert style_at(t, screen_at(t, 2, 0)).link != 0
+    assert (t.row_flags(0) & tsvt.ROW_WRAP) != 0
+    assert codepoints(t, screen_at(t, 0, 1)) == [0x23, 0xFE0F]
+    assert width_at(t, screen_at(t, 0, 1)) == tsvt.WIDTH_WIDE
+    assert style_at(t, screen_at(t, 0, 1)).link != 0
+    assert width_at(t, screen_at(t, 1, 1)) == tsvt.WIDTH_TAIL
+    assert style_at(t, screen_at(t, 1, 1)).link != 0
+}
+
+test "Terminal: grapheme transfer when widening wraps to the next line" {
+    let t = terminal(3, 5)
+    feed(mut t, "\x1b[?2027h\x1b[2C\u{263a}\u{200d}\u{2764}")
+    assert width_at(t, screen_at(t, 2, 0)) == tsvt.WIDTH_HEAD
+    assert (t.row_flags(0) & tsvt.ROW_WRAP) != 0
+    assert codepoints(t, screen_at(t, 0, 1)) == [0x263A, 0x200D, 0x2764]
+    assert width_at(t, screen_at(t, 0, 1)) == tsvt.WIDTH_WIDE
+    assert width_at(t, screen_at(t, 1, 1)) == tsvt.WIDTH_TAIL
+}
+
+test "Terminal: grapheme transfer when widening wraps below the scroll region" {
+    let t = terminal(3, 3)
+    feed(mut t, "\x1b[?2027h\x1b[1;2r\x1b[3;3H\u{2764}\u{200d}\u{1f44d}")
+    assert codepoints(t, active_at(t, 0, 2)) == [0x2764, 0x200D, 0x1F44D]
+}
+
+test "Terminal: grapheme transfer when widening scrolls a single row" {
+    for alternate in [false, true] {
+        for margins in [false, true] {
+            let t = terminal(5, 1)
+            feed(mut t, "\x1b[?2027h")
+            if alternate { feed(mut t, "\x1b[?1049h") }
+            feed(mut t, "\x1b[1;5Ha\u{301}\x1bD")
+            if margins { feed(mut t, "\x1b[?69h\x1b[3;0s") }
+            feed(mut t, "\x1b[1;5H\u{2764}\u{200d}\u{1f44d}")
+            let x: u64 = if margins { 2 } else { 0 }
+            assert codepoints(t, active_at(t, x, 0)) == [0x2764, 0x200D, 0x1F44D]
+            if !alternate {
+                assert codepoints(t, screen_at(t, 4, 0)) == [0x61, 0x301]
+            }
+        }
+    }
+}
+
+test "Terminal: VS16 to make wide character with pending wrap" {
+    let t = terminal(3, 5)
+    feed(mut t, "\x1b[?2027h\x1b[1C#")
+    assert t.cursor().x == 2
+    assert !t.cursor().pending_wrap
+    feed(mut t, "\u{fe0f}")
+    assert t.cursor().x == 2
+    assert t.cursor().y == 0
+    assert t.cursor().pending_wrap
+    assert codepoints(t, screen_at(t, 1, 0)) == [0x23, 0xFE0F]
+    assert width_at(t, screen_at(t, 1, 0)) == tsvt.WIDTH_WIDE
+    assert codepoints(t, screen_at(t, 2, 0)).len() == 0
+    assert width_at(t, screen_at(t, 2, 0)) == tsvt.WIDTH_TAIL
+}
+
+test "Terminal: VS16 to make wide character with mode 2027" {
+    let t = terminal(5, 5)
+    let frame = tsvt.Frame.new()
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[?2027h")
+    assert term1_dirty_after(mut t, mut frame, "\u{2764}", 0)
+    assert term1_dirty_after(mut t, mut frame, "\u{fe0f}", 0)
+    assert plain_string(t) == "\u{2764}\u{fe0f}"
+    assert codepoints(t, screen_at(t, 0, 0)) == [0x2764, 0xFE0F]
+    assert width_at(t, screen_at(t, 0, 0)) == tsvt.WIDTH_WIDE
+}
+
+test "Terminal: VS16 repeated with mode 2027" {
+    let t = terminal(5, 5)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "\x1b[?2027h\u{2764}\u{fe0f}\u{2764}\u{fe0f}")
+    assert term1_dirty(mut t, mut frame, 0)
+    assert plain_string(t) == "\u{2764}\u{fe0f}\u{2764}\u{fe0f}"
+    assert codepoints(t, screen_at(t, 0, 0)) == [0x2764, 0xFE0F]
+    assert width_at(t, screen_at(t, 0, 0)) == tsvt.WIDTH_WIDE
+    assert codepoints(t, screen_at(t, 2, 0)) == [0x2764, 0xFE0F]
+    assert width_at(t, screen_at(t, 2, 0)) == tsvt.WIDTH_WIDE
+}
+
+test "Terminal: print invalid VS16 grapheme" {
+    let t = terminal(80, 80)
+    feed(mut t, "\x1b[?2027hx\u{fe0f}")
+    assert t.cursor().y == 0
+    assert t.cursor().x == 1
+    assert codepoints(t, screen_at(t, 0, 0)) == [120]
+    assert width_at(t, screen_at(t, 0, 0)) == 0
+    assert codepoints(t, screen_at(t, 1, 0)).len() == 0
+    assert width_at(t, screen_at(t, 1, 0)) == 0
+}
+
+test "Terminal: print invalid VS16 with second char" {
+    let t = terminal(80, 80)
+    feed(mut t, "\x1b[?2027hx\u{fe0f}y")
+    assert t.cursor().y == 0
+    assert t.cursor().x == 2
+    assert codepoints(t, screen_at(t, 0, 0)) == [120]
+    assert width_at(t, screen_at(t, 0, 0)) == 0
+    assert codepoints(t, screen_at(t, 1, 0)) == [121]
+    assert width_at(t, screen_at(t, 1, 0)) == 0
+}
+
+test "Terminal: print grapheme ò (o with nonspacing mark) should be narrow" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?2027ho\u{300}")
+    assert t.cursor().y == 0
+    assert t.cursor().x == 1
+    assert codepoints(t, screen_at(t, 0, 0)) == [0x6F, 0x300]
+    assert width_at(t, screen_at(t, 0, 0)) == 0
+}
+
+test "Terminal: print Devanagari grapheme should be wide" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?2027h\u{915}\u{94d}\u{200d}\u{937}")
+    assert t.cursor().y == 0
+    assert t.cursor().x == 2
+    assert codepoints(t, screen_at(t, 0, 0)) == [0x915, 0x94D, 0x200D, 0x937]
+    assert width_at(t, screen_at(t, 0, 0)) == tsvt.WIDTH_WIDE
+    assert width_at(t, screen_at(t, 1, 0)) == tsvt.WIDTH_TAIL
+}
+
+test "Terminal: print Devanagari grapheme should be wide on next line" {
+    let t = terminal(3, 5)
+    feed(mut t, "\x1b[?2027h\x1b[3C\u{915}\u{94d}\u{200d}")
+    assert t.cursor().x == 2
+    assert t.cursor().pending_wrap
+    feed(mut t, "\u{937}")
+    assert t.cursor().y == 1
+    assert t.cursor().x == 2
+    assert !t.cursor().pending_wrap
+    assert width_at(t, screen_at(t, 2, 0)) == tsvt.WIDTH_HEAD
+    assert codepoints(t, screen_at(t, 0, 1)) == [0x915, 0x94D, 0x200D, 0x937]
+    assert width_at(t, screen_at(t, 0, 1)) == tsvt.WIDTH_WIDE
+    assert width_at(t, screen_at(t, 1, 1)) == tsvt.WIDTH_TAIL
+}
+
+test "Terminal: print invalid VS16 with second char (combining)" {
+    let t = terminal(80, 80)
+    feed(mut t, "\x1b[?2027hn\u{fe0f}\u{303}")
+    assert t.cursor().y == 0
+    assert t.cursor().x == 1
+    assert codepoints(t, screen_at(t, 0, 0)) == [0x6E, 0x303]
+    assert width_at(t, screen_at(t, 0, 0)) == 0
+    assert width_at(t, screen_at(t, 1, 0)) == 0
+}
+
+test "Terminal: overwrite grapheme should clear grapheme data" {
+    let t = terminal(5, 5)
+    let frame = tsvt.Frame.new()
+    term1_clean(mut t, mut frame)
+    assert term1_dirty_after(mut t, mut frame, "\x1b[?2027h\u{26c8}\u{fe0e}", 0)
+    frame.drawn()
+    assert term1_dirty_after(mut t, mut frame, "\x1b[1;1HA", 0)
+    assert plain_string(t) == "A"
+    assert codepoints(t, screen_at(t, 0, 0)) == [65]
+    assert width_at(t, screen_at(t, 0, 0)) == 0
+}
+
+test "Terminal: overwrite multicodepoint grapheme clears grapheme data" {
+    let t = terminal(10, 10)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "\x1b[?2027h\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}")
+    assert t.cursor().y == 0
+    assert t.cursor().x == 2
+    term1_clean(mut t, mut frame)
+    assert term1_dirty_after(mut t, mut frame, "\x1b[1;1HX", 0)
+    assert t.cursor().y == 0
+    assert t.cursor().x == 1
+    assert plain_string(t) == "X"
+}
+
+test "Terminal: overwrite multicodepoint grapheme tail clears grapheme data" {
+    let t = terminal(10, 10)
+    feed(mut t, "\x1b[?2027h\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}")
+    assert t.cursor().y == 0
+    assert t.cursor().x == 2
+    feed(mut t, "\x1b[1;2HX")
+    assert plain_string(t) == " X"
+    assert t.cursor().y == 0
+    assert t.cursor().x == 2
+}
+
+test "Terminal: print breaks valid grapheme cluster with Prepend + ASCII for speed" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?2027h_\u{600}1")
+    assert t.cursor().y == 0
+    assert t.cursor().x == 3
+    assert codepoints(t, screen_at(t, 1, 0)) == [0x600]
+    assert width_at(t, screen_at(t, 1, 0)) == 0
+    assert codepoints(t, screen_at(t, 2, 0)) == [0x31]
+    assert width_at(t, screen_at(t, 2, 0)) == 0
+}
+
+test "Terminal: print writes to bottom if scrolled" {
+    let t = terminal(5, 2)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "hello\x1b[1;1H\x1bD\x1bD\x1bD")
+    assert plain_string(t) == ""
+    assert selection_string(t, tsvt.Selection { start: screen_at(t, 0, 0), end: screen_at(t, 4, 0), rectangle: false }, true) == "hello"
+    term1_clean(mut t, mut frame)
+    feed(mut t, "A")
+    assert plain_string(t) == "\nA"
+    assert term1_dirty(mut t, mut frame, 1)
+}
+
+test "Terminal: print charset" {
+    let t = terminal(80, 80)
+    let frame = tsvt.Frame.new()
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b)0\x1b*0\x1b+0")
+    assert !term1_dirty(mut t, mut frame, 0)
+    feed(mut t, "`\x1b%G`\x1b(B`\x1b(0`")
+    assert plain_string(t) == "```\u{25c6}"
+    assert term1_dirty(mut t, mut frame, 0)
+}
+
+test "Terminal: print charset outside of ASCII" {
+    let t = terminal(80, 80)
+    let frame = tsvt.Frame.new()
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b)0\x1b*0\x1b+0")
+    assert !term1_dirty(mut t, mut frame, 0)
+    feed(mut t, "\x1b(0`\u{1f600}")
+    assert plain_string(t) == "\u{25c6}\u{1f600}"
+    assert term1_dirty(mut t, mut frame, 0)
+}
+
+test "Terminal: print wide codepoint in a charset prints it unmapped" {
+    let t = terminal(10, 2)
+    feed(mut t, "\x1b(0`\u{1f600}a")
+    assert t.cursor().x == 4
+    assert codepoints(t, screen_at(t, 1, 0)) == [0x1F600]
+    assert width_at(t, screen_at(t, 1, 0)) == tsvt.WIDTH_WIDE
+    assert plain_string(t) == "\u{25c6}\u{1f600}\u{2592}"
+}
+
+test "Terminal: print single shift is used up by a combining character" {
+    for cluster in [false, true] {
+        let t = terminal(10, 2)
+        if cluster { feed(mut t, "\x1b[?2027h") } else { feed(mut t, "\x1b[?2027l") }
+        feed(mut t, "\x1b*A#\x1bN\u{301}#")
+        assert t.cursor().x == 2
+        assert codepoints(t, screen_at(t, 1, 0)) == [0x23]
+    }
+}
+
+test "Terminal: VS16 moving a character to the next line keeps it unmapped" {
+    let t = terminal(3, 5)
+    feed(mut t, "\x1b[?2027h\x1b[2C#\x1b(A\u{fe0f}")
+    assert codepoints(t, screen_at(t, 0, 1))[0] == 0x23
+    assert width_at(t, screen_at(t, 0, 1)) == tsvt.WIDTH_WIDE
+}
+
+test "Terminal: print invoke charset" {
+    let t = terminal(80, 80)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "\x1b)0`")
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x0e")
+    assert !term1_dirty(mut t, mut frame, 0)
+    assert term1_dirty_after(mut t, mut frame, "`", 0)
+    feed(mut t, "`\x0f`")
+    assert plain_string(t) == "`\u{25c6}\u{25c6}`"
+}
+
+test "Terminal: print kitty unicode placeholder" {
+    let t = terminal(10, 10)
+    let frame = tsvt.Frame.new()
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\u{10eeee}")
+    assert t.cursor().y == 0
+    assert t.cursor().x == 1
+    assert codepoints(t, screen_at(t, 0, 0)) == [0x10EEEE]
+    assert (t.row_flags(0) & tsvt.ROW_PLACEHOLDER) != 0
+    assert term1_dirty(mut t, mut frame, 0)
+}
+
+test "Terminal: soft wrap" {
+    let t = terminal(3, 80)
+    feed(mut t, "hello")
+    assert t.cursor().y == 1
+    assert t.cursor().x == 2
+    assert plain_string(t) == "hel\nlo"
+}
+
+test "Terminal: soft wrap with semantic prompt" {
+    let t = terminal(3, 80)
+    let frame = tsvt.Frame.new()
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b]133;A\x07")
+    assert term1_dirty(mut t, mut frame, 0)
+    feed(mut t, "hello")
+    assert (t.row_flags(0) & tsvt.ROW_PROMPT_MASK) == tsvt.ROW_PROMPT
+    assert (t.row_flags(1) & tsvt.ROW_PROMPT_MASK) == tsvt.ROW_PROMPT_CONT
+}
+
+test "Terminal: disabled wraparound with wide char and one space" {
+    let t = terminal(5, 5)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "\x1b[?7lAAAA")
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\u{1f6a8}")
+    assert t.cursor().y == 0
+    assert t.cursor().x == 4
+    assert plain_string(t) == "AAAA"
+    assert codepoints(t, screen_at(t, 4, 0)).len() == 0
+    assert width_at(t, screen_at(t, 4, 0)) == 0
+    assert !term1_dirty(mut t, mut frame, 0)
+}
+
+test "Terminal: disabled wraparound with wide char and no space" {
+    let t = terminal(5, 5)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "\x1b[?7lAAAAA")
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\u{1f6a8}")
+    assert t.cursor().y == 0
+    assert t.cursor().x == 4
+    assert plain_string(t) == "AAAAA"
+    assert codepoints(t, screen_at(t, 4, 0)) == [65]
+    assert width_at(t, screen_at(t, 4, 0)) == 0
+    assert !term1_dirty(mut t, mut frame, 0)
+}
+
+test "Terminal: disabled wraparound with wide grapheme and half space" {
+    let t = terminal(5, 5)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "\x1b[?2027h\x1b[?7lAAAA\u{2764}")
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\u{fe0f}")
+    assert t.cursor().y == 0
+    assert t.cursor().x == 4
+    assert plain_string(t) == "AAAA\u{2764}"
+    assert codepoints(t, screen_at(t, 4, 0))[0] == 0x2764
+    assert width_at(t, screen_at(t, 4, 0)) == 0
+    assert !term1_dirty(mut t, mut frame, 0)
+}
+
+test "Terminal: print with wraparound disabled clears pending wrap after CBT" {
+    for wrap_on_fill in [true, false] {
+        let t = terminal(6, 2)
+        if wrap_on_fill { feed(mut t, "\x1b[?7h") } else { feed(mut t, "\x1b[?7l") }
+        feed(mut t, "abcdef\x1b[?7l\x1b[Z")
+        assert t.cursor().pending_wrap
+        feed(mut t, "x")
+        assert !t.cursor().pending_wrap
+        feed(mut t, "\x1b[?7hy")
+        assert t.cursor().y == 0
+        assert t.cursor().x == 2
+        assert plain_string(t) == "xycdef"
+    }
+}
+
+test "Terminal: print right margin wrap" {
+    let t = terminal(10, 5)
+    feed(mut t, "123456789\x1b[?69h\x1b[3;5s\x1b[1;5HXY")
+    assert plain_string(t) == "1234X6789\n  Y"
+    assert (t.row_flags(0) & tsvt.ROW_WRAP) == 0
+}
+
+test "Terminal: print right margin wrap dirty tracking" {
+    let t = terminal(10, 5)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "123456789\x1b[?69h\x1b[3;5s\x1b[1;5H")
+    term1_clean(mut t, mut frame)
+    feed(mut t, "X")
+    assert term1_dirty(mut t, mut frame, 0)
+    assert !term1_dirty(mut t, mut frame, 1)
+    frame.drawn()
+    feed(mut t, "Y")
+    assert !term1_dirty(mut t, mut frame, 0)
+    assert term1_dirty(mut t, mut frame, 1)
+    assert plain_string(t) == "1234X6789\n  Y"
+}
+
+test "Terminal: print right margin outside" {
+    let t = terminal(10, 5)
+    feed(mut t, "123456789\x1b[?69h\x1b[3;5s\x1b[1;6H")
+    let frame = term3_frame(mut t)
+    feed(mut t, "XY")
+    assert term3_dirty(mut t, mut frame, 0)
+    assert plain_string(t) == "12345XY89"
+}
+
+test "Terminal: print right margin outside wrap" {
+    let t = terminal(10, 5)
+    feed(mut t, "123456789\x1b[?69h\x1b[3;5s\x1b[1;10HXY")
+    assert plain_string(t) == "123456789X\n  Y"
+}
+
+test "Terminal: print wide after pending wrap from outside right margin" {
+    let t = terminal(5, 3)
+    feed(mut t, "\x1b[?69h\x1b[1;2s\x1b[1;4H  ")
+    assert t.cursor().x == 4
+    assert t.cursor().pending_wrap
+    feed(mut t, "\u{1f1e6}")
+    assert t.cursor().y == 1
+    assert t.cursor().x == 1
+    assert t.cursor().pending_wrap
+    feed(mut t, "X")
+    assert t.cursor().y == 2
+    assert t.cursor().x == 1
+    assert plain_string(t) == "     \n\u{1f1e6}\nX"
+}
+
+test "Terminal: print narrow after pending wrap from outside right margin" {
+    let t = terminal(5, 3)
+    feed(mut t, "\x1b[?69h\x1b[1;2s\x1b[1;5HA")
+    assert t.cursor().pending_wrap
+    feed(mut t, "B")
+    assert t.cursor().y == 1
+    assert t.cursor().x == 1
+    assert !t.cursor().pending_wrap
+    feed(mut t, "C")
+    assert t.cursor().x == 1
+    assert t.cursor().pending_wrap
+    feed(mut t, "D")
+    assert t.cursor().y == 2
+    assert t.cursor().x == 1
+    assert plain_string(t) == "    A\nBC\nD"
+}
+
+test "Terminal: print wide wrapping from outside right margin lands on margin" {
+    let t = terminal(5, 3)
+    feed(mut t, "\x1b[?69h\x1b[1;2s\x1b[1;5H\u{1f1e6}")
+    assert t.cursor().y == 1
+    assert t.cursor().x == 1
+    assert t.cursor().pending_wrap
+    assert width_at(t, screen_at(t, 4, 0)) == tsvt.WIDTH_HEAD
+    assert (t.row_flags(0) & tsvt.ROW_WRAP) != 0
+}
+
+test "Terminal: print grapheme widened at outside right margin wraps onto margin" {
+    let t = terminal(5, 3)
+    feed(mut t, "\x1b[?2027h\x1b[?69h\x1b[1;2s\x1b[1;5H\u{261d}")
+    assert t.cursor().pending_wrap
+    feed(mut t, "\u{fe0f}")
+    assert t.cursor().y == 1
+    assert t.cursor().x == 1
+    assert t.cursor().pending_wrap
+    assert codepoints(t, screen_at(t, 0, 1))[0] == 0x261D
+    assert width_at(t, screen_at(t, 0, 1)) == tsvt.WIDTH_WIDE
+}
+
+test "Terminal: print wide char at right margin does not create spacer head" {
+    let t = terminal(10, 10)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "\x1b[?69h\x1b[3;5s\x1b[1;5H")
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\u{1f600}")
+    assert t.cursor().y == 1
+    assert t.cursor().x == 4
+    assert term1_dirty(mut t, mut frame, 0)
+    assert term1_dirty(mut t, mut frame, 1)
+    assert codepoints(t, screen_at(t, 4, 0)).len() == 0
+    assert width_at(t, screen_at(t, 4, 0)) == 0
+    assert (t.row_flags(0) & tsvt.ROW_WRAP) == 0
+    assert codepoints(t, screen_at(t, 2, 1)) == [0x1F600]
+    assert width_at(t, screen_at(t, 2, 1)) == tsvt.WIDTH_WIDE
+    assert width_at(t, screen_at(t, 3, 1)) == tsvt.WIDTH_TAIL
+}
+
+test "Terminal: print with hyperlink" {
+    let t = terminal(80, 80)
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b]8;;http://example.com\x1b\\123456")
+    assert term3_dirty(mut t, mut frame, 0)
+    for x in 0..6 { assert style_at(t, screen_at(t, x, 0)).link == 1 }
+}
+
+test "Terminal: print over cell with same hyperlink" {
+    let t = terminal(80, 80)
+    feed(mut t, "\x1b]8;;http://example.com\x1b\\123456")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[1;1H123456")
+    assert term3_dirty(mut t, mut frame, 0)
+    for x in 0..6 {
+        assert style_at(t, screen_at(t, x, 0)).link == 1
+        assert term1_uri(t, screen_at(t, x, 0)) == "http://example.com"
+    }
+}
+
+test "Terminal: print and end hyperlink" {
+    let t = terminal(80, 80)
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b]8;;http://example.com\x1b\\123\x1b]8;;\x1b\\456")
+    assert term3_dirty(mut t, mut frame, 0)
+    for x in 0..3 {
+        assert style_at(t, screen_at(t, x, 0)).link == 1
+        assert term1_uri(t, screen_at(t, x, 0)) == "http://example.com"
+    }
+    for x in 3..6 { assert style_at(t, screen_at(t, x, 0)).link == 0 }
+}
+
+test "Terminal: print and change hyperlink" {
+    let t = terminal(80, 80)
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b]8;;http://one.example.com\x1b\\123\x1b]8;;http://two.example.com\x1b\\456")
+    assert term3_dirty(mut t, mut frame, 0)
+    for x in 0..3 {
+        assert style_at(t, screen_at(t, x, 0)).link == 1
+        assert term1_uri(t, screen_at(t, x, 0)) == "http://one.example.com"
+    }
+    for x in 3..6 {
+        assert style_at(t, screen_at(t, x, 0)).link == 2
+        assert term1_uri(t, screen_at(t, x, 0)) == "http://two.example.com"
+    }
+}
+
+test "Terminal: overwrite hyperlink" {
+    let t = terminal(80, 80)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "\x1b]8;;http://one.example.com\x1b\\123")
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[1;1H\x1b]8;;\x1b\\456")
+    for x in 0..3 {
+        assert style_at(t, screen_at(t, x, 0)).link == 0
+        assert term1_uri(t, screen_at(t, x, 0)) == ""
+    }
+    assert term1_dirty(mut t, mut frame, 0)
+}
+
+test "Terminal: print wide char at right edge with hyperlink" {
+    let t = terminal(10, 5)
+    feed(mut t, "\x1b]8;;http://example.com\x1b\\\x1b[1;10H\u{4e2d}")
+    assert t.cursor().y == 1
+    assert t.cursor().x == 2
+    assert width_at(t, screen_at(t, 9, 0)) == tsvt.WIDTH_HEAD
+    assert style_at(t, screen_at(t, 9, 0)).link != 0
+    assert (t.row_flags(0) & tsvt.ROW_WRAP) != 0
+    assert codepoints(t, screen_at(t, 0, 1)) == [0x4E2D]
+    assert width_at(t, screen_at(t, 0, 1)) == tsvt.WIDTH_WIDE
+    assert style_at(t, screen_at(t, 0, 1)).link != 0
+    assert width_at(t, screen_at(t, 1, 1)) == tsvt.WIDTH_TAIL
+    assert style_at(t, screen_at(t, 1, 1)).link != 0
+}
+
+test "Terminal: linefeed and carriage return" {
+    let t = terminal(80, 80)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "hello")
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\r")
+    assert !term1_dirty(mut t, mut frame, 0)
+    feed(mut t, "\n")
+    assert !term1_dirty(mut t, mut frame, 0)
+    assert !term1_dirty(mut t, mut frame, 1)
+    feed(mut t, "world")
+    assert t.cursor().y == 1
+    assert t.cursor().x == 5
+    assert plain_string(t) == "hello\nworld"
+}
+
+test "Terminal: linefeed unsets pending wrap" {
+    let t = terminal(5, 80)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "hello")
+    assert t.cursor().pending_wrap
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\n")
+    assert !term1_dirty(mut t, mut frame, 0)
+    assert !term1_dirty(mut t, mut frame, 1)
+    assert !t.cursor().pending_wrap
+}
+
+test "Terminal: linefeed mode automatic carriage return" {
+    let t = terminal(10, 10)
+    feed(mut t, "\x1b[20h123456\nX")
+    assert plain_string(t) == "123456\nX"
+}
+
+test "Terminal: carriage return unsets pending wrap" {
+    let t = terminal(5, 80)
+    feed(mut t, "hello")
+    assert t.cursor().pending_wrap
+    feed(mut t, "\r")
+    assert !t.cursor().pending_wrap
+}
+
+test "Terminal: carriage return origin mode moves to left margin" {
+    let t = terminal(5, 80)
+    feed(mut t, "\x1b[?69h\x1b[3s\x1b[?6h\r")
+    assert t.cursor().x == 2
+}
+
+test "Terminal: carriage return left of left margin moves to zero" {
+    let t = terminal(5, 80)
+    feed(mut t, "\x1b[?69h\x1b[3s\x1b[1;2H\r")
+    assert t.cursor().x == 0
+}
+
+test "Terminal: carriage return right of left margin moves to left margin" {
+    let t = terminal(5, 80)
+    feed(mut t, "\x1b[?69h\x1b[3s\x1b[1;4H\r")
+    assert t.cursor().x == 2
+}
+
+test "Terminal: backspace" {
+    let t = terminal(80, 80)
+    feed(mut t, "hello\x08y")
+    assert t.cursor().y == 0
+    assert t.cursor().x == 5
+    assert plain_string(t) == "helly"
+}
+
+test "Terminal: horizontal tabs" {
+    let t = terminal(20, 5)
+    feed(mut t, "1\t")
+    assert t.cursor().x == 8
+    feed(mut t, "\t")
+    assert t.cursor().x == 16
+    feed(mut t, "\t")
+    assert t.cursor().x == 19
+    feed(mut t, "\t")
+    assert t.cursor().x == 19
+}
+
+test "Terminal: horizontal tabs starting on tabstop" {
+    let t = terminal(20, 5)
+    feed(mut t, "\x1b[1;9HX\x1b[1;9H\tA")
+    assert plain_string(t) == "        X       A"
+}
+
+test "Terminal: horizontal tabs with right margin" {
+    let t = terminal(20, 5)
+    feed(mut t, "\x1b[?69h\x1b[3;6s\x1b[1;1HX\tA")
+    assert plain_string(t) == "X    A"
+}
+
+test "Terminal: horizontal tabs back" {
+    let t = terminal(20, 5)
+    feed(mut t, "\x1b[1;20H\x1b[Z")
+    assert t.cursor().x == 16
+    feed(mut t, "\x1b[Z")
+    assert t.cursor().x == 8
+    feed(mut t, "\x1b[Z")
+    assert t.cursor().x == 0
+    feed(mut t, "\x1b[Z")
+    assert t.cursor().x == 0
+}
+
+test "Terminal: horizontal tabs back starting on tabstop" {
+    let t = terminal(20, 5)
+    feed(mut t, "\x1b[1;9HX\x1b[1;9H\x1b[ZA")
+    assert plain_string(t) == "A       X"
+}
+
+test "Terminal: horizontal tabs with left margin in origin mode" {
+    let t = terminal(20, 5)
+    feed(mut t, "\x1b[?69h\x1b[3;6s\x1b[?6h\x1b[1;2HX\x1b[ZA")
+    assert plain_string(t) == "  AX"
+}
+
+test "Terminal: horizontal tab back with cursor before left margin" {
+    let t = terminal(20, 5)
+    feed(mut t, "\x1b[?6h\x1b7\x1b[?69h\x1b[5;0s\x1b8\x1b[ZX")
+    assert plain_string(t) == "X"
+}
+
+test "Terminal: cursorPos resets wrap" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABCDE")
+    assert t.cursor().pending_wrap
+    feed(mut t, "\x1b[1;1H")
+    assert !t.cursor().pending_wrap
+    feed(mut t, "X")
+    assert plain_string(t) == "XBCDE"
+}
+
+test "Terminal: cursorPos off the screen" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[500;500HX")
+    assert plain_string(t) == "\n\n\n\n    X"
+}
+
+test "Terminal: cursorPos relative to origin" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[3;4r\x1b[?6h\x1b[1;1HX")
+    assert plain_string(t) == "\n\nX"
+}
+
+test "Terminal: cursorPos relative to origin with left/right" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?69h\x1b[3;5s\x1b[3;4r\x1b[?6h\x1b[1;1HX")
+    assert plain_string(t) == "\n\n  X"
+}
+
+test "Terminal: cursorPos limits with full scroll region" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?69h\x1b[3;5s\x1b[3;4r\x1b[?6h\x1b[500;500HX")
+    assert plain_string(t) == "\n\n\n    X"
+}
+
+test "Terminal: setCursorPos (original test)" {
+    let t = terminal(80, 80)
+    assert t.cursor().x == 0
+    assert t.cursor().y == 0
+    feed(mut t, "\x1b[0;0H")
+    assert t.cursor().x == 0
+    assert t.cursor().y == 0
+    feed(mut t, "\x1b[81;81H")
+    assert t.cursor().x == 79
+    assert t.cursor().y == 79
+    feed(mut t, "\x1b[0;80Hc")
+    assert t.cursor().pending_wrap
+    feed(mut t, "\x1b[0;80H")
+    assert !t.cursor().pending_wrap
+    feed(mut t, "\x1b[?6h\x1b[81;81H")
+    assert t.cursor().x == 79
+    assert t.cursor().y == 79
+    feed(mut t, "\x1b[10;80r\x1b[0;0H")
+    assert t.cursor().x == 0
+    assert t.cursor().y == 9
+    feed(mut t, "\x1b[1;1H")
+    assert t.cursor().x == 0
+    assert t.cursor().y == 9
+    feed(mut t, "\x1b[100;0H")
+    assert t.cursor().x == 0
+    assert t.cursor().y == 79
+    feed(mut t, "\x1b[10;11r\x1b[2;0H")
+    assert t.cursor().x == 0
+    assert t.cursor().y == 10
+}
+
+test "Terminal: setTopAndBottomMargin simple" {
+    let t = terminal(5, 5)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "ABC\r\nDEF\r\nGHI")
+    feed(mut t, "\x1b[r")
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[T")
+    assert term1_dirty(mut t, mut frame, 0)
+    assert term1_dirty(mut t, mut frame, 1)
+    assert term1_dirty(mut t, mut frame, 2)
+    assert term1_dirty(mut t, mut frame, 3)
+    assert plain_string(t) == "\nABC\nDEF\nGHI"
+}
+
+test "Terminal: setTopAndBottomMargin top only" {
+    let t = terminal(5, 5)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "ABC\r\nDEF\r\nGHI")
+    feed(mut t, "\x1b[2;0r")
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[T")
+    assert !term1_dirty(mut t, mut frame, 0)
+    assert term1_dirty(mut t, mut frame, 1)
+    assert term1_dirty(mut t, mut frame, 2)
+    assert term1_dirty(mut t, mut frame, 3)
+    assert plain_string(t) == "ABC\n\nDEF\nGHI"
+}
+
+test "Terminal: setTopAndBottomMargin top and bottom" {
+    let t = terminal(5, 5)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "ABC\r\nDEF\r\nGHI")
+    feed(mut t, "\x1b[1;2r")
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[T")
+    assert term1_dirty(mut t, mut frame, 0)
+    assert term1_dirty(mut t, mut frame, 1)
+    assert !term1_dirty(mut t, mut frame, 2)
+    assert plain_string(t) == "\nABC\nGHI"
+}
+
+test "Terminal: setTopAndBottomMargin top equal to bottom" {
+    let t = terminal(5, 5)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "ABC\r\nDEF\r\nGHI")
+    feed(mut t, "\x1b[2;2r")
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[T")
+    assert term1_dirty(mut t, mut frame, 0)
+    assert term1_dirty(mut t, mut frame, 1)
+    assert term1_dirty(mut t, mut frame, 2)
+    assert term1_dirty(mut t, mut frame, 3)
+    assert plain_string(t) == "\nABC\nDEF\nGHI"
+}
+
+test "Terminal: setLeftAndRightMargin simple" {
+    let t = terminal(5, 5)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "ABC\r\nDEF\r\nGHI")
+    feed(mut t, "\x1b[?69h\x1b[0;0s")
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[1X")
+    assert term1_dirty(mut t, mut frame, 0)
+    assert !term1_dirty(mut t, mut frame, 1)
+    assert plain_string(t) == " BC\nDEF\nGHI"
+}
+
+test "Terminal: setLeftAndRightMargin left only" {
+    let t = terminal(5, 5)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "ABC\r\nDEF\r\nGHI")
+    feed(mut t, "\x1b[?69h\x1b[2s\x1b[1;2H")
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[1L")
+    assert term1_dirty(mut t, mut frame, 0)
+    assert term1_dirty(mut t, mut frame, 1)
+    assert term1_dirty(mut t, mut frame, 2)
+    assert term1_dirty(mut t, mut frame, 3)
+    assert plain_string(t) == "A\nDBC\nGEF\n HI"
+}
+
+test "Terminal: setLeftAndRightMargin left and right" {
+    let t = terminal(5, 5)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "ABC\r\nDEF\r\nGHI")
+    feed(mut t, "\x1b[?69h\x1b[1;2s\x1b[1;2H")
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[1L")
+    assert term1_dirty(mut t, mut frame, 0)
+    assert term1_dirty(mut t, mut frame, 1)
+    assert term1_dirty(mut t, mut frame, 2)
+    assert term1_dirty(mut t, mut frame, 3)
+    assert plain_string(t) == "  C\nABF\nDEI\nGH"
+}
+
+test "Terminal: setLeftAndRightMargin left equal right" {
+    let t = terminal(5, 5)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "ABC\r\nDEF\r\nGHI")
+    feed(mut t, "\x1b[?69h\x1b[2;2s\x1b[1;2H")
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[1L")
+    assert term1_dirty(mut t, mut frame, 0)
+    assert term1_dirty(mut t, mut frame, 1)
+    assert term1_dirty(mut t, mut frame, 2)
+    assert term1_dirty(mut t, mut frame, 3)
+    assert plain_string(t) == "\nABC\nDEF\nGHI"
+}
+
+test "Terminal: setLeftAndRightMargin mode 69 unset" {
+    let t = terminal(5, 5)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "ABC\r\nDEF\r\nGHI")
+    feed(mut t, "\x1b[?69l\x1b[1;2s\x1b[1;2H")
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[1L")
+    assert term1_dirty(mut t, mut frame, 0)
+    assert term1_dirty(mut t, mut frame, 1)
+    assert term1_dirty(mut t, mut frame, 2)
+    assert term1_dirty(mut t, mut frame, 3)
+    assert plain_string(t) == "\nABC\nDEF\nGHI"
+}
+
+test "Terminal: insertLines simple" {
+    let t = terminal(5, 5)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "ABC\r\nDEF\r\nGHI")
+    feed(mut t, "\x1b[2;2H")
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[1L")
+    assert !term1_dirty(mut t, mut frame, 0)
+    assert term1_dirty(mut t, mut frame, 1)
+    assert term1_dirty(mut t, mut frame, 2)
+    assert term1_dirty(mut t, mut frame, 3)
+    assert plain_string(t) == "ABC\n\nDEF\nGHI"
+}
+
+test "Terminal: insertLines colors with bg color" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABC\r\nDEF\r\nGHI")
+    feed(mut t, "\x1b[2;2H\x1b[48;2;255;0;0m\x1b[1L")
+    assert plain_string(t) == "ABC\n\nDEF\nGHI"
+    for x in 0..5 {
+        assert t.cell(x, 1) & tsvt.CELL_TAG == tsvt.TAG_BG_RGB
+        assert t.cell(x, 1) & tsvt.CELL_PAYLOAD == 0xFF0000
+    }
+}
+
+test "Terminal: insertLines handles style refs" {
+    let t = terminal(5, 3)
+    feed(mut t, "ABC\r\nDEF\r\n\x1b[1mGHI\x1b[0m")
+    feed(mut t, "\x1b[2;2H\x1b[1L")
+    assert plain_string(t) == "ABC\n\nDEF"
+}
+
+test "Terminal: insertLines outside of scroll region" {
+    let t = terminal(5, 5)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "ABC\r\nDEF\r\nGHI")
+    feed(mut t, "\x1b[3;4r\x1b[2;2H")
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[1L")
+    assert !term1_dirty(mut t, mut frame, 0)
+    assert !term1_dirty(mut t, mut frame, 1)
+    assert !term1_dirty(mut t, mut frame, 2)
+    assert plain_string(t) == "ABC\nDEF\nGHI"
+}
+
+test "Terminal: insertLines top/bottom scroll region" {
+    let t = terminal(5, 5)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "ABC\r\nDEF\r\nGHI\r\n123")
+    feed(mut t, "\x1b[1;3r\x1b[2;2H")
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[1L")
+    assert !term1_dirty(mut t, mut frame, 0)
+    assert term1_dirty(mut t, mut frame, 1)
+    assert term1_dirty(mut t, mut frame, 2)
+    assert !term1_dirty(mut t, mut frame, 3)
+    assert plain_string(t) == "ABC\n\nDEF\n123"
+}
+
+test "Terminal: insertLines (legacy test)" {
+    let t = terminal(2, 5)
+    feed(mut t, "A\r\nB\r\nC\r\nD\r\nE\x1b[2;1H\x1b[2L")
+    assert plain_string(t) == "A\n\n\nB\nC"
+}
+
+test "Terminal: insertLines zero" {
+    let t = terminal(2, 5)
+    feed(mut t, "\x1b[1;1Hab\x1b[2;2Hc\x1b[2;2H\x1b[0L")
+    assert plain_string(t) == "ab\n c"
+}
+
+test "Terminal: insertLines with scroll region" {
+    let t = terminal(2, 6)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "A\r\nB\r\nC\r\nD\r\nE\x1b[1;2r\x1b[1;1H")
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[1L")
+    assert term1_dirty(mut t, mut frame, 0)
+    assert term1_dirty(mut t, mut frame, 1)
+    assert !term1_dirty(mut t, mut frame, 2)
+    feed(mut t, "X")
+    assert plain_string(t) == "X\nA\nC\nD\nE"
+}
+
+test "Terminal: insertLines more than remaining" {
+    let t = terminal(2, 5)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "A\r\nB\r\nC\r\nD\r\nE\x1b[2;1H")
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[20L")
+    assert !term1_dirty(mut t, mut frame, 0)
+    assert term1_dirty(mut t, mut frame, 1)
+    assert term1_dirty(mut t, mut frame, 2)
+    assert plain_string(t) == "A"
+}
+
+test "Terminal: insertLines resets pending wrap" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABCDE")
+    assert t.cursor().pending_wrap
+    feed(mut t, "\x1b[1L")
+    assert !t.cursor().pending_wrap
+    feed(mut t, "B")
+    assert plain_string(t) == "B\nABCDE"
+}
+
+test "Terminal: insertLines resets wrap" {
+    let t = terminal(3, 3)
+    feed(mut t, "1\r\nABCDEF\x1b[1;1H\x1b[1LX")
+    assert plain_string(t) == "X\n1\nABC"
+    assert (t.row_flags(2) & tsvt.ROW_WRAP) == 0
+}
+
+test "Terminal: insertLines multi-codepoint graphemes" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?2027hABC\r\n\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\r\nGHI")
+    feed(mut t, "\x1b[2;2H\x1b[1L")
+    assert plain_string(t) == "ABC\n\n\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\nGHI"
+}
+
+test "Terminal: insertLines left/right scroll region" {
+    let t = terminal(10, 10)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "ABC123\r\nDEF456\r\nGHI789\x1b[?69h\x1b[2;4s\x1b[2;2H")
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[1L")
+    assert !term1_dirty(mut t, mut frame, 0)
+    assert term1_dirty(mut t, mut frame, 1)
+    assert term1_dirty(mut t, mut frame, 2)
+    assert term1_dirty(mut t, mut frame, 3)
+    assert plain_string(t) == "ABC123\nD   56\nGEF489\n HI7"
+}
+
+test "Terminal: scrollUp simple" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABC\r\nDEF\r\nGHI\x1b[2;2H")
+    feed(mut t, "\x1b[S")
+    assert t.cursor().x == 1
+    assert t.cursor().y == 1
+    assert plain_string(t) == "DEF\nGHI"
+}
+
+test "Terminal: scrollUp moves hyperlink" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABC\r\n\x1b]8;;http://example.com\x1b\\DEF\x1b]8;;\x1b\\\r\nGHI\x1b[2;2H\x1b[S")
+    assert plain_string(t) == "DEF\nGHI"
+    for x in 0..3 { assert term1_uri(t, active_at(t, x, 0)) == "http://example.com" }
+    for x in 0..3 { assert style_at(t, active_at(t, x, 1)).link == 0 }
+}
+
+test "Terminal: scrollUp clears hyperlink" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b]8;;http://example.com\x1b\\ABC\x1b]8;;\x1b\\\r\nDEF\r\nGHI\x1b[2;2H\x1b[S")
+    assert plain_string(t) == "DEF\nGHI"
+    for x in 0..3 {
+        assert style_at(t, active_at(t, x, 0)).link == 0
+        assert term1_uri(t, active_at(t, x, 0)) == ""
+    }
+}
+
+test "Terminal: scrollUp top/bottom scroll region" {
+    let t = terminal(5, 5)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "ABC\r\nDEF\r\nGHI\x1b[2;3r")
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[S")
+    assert !term1_dirty(mut t, mut frame, 0)
+    assert term1_dirty(mut t, mut frame, 1)
+    assert term1_dirty(mut t, mut frame, 2)
+    assert plain_string(t) == "ABC\nGHI"
+}
+
+test "Terminal: scrollUp left/right scroll region" {
+    let t = terminal(10, 10)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "ABC123\r\nDEF456\r\nGHI789\x1b[?69h\x1b[2;4s\x1b[2;2H")
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[S")
+    assert t.cursor().x == 1
+    assert t.cursor().y == 1
+    assert term1_dirty(mut t, mut frame, 0)
+    assert term1_dirty(mut t, mut frame, 1)
+    assert term1_dirty(mut t, mut frame, 2)
+    assert plain_string(t) == "AEF423\nDHI756\nG   89"
+}
+
+test "Terminal: scrollUp left/right scroll region hyperlink" {
+    let t = terminal(10, 10)
+    feed(mut t, "ABC123\r\n\x1b]8;;http://example.com\x1b\\DEF456\x1b]8;;\x1b\\\r\nGHI789\x1b[?69h\x1b[2;4s\x1b[2;2H\x1b[S")
+    assert plain_string(t) == "AEF423\nDHI756\nG   89"
+    assert style_at(t, active_at(t, 0, 0)).link == 0
+    for x in 1..4 { assert term1_uri(t, active_at(t, x, 0)) == "http://example.com" }
+    for x in 4..6 { assert style_at(t, active_at(t, x, 0)).link == 0 }
+    assert term1_uri(t, active_at(t, 0, 1)) == "http://example.com"
+    for x in 1..4 { assert style_at(t, active_at(t, x, 1)).link == 0 }
+    for x in 4..6 { assert term1_uri(t, active_at(t, x, 1)) == "http://example.com" }
+}
+
+test "Terminal: scrollUp preserves pending wrap" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[1;5HA\x1b[2;5HB\x1b[3;5HC\x1b[S")
+    feed(mut t, "X")
+    assert plain_string(t) == "    B\n    C\n\nX"
+}
+
+test "Terminal: scrollUp full top/bottom region" {
+    let t = terminal(5, 5)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "top\x1b[5;1HABCDE\x1b[2;5r")
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[4S")
+    assert !term1_dirty(mut t, mut frame, 0)
+    assert term1_dirty(mut t, mut frame, 1)
+    assert term1_dirty(mut t, mut frame, 4)
+    assert plain_string(t) == "top"
+}
+
+test "Terminal: scrollUp full top/bottomleft/right scroll region" {
+    let t = terminal(5, 5)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "top\x1b[5;1HABCDE\x1b[?69h\x1b[2;5r\x1b[2;4s")
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[4S")
+    assert !term1_dirty(mut t, mut frame, 0)
+    assert !term1_dirty(mut t, mut frame, 1)
+    assert !term1_dirty(mut t, mut frame, 2)
+    assert !term1_dirty(mut t, mut frame, 3)
+    assert term1_dirty(mut t, mut frame, 4)
+    assert plain_string(t) == "top\n\n\n\nA   E"
+}
+
+test "Terminal: scrollUp creates scrollback in primary screen" {
+    let t = terminal_with(5, 5, 10)
+    feed(mut t, "AAAAA\r\nBBBBB\r\nCCCCC\r\nDDDDD\r\nEEEEE\x1b[S")
+    assert plain_string(t) == "BBBBB\nCCCCC\nDDDDD\nEEEEE"
+    assert codepoints(t, screen_at(t, 0, 0)) == [65]
+}
+
+test "Terminal: scrollUp with max_scrollback_bytes zero" {
+    let t = term1_zero_bytes(5, 5)
+    feed(mut t, "AAAAA\r\nBBBBB\r\nCCCCC\x1b[S")
+    assert plain_string(t) == "BBBBB\nCCCCC"
+    assert selection_string(t, tsvt.Selection { start: screen_at(t, 0, 0), end: screen_at(t, 4, 4), rectangle: false }, true) == "BBBBB\nCCCCC"
+}
+
+test "Terminal: scrollUp with max_scrollback_bytes zero and top margin" {
+    let t = term1_zero_bytes(5, 5)
+    feed(mut t, "AAAAA\r\nBBBBB\r\nCCCCC\r\nDDDDD\x1b[2;5r\x1b[S")
+    assert plain_string(t) == "AAAAA\nCCCCC\nDDDDD"
+}
+
+test "Terminal: scrollUp with max_scrollback_bytes zero and left/right margin" {
+    let t = term1_zero_bytes(10, 5)
+    feed(mut t, "AAAAABBBBB\r\nCCCCCDDDDD\r\nEEEEEFFFFF\x1b[?69h\x1b[2;6s\x1b[S")
+    assert plain_string(t) == "ACCCCDBBBB\nCEEEEFDDDD\nE     FFFF"
+}
+
+test "Terminal: scrollDown simple" {
+    let t = terminal(5, 5)
+    let frame = tsvt.Frame.new()
+    feed(mut t, "ABC\r\nDEF\r\nGHI\x1b[2;2H")
+    term1_clean(mut t, mut frame)
+    feed(mut t, "\x1b[T")
+    assert t.cursor().x == 1
+    assert t.cursor().y == 1
+    for y in 0..5 { assert term1_dirty(mut t, mut frame, y) }
+    assert plain_string(t) == "\nABC\nDEF\nGHI"
+}
+
+test "Terminal: scrollDown hyperlink moves" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b]8;;http://example.com\x1b\\ABC\x1b]8;;\x1b\\\r\nDEF\r\nGHI\x1b[2;2H\x1b[T")
+    assert term2_plain(t) == "\nABC\nDEF\nGHI"
+    for x in 0..3 {
+        assert term2_link_at(t, x, 1)
+        assert !term2_link_at(t, x, 0)
+    }
+}
+
+test "Terminal: scrollDown outside of scroll region" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABC\r\nDEF\r\nGHI\x1b[3;4r\x1b[2;2H")
+    let frame = tsvt.Frame.new()
+    let before = t.cursor()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[T")
+    let _ = t.update(mut frame)
+    assert t.cursor().x == before.x && t.cursor().y == before.y
+    assert !tsvt.Frame.row_changed(frame, 0)
+    for y in 1..4 { assert tsvt.Frame.row_changed(frame, y) == (y >= 2) }
+    assert term2_plain(t) == "ABC\nDEF\n\nGHI"
+}
+
+test "Terminal: scrollDown left/right scroll region" {
+    let t = terminal(10, 10)
+    feed(mut t, "ABC123\r\nDEF456\r\nGHI789\x1b[?69h\x1b[2;4s\x1b[2;2H")
+    let frame = tsvt.Frame.new()
+    let before = t.cursor()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[T")
+    let _ = t.update(mut frame)
+    assert t.cursor().x == before.x && t.cursor().y == before.y
+    for y in 0..4 { assert tsvt.Frame.row_changed(frame, y) }
+    assert term2_plain(t) == "A   23\nDBC156\nGEF489\n HI7"
+}
+
+test "Terminal: scrollDown left/right scroll region hyperlink" {
+    let t = terminal(10, 10)
+    feed(mut t, "\x1b]8;;http://example.com\x1b\\ABC123\x1b]8;;\x1b\\\r\nDEF456\r\nGHI789\x1b[?69h\x1b[2;4s\x1b[2;2H\x1b[T")
+    assert term2_plain(t) == "A   23\nDBC156\nGEF489\n HI7"
+    for x in 0..1 { assert term2_link_at(t, x, 0) }
+    for x in 1..4 { assert !term2_link_at(t, x, 0) }
+    for x in 4..6 { assert term2_link_at(t, x, 0) }
+    for x in 0..1 { assert !term2_link_at(t, x, 1) }
+    for x in 1..4 { assert term2_link_at(t, x, 1) }
+    for x in 4..6 { assert !term2_link_at(t, x, 1) }
+}
+
+test "Terminal: scrollDown outside of left/right scroll region" {
+    let t = terminal(10, 10)
+    feed(mut t, "ABC123\r\nDEF456\r\nGHI789\x1b[?69h\x1b[2;4s\x1b[1;1H")
+    let frame = tsvt.Frame.new()
+    let before = t.cursor()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[T")
+    let _ = t.update(mut frame)
+    assert t.cursor().x == before.x && t.cursor().y == before.y
+    for y in 0..4 { assert tsvt.Frame.row_changed(frame, y) }
+    assert term2_plain(t) == "A   23\nDBC156\nGEF489\n HI7"
+}
+
+test "Terminal: scrollDown preserves pending wrap" {
+    let t = terminal(5, 10)
+    feed(mut t, "\x1b[1;5HA\x1b[2;5HB\x1b[3;5HC\x1b[T")
+    feed(mut t, "X")
+    assert term2_plain(t) == "\n    A\n    B\nX   C"
+}
+
+test "Terminal: eraseChars simple operation" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABC\x1b[1;1H")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[2XX")
+    let _ = t.update(mut frame)
+    assert tsvt.Frame.row_changed(frame, 0)
+    assert !tsvt.Frame.row_changed(frame, 1)
+    assert term2_plain(t) == "X C"
+}
+
+test "Terminal: eraseChars minimum one" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABC\x1b[1;1H")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[0XX")
+    let _ = t.update(mut frame)
+    assert tsvt.Frame.row_changed(frame, 0)
+    assert term2_plain(t) == "XBC"
+}
+
+test "Terminal: eraseChars beyond screen edge" {
+    let t = terminal(5, 5)
+    feed(mut t, "  ABC\x1b[1;4H\x1b[10X")
+    assert term2_plain(t) == "  A"
+}
+
+test "Terminal: eraseChars wide character" {
+    let t = terminal(5, 5)
+    feed(mut t, "\u{6a4b}BC\x1b[1;1H\x1b[1XX")
+    assert term2_plain(t) == "X BC"
+}
+
+test "Terminal: eraseChars resets pending wrap" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABCDE")
+    assert t.cursor().pending_wrap
+    feed(mut t, "\x1b[1X")
+    assert !t.cursor().pending_wrap
+    feed(mut t, "X")
+    assert term2_plain(t) == "ABCDX"
+}
+
+test "Terminal: eraseChars resets wrap" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABCDE123")
+    assert t.row_flags(0) & tsvt.ROW_WRAP != 0
+    feed(mut t, "\x1b[1;1H\x1b[1X")
+    assert t.row_flags(0) & tsvt.ROW_WRAP == 0
+    feed(mut t, "X")
+    assert term2_plain(t) == "XBCDE\n123"
+}
+
+test "Terminal: eraseChars preserves background sgr" {
+    let t = terminal(10, 10)
+    feed(mut t, "ABC\x1b[1;1H\x1b[48;2;255;0;0m\x1b[2X")
+    assert term2_plain(t) == "  C"
+    for x in 0..2 { assert term2_bg_at(t, active_at(t, x, 0)) == term2_red_bg() }
+}
+
+test "Terminal: eraseChars protected attributes respected with iso" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1bVABC\x1b[1;1H\x1b[2X")
+    assert term2_plain(t) == "ABC"
+}
+
+test "Terminal: eraseChars protected attributes ignored with dec most recent" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1bVABC\x1b[1\x22q\x1b[0\x22q\x1b[1;1H\x1b[2X")
+    assert term2_plain(t) == "  C"
+}
+
+test "Terminal: eraseChars protected attributes ignored with dec set" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[1\x22qABC\x1b[1;1H\x1b[2X")
+    assert term2_plain(t) == "  C"
+}
+
+test "Terminal: eraseChars wide char boundary conditions" {
+    let t = terminal(8, 1)
+    feed(mut t, "😀a😀b😀")
+    assert term2_plain(t) == "😀a😀b😀"
+    feed(mut t, "\x1b[1;2H\x1b[3X")
+    assert term2_plain(t) == "     b😀"
+}
+
+test "Terminal: eraseChars wide char splits proper cell boundaries" {
+    let t = terminal(30, 1)
+    feed(mut t, "x食べて下さい")
+    assert term2_plain(t) == "x食べて下さい"
+    feed(mut t, "\x1b[1;6H\x1b[4X")
+    assert term2_plain(t) == "x食べ    さい"
+}
+
+test "Terminal: eraseChars wide char wrap boundary conditions" {
+    let t = terminal(8, 3)
+    feed(mut t, ".......😀abcde😀......")
+    assert term2_plain(t) == ".......\n😀abcde\n😀......"
+    assert term2_plain_unwrapped(t) == ".......😀abcde😀......"
+    feed(mut t, "\x1b[2;2H\x1b[3X")
+    assert term2_plain(t) == ".......\n    cde\n😀......"
+    assert term2_plain_unwrapped(t) == ".......     cde\n😀......"
+}

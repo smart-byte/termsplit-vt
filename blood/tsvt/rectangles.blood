@@ -1,0 +1,225 @@
+/// Rectangular area operations (DECFRA, DECERA, DECSERA, DECCRA, DECCARA and DECRARA).
+///
+/// They ignore the side margins, insert mode and autowrap, and leave the cursor where it was.
+namespace tsvt
+
+/// Zero-based and inclusive.
+@derive(Copy)
+priv struct Area {
+    top: u64
+    left: u64
+    bottom: u64
+    right: u64
+}
+
+/// The area given by the one-based parameters from `first` on. Zero means the default edge.
+/// `stream` also allows an end left of the start on a later row.
+@overflow(wrap)
+priv fn area_param(t: Terminal, count: u64, first: u64, stream: bool) -> Option<Area> {
+    let whole = area_whole(t)
+    let height = whole.bottom - whole.top + 1
+    let width = whole.right - whole.left + 1
+    let top = std.num.max(param_at(t, count, first), 1)
+    let left = std.num.max(param_at(t, count, first + 1), 1)
+    let bottom = param_at(t, count, first + 2)
+    let right = param_at(t, count, first + 3)
+    bottom = if bottom == 0 { height } else { std.num.min(bottom, height) }
+    right = if right == 0 { width } else { std.num.min(right, width) }
+    if top > bottom || (left > right && !(stream && top < bottom)) { return .None }
+    .Some(Area {
+        top: whole.top + top - 1
+        left: whole.left + left - 1
+        bottom: whole.top + bottom - 1
+        right: whole.left + right - 1
+    })
+}
+
+/// The screen, or the margins in origin mode.
+priv fn area_whole(t: Terminal) -> Area {
+    if t.modes & MODE_ORIGIN != 0 { return Area { top: t.top, left: t.left, bottom: t.bottom, right: t.right } }
+    Area { top: 0, left: 0, bottom: t.rows - 1, right: t.cols - 1 }
+}
+
+/// Parameter `i` of `count`, or zero when it was left out.
+priv fn param_at(t: Terminal, count: u64, i: u64) -> u64 { if i < count { t.parser.params[i].to_u64() } else { 0 } }
+
+/// `CSI ... $ x`, `z`, `{`, `v`, `r` and `t`.
+priv fn area_command(mut t: Terminal, final: u8, count: u64) {
+    match final {
+        'x' => {
+            let fill = param_at(t, count, 0)
+            if (fill >= 32 && fill <= 126) || (fill >= 160 && fill <= 255) {
+                if area_param(t, count, 1, false) is .Some(area) { area_fill(mut t, area, fill.to_u32()) }
+            }
+        }
+        'z' | '{' => if area_param(t, count, 0, false) is .Some(area) { area_erase(mut t, area, final == '{') }
+        'v' => {
+            if param_at(t, count, 4) > 1 || param_at(t, count, 7) > 1 { return }
+            if area_param(t, count, 0, false) is .Some(area) {
+                let whole = area_whole(t)
+                let row = whole.top + std.num.max(param_at(t, count, 5), 1) - 1
+                let col = whole.left + std.num.max(param_at(t, count, 6), 1) - 1
+                if row <= whole.bottom && col <= whole.right { area_copy(mut t, area, row, col, whole) }
+            }
+        }
+        'r' | 't' => if area_param(t, count, 0, !t.rectangle_extent) is .Some(area) { area_restyle(mut t, area, count, final == 't') }
+        _ => {}
+    }
+}
+
+priv fn area_fill(mut t: Terminal, area: Area, c: u32) {
+    let x = t.screen.x
+    let y = t.screen.y
+    let left = t.left
+    let right = t.right
+    let modes = t.modes
+    let previous = t.previous
+    t.left = 0
+    t.right = t.cols - 1
+    t.modes &= ~(MODE_INSERT | MODE_WRAPAROUND)
+    let width = area.right - area.left + 1
+    let text = std.buf.filled<u8>(width, c.to_u8())
+    for row in area.top..area.bottom + 1 {
+        t.screen.y = row
+        t.screen.x = area.left
+        t.screen.pending_wrap = false
+        if c < 0x80 { print_ascii(mut t, std.buf.slice(text, 0, width)) } else { for _ in 0..width { print_scalar(mut t, c) } }
+    }
+    t.previous = previous
+    t.modes = modes
+    t.left = left
+    t.right = right
+    t.screen.x = x
+    t.screen.y = y
+    t.screen.pending_wrap = false
+}
+
+priv fn area_erase(mut t: Terminal, area: Area, selective: bool) {
+    let x = t.screen.x
+    let y = t.screen.y
+    for row in area.top..area.bottom + 1 {
+        t.screen.y = row
+        t.screen.x = area.left
+        erase_chars(mut t, area.right - area.left + 1, selective)
+    }
+    t.screen.x = x
+    t.screen.y = y
+}
+
+/// Copies `from` to the place whose upper left corner is given, within `whole`.
+@overflow(wrap)
+priv fn area_copy(mut t: Terminal, from: Area, top: u64, left: u64, whole: Area) {
+    let width = std.num.min(from.right - from.left, whole.right - left) + 1
+    let height = std.num.min(from.bottom - from.top, whole.bottom - top) + 1
+    let source = std.buf.filled<u64>(width * height, 0)
+    for y in 0..height {
+        for x in 0..width { source.set(y * width + x, cell_at(t.screen, from.left + x, from.top + y)) }
+    }
+    let x = t.screen.x
+    let y = t.screen.y
+    if t.print_flags & PRINT_PEN != 0 { pen_refresh(mut t) }
+    for row in 0..height {
+        t.screen.y = top + row
+        for col in 0..width {
+            let cell = source.get(row * width + col)
+            let spacer = cell & WIDTH_TAIL != 0
+            let cut = cell & CELL_WIDTH == WIDTH_WIDE && col + 1 == width
+            if spacer || cut { continue }
+            t.screen.x = left + col
+            cell_print_copy(mut t, cell)
+        }
+    }
+    // Appending to the newest cluster changes it in place, which must not reach a copy.
+    if clusters_have_room(mut t.screen, 1) { t.screen.history.page.clusters.push(0) }
+    pen_changed(mut t)
+    t.screen.x = x
+    t.screen.y = y
+    t.screen.pending_wrap = false
+}
+
+/// Prints `cell`, which is no spacer, under the cursor with its own style and marks.
+@overflow(wrap)
+priv fn cell_print_copy(mut t: Terminal, cell: u64) {
+    let background = cell_background(cell)
+    let blank = cell & (CELL_TAG | CELL_PAYLOAD) == 0 || background != COLOR_NONE
+    t.template = cell & (CELL_STYLE | CELL_PROTECTED | CELL_SEMANTIC)
+    // Not `style_intern`: that may free styles which only the copied cells still use.
+    if background != COLOR_NONE { t.template |= t.styles.intern(Style { bg: background }).to_u64() << 32 }
+    cell_write(mut t, if blank { ' ' } else { cell & (CELL_PAYLOAD | CELL_TAG | CELL_WIDTH) })
+    if cell & CELL_TAG == TAG_CLUSTER && cell_codepoint(cell, t.screen.history.page.clusters) == PLACEHOLDER {
+        line_mark(mut t.screen, t.screen.y, ROW_PLACEHOLDER)
+    }
+    if cell & CELL_WIDTH == WIDTH_WIDE {
+        t.screen.x += 1
+        cell_write(mut t, WIDTH_TAIL)
+    }
+}
+
+/// DECCARA, or DECRARA with `reverse`. A rectangle also covers cells that were never written; a
+/// stream runs along the rows like text and covers only written ones.
+@overflow(wrap)
+priv fn area_restyle(mut t: Terminal, area: Area, count: u64, reverse: bool) {
+    // Neighbours mostly have the same style: the last one that was changed, and what became of it.
+    let old = ~0u64
+    let new: u64 = 0
+    for y in area.top..area.bottom + 1 {
+        let first = if t.rectangle_extent || y == area.top { area.left } else { 0 }
+        let last = if t.rectangle_extent || y == area.bottom { area.right } else { t.cols - 1 }
+        for x in first..last + 1 {
+            let cell = cell_at(t.screen, x, y)
+            if cell & WIDTH_TAIL != 0 { continue }
+            let blank = cell & (CELL_TAG | CELL_PAYLOAD) == 0
+            if blank && !t.rectangle_extent { continue }
+            let word = new
+            if cell >> 32 != old || cell & TAG_BG_PALETTE != 0 {
+                let style = t.styles.resolve((cell >> 32).to_u32())
+                let attrs = attrs_change(style.attrs, t.parser.params[std.num.min(4, count)..count], reverse)
+                if attrs == style.attrs { continue }
+                let id = cell >> 32
+                if cell & TAG_BG_PALETTE != 0 {
+                    style.bg = (cell & CELL_PAYLOAD).to_u32() | (if cell & CELL_TAG == TAG_BG_RGB { COLOR_RGB } else { COLOR_PALETTE })
+                    cell &= ~(CELL_PAYLOAD | CELL_TAG)
+                    blank = true
+                    id = ~0u64
+                }
+                style.attrs = attrs
+                word = style_intern(mut t, style).to_u64() << 32
+                old = id
+                new = word
+            }
+            let line = row_extend(mut t.screen, y, x)
+            let at = (line & ROW_OFFSET) + x
+            t.screen.cells.set(at, word | (cell & CELL_CONTENT) | (if blank { ' ' } else { 0 }))
+            if cell & CELL_WIDTH == WIDTH_WIDE && x + 1 < t.cols {
+                t.screen.cells.set(at + 1, word | (t.screen.cells.get(at + 1) & CELL_CONTENT))
+            }
+            line_set(mut t.screen, y, row_reach(line, x + 1) | ROW_DIRTY)
+        }
+    }
+    t.screen.pending_wrap = false
+}
+
+priv fn attrs_change(attrs: u32, params: [u16], reverse: bool) -> u32 {
+    let out = attrs
+    if params.len() == 0 { return attr_change(out, 0, reverse) }
+    for p in params { out = attr_change(out, p, reverse) }
+    out
+}
+
+@overflow(wrap)
+priv fn attr_change(attrs: u32, p: u16, reverse: bool) -> u32 {
+    let single: u32 = 1u32 << ATTR_UNDERLINE_SHIFT
+    let bits: u32 = match p {
+        0 => ATTR_BOLD | ATTR_BLINK | ATTR_INVERSE | single
+        1 | 22 => ATTR_BOLD
+        4 | 24 => single
+        5 | 25 => ATTR_BLINK
+        7 | 27 => ATTR_INVERSE
+        8 | 28 => ATTR_INVISIBLE
+        _ => 0
+    }
+    // Any underline style counts as underlined.
+    let now = if bits & single != 0 && attrs & ATTR_UNDERLINE != 0 { (attrs & ~ATTR_UNDERLINE) | single } else { attrs }
+    if reverse { return if p < 20 { now ^ bits } else { attrs } }
+    if p == 0 || p > 20 { now & ~bits } else { now | bits }
+}

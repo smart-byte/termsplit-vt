@@ -1,0 +1,651 @@
+/// Printing text that is not all ASCII.
+///
+/// Almost every character starts a cell of its own or is a mark that joins the one before it, and
+/// the property table tells which. Those are decoded and written here: the scalars of a whole window
+/// of input at once, whatever their lengths, and then a cell each. Everything else is left to
+/// `print_scalar`, which knows every rule.
+namespace tsvt
+
+/// How to read a character whose first byte has these top five bits: its length, the bits of the
+/// first byte that belong to the scalar, how far four bytes' worth of bits shift down, and the
+/// smallest scalar of that length. Bytes that cannot start a character have length zero.
+priv const UTF8_SHAPES: [u32; 128] = [
+    1, 0x7F, 18, 0, 1, 0x7F, 18, 0, 1, 0x7F, 18, 0, 1, 0x7F, 18, 0,
+    1, 0x7F, 18, 0, 1, 0x7F, 18, 0, 1, 0x7F, 18, 0, 1, 0x7F, 18, 0,
+    1, 0x7F, 18, 0, 1, 0x7F, 18, 0, 1, 0x7F, 18, 0, 1, 0x7F, 18, 0,
+    1, 0x7F, 18, 0, 1, 0x7F, 18, 0, 1, 0x7F, 18, 0, 1, 0x7F, 18, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    2, 0x1F, 12, 0x80, 2, 0x1F, 12, 0x80, 2, 0x1F, 12, 0x80, 2, 0x1F, 12, 0x80,
+    3, 0x0F, 6, 0x800, 3, 0x0F, 6, 0x800, 4, 0x07, 0, 0x1_0000, 0, 0, 0, 0,
+]
+
+/// Bytes that `mixed_window` reads: 64, and one that tells whether a character ends before it.
+priv const WINDOW: u64 = 65
+/// No column.
+priv const NOWHERE: u32 = 0xFFFF_FFFF
+/// Room for the clusters of one window: an older one that is copied, and up to 32 new ones.
+priv const CLUSTER_WINDOW: u64 = CLUSTER_ROOM + 96
+
+/// The top bit of every byte.
+priv const HIGH_BITS: u64 = 0x8080_8080_8080_8080
+
+/// Prints characters from `from`, which is not ASCII, for as long as the table decides them or until
+/// a longer run of ASCII. Returns where it stopped; that can be `from`.
+@inline(never)
+@overflow(wrap)
+priv fn print_mixed(mut t: Terminal, input: [u8], from: u64) -> u64 {
+    if t.print_flags != 0 {
+        if t.print_flags != PRINT_PEN { return from }
+        pen_refresh(mut t)
+    }
+    let at = from
+    if !cursor_after_closed(t) { return at }
+    while at < input.len() && !starts_with_ascii(input, at) {
+        if t.screen.pending_wrap || t.screen.x + 1 == t.cols {
+            // The next character decides whether there is a wrap at all.
+            let (c, kind, length) = utf8_decode(word_at(input, at))
+            if !is_plain(kind) { return at }
+            if !t.screen.pending_wrap {
+                print_apart(mut t, c, c, (kind & 3).to_u64())
+                at += length
+                continue
+            }
+            print_wrap(mut t)
+        }
+        if !clusters_have_room(mut t.screen, CLUSTER_WINDOW) { return at }
+        if !print_mixed_row(mut t, input, mut at) { return at }
+    }
+    at
+}
+
+/// Whether the next 16 bytes are ASCII, which is printed faster elsewhere.
+@inline(always)
+@overflow(wrap)
+priv fn starts_with_ascii(input: [u8], at: u64) -> bool {
+    at + 16 <= input.len() && (std.bytes.load_u64_le(input, at) | std.bytes.load_u64_le(input, at + 8)) & HIGH_BITS == 0
+}
+
+@inline(always)
+priv fn is_plain(kind: u8) -> bool { kind & 7 > KIND_PLAIN }
+
+/// What was printed into a row.
+@derive(Copy)
+priv struct MixedRun {
+    /// Bytes of the window.
+    length: u64 = 0
+    /// The column after the last character.
+    x: u32
+    /// The column of the last character that has a cell.
+    base: u32 = 0xFFFF_FFFF
+    /// The character there, without its marks.
+    last: u32 = 0
+    /// Bit 1 is set when one was wide.
+    kinds: u8 = 0
+    /// Whether the cells from `x` on are not part of the row yet.
+    fresh: bool
+}
+
+/// Prints from `at` to the end of the cursor row or to the first character that needs more care, and
+/// moves `at` there. Returns false in the second case.
+@inline
+@overflow(wrap)
+priv fn print_mixed_row(mut t: Terminal, input: [u8], mut at: u64) -> bool {
+    let line = row_extend(mut t.screen, t.screen.y, t.screen.x)
+    // Wide characters that are overwritten need care.
+    if line & ROW_WIDE != 0 && t.screen.x < row_used(line) { return false }
+    let template = t.template
+    let run = MixedRun { x: t.screen.x.to_u32(), fresh: t.screen.x >= row_used(line) }
+    let more = true
+    {
+        let offset = line & ROW_OFFSET
+        let cells = std.buf.slice_mut(mut t.screen.cells, offset, offset + t.cols)
+        while more && run.x.to_u64() + 2 <= cells.len() && at < input.len() && t.screen.history.page.clusters.len() + CLUSTER_WINDOW <= t.screen.history.cluster_limit {
+            if run.x.to_u64() + 8 <= cells.len() && at + 16 <= input.len() {
+                if starts_with_ascii(input, at) { break }
+                if starts_with_threes(input, at) && threes_put(mut cells, input, mut at, template, mut run) { continue }
+                if at + WINDOW <= input.len() && !is_alone(input, at) {
+                    more = mixed_window(mut cells, mut t.screen.history.page.clusters, input[at..at + WINDOW], template, mut run)
+                    at += run.length
+                    continue
+                }
+            }
+            more = chars_put(mut cells, mut t.screen.history.page.clusters, input, mut at, template, mut run)
+        }
+    }
+    if run.base == NOWHERE { return more }
+    let x = run.x.to_u64()
+    t.previous = run.last
+    line |= if run.kinds & 2 != 0 { ROW_WIDE } else { 0 }
+    line_set(mut t.screen, t.screen.y, row_reach(line, x) | ROW_DIRTY)
+    t.screen.pending_wrap = x == t.cols
+    t.screen.x = if x == t.cols { x - 1 } else { x }
+    more
+}
+
+/// Whether eight bytes of ASCII follow the character at `at`.
+@inline(always)
+@overflow(wrap)
+priv fn is_alone(input: [u8], at: u64) -> bool {
+    let length = std.num.max((~(input[at].to_u64() << 56)).leading_zeros(), 1)
+    at + length + 8 <= input.len() && std.bytes.load_u64_le(input, at + length) & HIGH_BITS == 0
+}
+
+/// Prints one character after the other from `at` while two columns are left and until eight bytes
+/// of ASCII. Returns false there and at one that needs care.
+@inline(never)
+@overflow(wrap)
+priv fn chars_put(
+    mut cells: [u64],
+    mut clusters: buf<u32>,
+    input: [u8],
+    mut at: u64,
+    template: u64,
+    mut run: MixedRun,
+) -> bool {
+    let limit = clusters.len() + 96
+    let x = run.x
+    let next = at
+    let more = true
+    while next < input.len() && x.to_u64() + 2 <= cells.len() && clusters.len() < limit {
+        let word = word_at(input, next)
+        let (c, kind, length) = utf8_decode(word)
+        if word & HIGH_BITS == 0 || kind & KIND_PLAIN == 0 || (kind & 3 == 0 && run.base == NOWHERE) {
+            more = false
+            break
+        }
+        next += length
+        if kind & 3 == 0 {
+            let base = run.base.to_u64()
+            cells[base] = cluster_extend(mut clusters, cells[base], c)
+            continue
+        }
+        cells[x.to_u64()] = template | wide_bit(kind) | c.to_u64()
+        if kind & 2 != 0 { cells[x.to_u64() + 1] = template | WIDTH_TAIL }
+        run.base = x
+        run.last = c
+        run.kinds |= kind
+        x += (kind & 3).to_u32()
+    }
+    at = next
+    run.x = x
+    more
+}
+
+/// Whether four characters of three bytes come next.
+@inline(always)
+@overflow(wrap)
+priv fn starts_with_threes(input: [u8], at: u64) -> bool {
+    std.bytes.load_u64_le(input, at) & 0xC0F0_C0C0_F0C0_C0F0 == 0x80E0_8080_E080_80E0
+        && std.bytes.load_u64_le(input, at + 8) & 0xF0C0_C0F0_C0 == 0xE080_80E0_80
+}
+
+/// Turns four characters of three bytes into lanes with the last byte lowest.
+priv const THREES: [u8; 16] = [2, 1, 0, 16, 5, 4, 3, 16, 8, 7, 6, 16, 11, 10, 9, 16]
+
+/// The kind of every codepoint that three bytes can hold.
+priv const THREES_KINDS: [u8; 65536] = threes_kinds()
+
+@overflow(wrap)
+priv fn threes_kinds() -> [u8; 65536] {
+    let kinds: [u8; 65536] = [0; 65536]
+    // Smaller ones have a shorter encoding.
+    for i in 0x800..0x1_0000 { kinds[i] = unicode_kind(i.to_u32()) & 7 }
+    kinds
+}
+
+/// Prints characters of three bytes from `at`, four at a time, as long as those four are plain and
+/// equally wide and there are columns for them. Returns false when it printed none.
+@inline(never)
+@overflow(wrap)
+priv fn threes_put(mut cells: [u64], input: [u8], mut at: u64, template: u64, mut run: MixedRun) -> bool {
+    let from = at
+    let next = at
+    let x = run.x
+    let kinds: u8 = 0
+    let last: u32 = 0
+    while next + 16 <= input.len() && x.to_u64() + 8 <= cells.len() {
+        let v = u8_as_u32(std.simd.u8x16.swizzle(std.simd.u8x16.load_slice(input, next), std.simd.u8x16.from_array(THREES)))
+        let scalars = (v & std.simd.u32x4.splat(0x3F))
+            | ((v >> std.simd.u32x4.splat(2)) & std.simd.u32x4.splat(0xFC0))
+            | ((v >> std.simd.u32x4.splat(4)) & std.simd.u32x4.splat(0xF000))
+        let c = std.simd.u32x4.to_array(scalars)
+        let a_kind = THREES_KINDS[(c[0] & 0xFFFF).to_u64()]
+        let b_kind = THREES_KINDS[(c[1] & 0xFFFF).to_u64()]
+        let c_kind = THREES_KINDS[(c[2] & 0xFFFF).to_u64()]
+        let d_kind = THREES_KINDS[(c[3] & 0xFFFF).to_u64()]
+        let whole = v & std.simd.u32x4.splat(0xF0_C0C0) == std.simd.u32x4.splat(0xE0_8080)
+        if !whole.all() || (a_kind ^ b_kind) | (a_kind ^ c_kind) | (a_kind ^ d_kind) != 0 || a_kind <= KIND_PLAIN { break }
+        let put = template | wide_bit(a_kind)
+        let i = x.to_u64()
+        if a_kind & 2 != 0 {
+            let tail = template | WIDTH_TAIL
+            cells[i] = put | c[0].to_u64()
+            cells[i + 1] = tail
+            cells[i + 2] = put | c[1].to_u64()
+            cells[i + 3] = tail
+            cells[i + 4] = put | c[2].to_u64()
+            cells[i + 5] = tail
+            cells[i + 6] = put | c[3].to_u64()
+            cells[i + 7] = tail
+            x += 8
+        } else {
+            cells[i] = put | c[0].to_u64()
+            cells[i + 1] = put | c[1].to_u64()
+            cells[i + 2] = put | c[2].to_u64()
+            cells[i + 3] = put | c[3].to_u64()
+            x += 4
+        }
+        kinds |= a_kind
+        last = (c[3] << 8) | a_kind.to_u32()
+        next += 12
+    }
+    if next == from { return false }
+    at = next
+    run.x = x
+    run.base = x - (last & 3)
+    run.last = last >> 8
+    run.kinds |= kinds
+    true
+}
+
+/// The same bits as other lanes.
+@inline(always)
+priv fn u8_as_u32(v: simd<u8, 16>) -> simd<u32, 4> {
+    let bytes: [u8; 16] = [0; 16]
+    std.simd.u8x16.store(v, mut bytes, 0)
+    std.simd.u32x4.load(bytes, 0)
+}
+
+/// The same bits as other lanes.
+@inline(always)
+priv fn u32_as_u8(v: simd<u32, 4>) -> simd<u8, 16> {
+    let bytes: [u8; 16] = [0; 16]
+    std.simd.u32x4.store(v, mut bytes, 0)
+    std.simd.u8x16.load(bytes, 0)
+}
+
+/// Prints characters from the start of `window` while two columns are left. Returns whether to go on
+/// with a window that starts at the first character not printed; if not, that one needs care.
+@inline(never)
+@overflow(wrap)
+priv fn mixed_window(mut cells: [u64], mut clusters: buf<u32>, window: [u8], template: u64, mut run: MixedRun) -> bool {
+    // A bit for each byte: whether it starts or ends a character. Everything about a character is found
+    // at its last byte.
+    let bytes = std.simd.u8x64.load_slice(window, 0)
+    let starts = ((bytes - std.simd.u8x64.splat(0x80)) >= std.simd.u8x64.splat(0x40)).bitmask()
+    let unfinished = window[63] >= 0xC0 || window[62] >= 0xE0 || window[61] >= 0xF0
+    let ends = (starts >> 1) | (if is_continuation(window[64]) || unfinished { 0 } else { 1u64 << 63 })
+    let text = WindowText {}
+    let wrong = window_decode(bytes, mut text)
+    let more = true
+    if wrong != 0 {
+        run.length = 0
+        if wrong & 1 != 0 { return false }
+        // The character before the first wrong byte may be incomplete.
+        ends &= (wrong ^ (wrong - 1)) >> 1
+        ends &= ~(1u64 << (63 - ends.leading_zeros()))
+        more = false
+    }
+    // Leaves off before 16 characters of ASCII.
+    let ascii = starts & ends
+    ascii &= ascii >> 1
+    ascii &= ascii >> 2
+    ascii &= ascii >> 4
+    ascii &= ascii >> 8
+    if ascii != 0 { ends &= (ascii ^ (ascii - 1)) >> 1 }
+
+    if run.base == NOWHERE {
+        let (_, kind) = text.scalar(ends.trailing_zeros())
+        if kind & 3 == 0 {
+            run.length = 0
+            return false
+        }
+    }
+    let left = ends
+    // Characters below U+3000 are mostly narrow.
+    if !(bytes >= std.simd.u8x64.splat(0xE3)).any() { narrow_put(mut cells, text, template, mut left, mut run) }
+    more = if run.fresh {
+        window_put(mut cells, mut clusters, text, template, mut left, mut run, true)
+    } else {
+        window_put(mut cells, mut clusters, text, template, mut left, mut run, false)
+    } && more
+    run.length = 64 - (ends & ~left).leading_zeros()
+    more
+}
+
+@inline(always)
+priv fn is_continuation(b: u8) -> bool { b & 0xC0 == 0x80 }
+
+/// The scalars of a window in three bytes each, at the last byte of each character.
+priv struct WindowText {
+    low: [u8; 80] = [0; 80]
+    middle: [u8; 80] = [0; 80]
+    high: [u8; 64] = [0; 64]
+}
+
+/// The character that ends at byte `at`, and its kind.
+@inline(always)
+@overflow(wrap)
+priv fn WindowText.scalar(w: WindowText, at: u64) -> (u64, u8) {
+    let i = at & 63
+    let low = w.low[i].to_u64()
+    let page = w.middle[i].to_u64() | (w.high[i] & 0x1F).to_u64() << 8
+    ((page << 8) | low, kind_at(page, low))
+}
+
+/// Prints the characters that end at the positions in `left` for as long as they are narrow ones
+/// below U+3000, and removes them there.
+@inline(always)
+@overflow(wrap)
+priv fn narrow_put(mut cells: [u64], text: WindowText, template: u64, mut left: u64, mut run: MixedRun) {
+    let others = left & window_others(text)
+    let from = run.x.to_u64()
+    let x = from
+    let rest = left
+    if run.fresh {
+        // Eight bytes at a time; the columns after the last character do not matter in such a row.
+        let quick = left & ~others & (others - 1)
+        let at: u64 = 0
+        while quick != 0 && x + 8 <= cells.len() {
+            let these = quick & 0xFF
+            eight_put(mut cells[x..x + 8], template, text, at, these)
+            x += these.popcount()
+            rest ^= these << at
+            quick = quick >> 8
+            at += 8
+        }
+    }
+    while rest != 0 && x < cells.len() {
+        let at = rest.trailing_zeros()
+        if others >> at & 1 != 0 {
+            let (_, kind) = text.scalar(at)
+            if kind & 7 != KIND_PLAIN | 1 { break }
+        }
+        cells[x] = template | text.low[at & 63].to_u64() | text.middle[at & 63].to_u64() << 8
+        x += 1
+        rest &= rest - 1
+    }
+    if x == from { return }
+    left = rest
+    run.x = x.to_u32()
+    run.base = run.x - 1
+    run.last = (cells[x - 1] & CELL_PAYLOAD).to_u32()
+    run.kinds |= 1
+}
+
+/// Writes the characters that end at the positions in `these`, counted from byte `at` of a window, and
+/// anything into the rest of the eight cells.
+@inline(always)
+@overflow(wrap)
+priv fn eight_put(mut cells: [u64], template: u64, text: WindowText, at: u64, these: u64) {
+    let order = std.simd.u8x16.load(EIGHT_ORDERS, these * 16)
+    let low = std.simd.u8x16.swizzle(std.simd.u8x16.load(text.low, at & 63), order)
+    let middle = std.simd.u8x16.swizzle(std.simd.u8x16.load(text.middle, at & 63), order)
+    let both = std.simd.u8x16.alignr(low, middle, 8)
+    two_put(mut cells[0..2], template, std.simd.u8x16.swizzle(both, std.simd.u8x16.load(EIGHT_CELLS, 0)))
+    two_put(mut cells[2..4], template, std.simd.u8x16.swizzle(both, std.simd.u8x16.load(EIGHT_CELLS, 16)))
+    two_put(mut cells[4..6], template, std.simd.u8x16.swizzle(both, std.simd.u8x16.load(EIGHT_CELLS, 32)))
+    two_put(mut cells[6..8], template, std.simd.u8x16.swizzle(both, std.simd.u8x16.load(EIGHT_CELLS, 48)))
+}
+
+@inline(always)
+priv fn two_put(mut cells: [u64], template: u64, both: simd<u8, 16>) {
+    let bytes = std.simd.u8x16.to_array(both)
+    cells[0] = template | std.bytes.load_u64_le(bytes, 0)
+    cells[1] = template | std.bytes.load_u64_le(bytes, 8)
+}
+
+/// For each set of positions of eight: the positions in order and then 0xFF, twice.
+priv const EIGHT_ORDERS: [u8; 4096] = eight_orders()
+
+@overflow(wrap)
+priv fn eight_orders() -> [u8; 4096] {
+    let orders: [u8; 4096] = [0xFF; 4096]
+    for set in 0..256u64 {
+        let at = set * 16
+        for i in 0..8u64 {
+            if (set >> i) & 1 == 0 { continue }
+            orders[at] = i.to_u8()
+            orders[at + 8] = i.to_u8()
+            at += 1
+        }
+    }
+    orders
+}
+
+/// Where the bytes of eight cells come from: the first and second one from eight each.
+priv const EIGHT_CELLS: [u8; 64] = eight_cells()
+
+@overflow(wrap)
+priv fn eight_cells() -> [u8; 64] {
+    let cells: [u8; 64] = [0xFF; 64]
+    for i in 0..8u64 {
+        cells[i * 8] = i.to_u8()
+        cells[i * 8 + 1] = (i + 8).to_u8()
+    }
+    cells
+}
+
+/// A bit for each byte of a window of characters below U+3000 that ends a character which may not be
+/// a narrow and plain one. Bits inside of characters mean nothing.
+@inline(always)
+@overflow(wrap)
+priv fn window_others(text: WindowText) -> u64 {
+    let low = std.simd.u8x64.load(text.low, 0)
+    let middle = std.simd.u8x64.load(text.middle, 0)
+    let block = (middle << std.simd.u8x64.splat(2)) | (low >> std.simd.u8x64.splat(6))
+    let column = block & std.simd.u8x64.splat(15)
+    let narrow = std.simd.u8x64.select(
+        block >= std.simd.u8x64.splat(0x80),
+        std.simd.u8x64.swizzle(std.simd.u8x64.load(NARROW_BLOCKS_LATE, 0), column),
+        std.simd.u8x64.swizzle(std.simd.u8x64.load(NARROW_BLOCKS_EARLY, 0), column),
+    ) & std.simd.u8x64.swizzle(std.simd.u8x64.load(BLOCK_BITS, 0), block >> std.simd.u8x64.splat(4))
+    // Controls: those of ASCII, DEL and the ones after it.
+    let controls = (middle == std.simd.u8x64.splat(0))
+        & (((low + std.simd.u8x64.splat(1)) & std.simd.u8x64.splat(0x7F)) <= std.simd.u8x64.splat(0x20))
+    ((narrow == std.simd.u8x64.splat(0)) | controls).bitmask()
+}
+
+/// Which blocks of 64 characters have only narrow and plain ones, controls aside: a byte for each
+/// value of bits 6 to 9 of the scalar, with a bit for each value of bits 10 to 12. The second table is
+/// for scalars from U+2000 on.
+priv const NARROW_BLOCKS_EARLY: [u8; 64] = narrow_blocks(0)
+priv const NARROW_BLOCKS_LATE: [u8; 64] = narrow_blocks(0x2000)
+priv const BLOCK_BITS: [u8; 64] = four_times([1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128])
+
+@overflow(wrap)
+priv fn narrow_blocks(first: u32) -> [u8; 64] {
+    let bits: [u8; 16] = [0; 16]
+    for block in 0..128u32 {
+        let narrow = true
+        for i in 0..64u32 {
+            let c = first + block * 64 + i
+            if c >= 0xA0 && unicode_kind(c) & 7 != KIND_PLAIN | 1 { narrow = false }
+        }
+        if narrow { bits[(block & 15).to_u64()] |= (1u32 << (block >> 4)).to_u8() }
+    }
+    four_times(bits)
+}
+
+/// Prints the characters that end at the positions in `left` and removes them there. Returns false
+/// when one needs care.
+///
+/// Every character is written as if it was wide, and the next one overwrites what was too much. In
+/// a `fresh` row nothing is lost by that, and marks are only noted on the way: whether a character
+/// is one is hard to predict.
+@inline(always)
+@overflow(wrap)
+priv fn window_put(
+    mut cells: [u64],
+    mut clusters: buf<u32>,
+    text: WindowText,
+    template: u64,
+    mut left: u64,
+    mut run: MixedRun,
+    fresh: bool,
+) -> bool {
+    let marks: [u64; 32] = [0; 32]
+    let marks_len: u64 = 0
+    let more = true
+    let x = run.x.to_u64()
+    let base = run.base.to_u64()
+    let under: u64 = 0
+    let width: u64 = 0
+    let kinds: u8 = 0
+    while left != 0 && x + 1 < cells.len() {
+        let (c, kind) = text.scalar(left.trailing_zeros())
+        if kind & KIND_PLAIN == 0 {
+            more = false
+            break
+        }
+        left &= left - 1
+        let mark = kind & 3 == 0
+        if mark && !fresh {
+            cells[base] = cluster_extend(mut clusters, cells[base], c.to_u32())
+            continue
+        }
+        width = (kind & 3).to_u64()
+        kinds |= kind
+        if fresh {
+            marks[marks_len & 31] = (c << 32) | base
+            marks_len += if mark { 1 } else { 0 }
+        } else {
+            under = cells[x + 1]
+            run.last = c.to_u32()
+        }
+        cells[x] = template | wide_bit(kind) | c
+        cells[x + 1] = template | WIDTH_TAIL
+        base = if mark { base } else { x }
+        x += width
+    }
+    if !fresh && width == 1 { cells[x] = under }
+    if fresh && base != run.base.to_u64() { run.last = (cells[base] & CELL_PAYLOAD).to_u32() }
+    for i in 0..marks_len {
+        let mark = marks[i & 31]
+        let at = mark & 0xFFFF_FFFF
+        cells[at] = cluster_extend(mut clusters, cells[at], (mark >> 32).to_u32())
+    }
+    run.x = x.to_u32()
+    run.base = base.to_u32()
+    run.kinds |= kinds
+    more
+}
+
+/// Decodes the characters of a window. Returns a bit for each byte that cannot be where it is or that
+/// makes the character longer than it needs to be, a surrogate or larger than U+10FFFF. What bytes
+/// inside a character get in `out` means nothing.
+@inline(always)
+@overflow(wrap)
+priv fn window_decode(bytes: simd<u8, 64>, mut out: WindowText) -> u64 {
+    let before = std.simd.u8x64.splat(0)
+    let b1 = std.simd.u8x64.alignr(before, bytes, 63)
+    let b2 = std.simd.u8x64.alignr(before, bytes, 62)
+    let b3 = std.simd.u8x64.alignr(before, bytes, 61)
+    let third = b2 >= std.simd.u8x64.splat(0xE0)
+    let fourth = b3 >= std.simd.u8x64.splat(0xF0)
+    let later = bytes >= std.simd.u8x64.splat(0x80)
+    let zero = std.simd.u8x64.splat(0)
+    let low = std.simd.u8x64.select(later, (bytes & std.simd.u8x64.splat(0x3F)) | (b1 << std.simd.u8x64.splat(6)), bytes)
+    let top = std.simd.u8x64.select(third | fourth, b2 << std.simd.u8x64.splat(4), zero)
+    let middle = std.simd.u8x64.select(later, ((b1 >> std.simd.u8x64.splat(2)) & std.simd.u8x64.splat(0x0F)) | top, zero)
+    let high = std.simd.u8x64.select(fourth, ((b2 >> std.simd.u8x64.splat(4)) & std.simd.u8x64.splat(3)) | (b3 << std.simd.u8x64.splat(2)), zero)
+    std.simd.u8x64.store(low, mut out.low, 0)
+    std.simd.u8x64.store(middle, mut out.middle, 0)
+    std.simd.u8x64.store(high, mut out.high, 0)
+    let first = std.simd.u8x64.swizzle(std.simd.u8x64.load(PAIR_FIRST_HIGH, 0), b1 >> std.simd.u8x64.splat(4))
+    let second = std.simd.u8x64.swizzle(std.simd.u8x64.load(PAIR_FIRST_LOW, 0), b1 & std.simd.u8x64.splat(0x0F))
+    let both = first & second & std.simd.u8x64.swizzle(std.simd.u8x64.load(PAIR_SECOND_HIGH, 0), bytes >> std.simd.u8x64.splat(4))
+    let expected = std.simd.u8x64.select(third | fourth, std.simd.u8x64.splat(0x80), zero)
+    let same = both == expected
+    if same.all() { 0 } else { ~same.bitmask() }
+}
+
+/// What is wrong with two bytes in a row, one bit for each reason, found by the first one's upper half,
+/// its lower half and the second one's upper half: a bit set in all three applies. The top bit stands for
+/// two continuation bytes, which are fine as the last ones of three or four.
+///
+/// From "Validating UTF-8 in less than one instruction per byte" by Keiser and Lemire.
+priv const PAIR_FIRST_HIGH: [u8; 64] = four_times([
+    0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x80, 0x80, 0x80, 0x80, 0x21, 0x01, 0x15, 0x49,
+])
+priv const PAIR_FIRST_LOW: [u8; 64] = four_times([
+    0xE7, 0xA3, 0x83, 0x83, 0x8B, 0xCB, 0xCB, 0xCB, 0xCB, 0xCB, 0xCB, 0xCB, 0xCB, 0xDB, 0xCB, 0xCB,
+])
+priv const PAIR_SECOND_HIGH: [u8; 64] = four_times([
+    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0xE6, 0xAE, 0xBA, 0xBA, 0x01, 0x01, 0x01, 0x01,
+])
+
+priv fn four_times(row: [u8; 16]) -> [u8; 64] {
+    let table: [u8; 64] = [0; 64]
+    for i in 0..64 { table[i] = row[i & 15] }
+    table
+}
+
+/// The eight bytes from `at` on, with zeros after the end of `input`.
+@inline(always)
+@overflow(wrap)
+priv fn word_at(input: [u8], at: u64) -> u64 {
+    let end = input.len()
+    if at + 8 <= end { return std.bytes.load_u64_le(input, at) }
+    if end >= 8 { return std.bytes.load_u64_le(input, end - 8) >> ((at + 8 - end) * 8) }
+    let word: u64 = 0
+    for i in at..end { word |= input[i].to_u64() << ((i - at) * 8) }
+    word
+}
+
+/// Top bits of the bytes of `word`, all of them ASCII, that are less than `least`.
+@inline(always)
+priv fn below(word: u64, least: u64) -> u64 { below_any(word, least) & HIGH_BITS }
+
+/// The top bit of a byte in the result is set when the byte is less than `least`. Bytes after the
+/// first such one, and those that are not ASCII, may have it set too.
+@inline(always)
+@overflow(wrap)
+priv fn below_any(word: u64, least: u64) -> u64 { word - least * 0x0101_0101_0101_0101 }
+
+@inline(always)
+priv fn wide_bit(kind: u8) -> u64 { (kind & 2).to_u64() << 25 }
+
+/// Decodes the character in the low bytes of `word`. Returns its scalar, kind and length. The kind
+/// is zero when the bytes are malformed.
+@inline(always)
+@overflow(wrap)
+priv fn utf8_decode(word: u64) -> (u32, u8, u64) {
+    let (c, kind, length) = utf8_read(word)
+    let ends = HIGH_BITS & ~(word & ~(word << 1))
+    ends &= ends - 1
+    (c, if ends.trailing_zeros() >> 3 == length { kind } else { 0 }, length)
+}
+
+/// `utf8_decode` for a caller that checks the number of continuation bytes itself.
+@inline(always)
+@overflow(wrap)
+priv fn utf8_read(word: u64) -> (u32, u8, u64) {
+    let w = (word & 0xFFFF_FFFF).to_u32()
+    let shape = ((w >> 1) & 0x7C).to_u64()
+    let c = ((w & UTF8_SHAPES[shape + 1]) << 18) | ((w & 0x3F00) << 4) | ((w >> 10) & 0xFC0) | ((w >> 24) & 0x3F)
+    c = c >> UTF8_SHAPES[shape + 2]
+    (c, if c >= UTF8_SHAPES[shape + 3] { unicode_kind(c) } else { 0 }, UTF8_SHAPES[shape].to_u64())
+}
+
+/// Whether nothing before the cursor can join a plain character printed now.
+@inline
+@overflow(wrap)
+priv fn cursor_after_closed(t: Terminal) -> bool {
+    if t.modes & MODE_CLUSTERS == 0 { return true }
+    let x = t.screen.x
+    if !t.screen.pending_wrap {
+        if x == 0 { return true }
+        x -= 1
+    }
+    let cell = cell_at(t.screen, x, t.screen.y)
+    if cell & CELL_WIDTH == WIDTH_TAIL && x > 0 { cell = cell_at(t.screen, x - 1, t.screen.y) }
+    let at = cell & CELL_PAYLOAD
+    if cell & CELL_TAG == 0 { return is_closed(break_class(unicode_props(at.to_u32()))) }
+    if cell & CELL_TAG != TAG_CLUSTER { return true }
+    for c in t.cluster(cell) {
+        if !is_closed(break_class(unicode_props(c))) { return false }
+    }
+    true
+}

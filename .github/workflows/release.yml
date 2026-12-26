@@ -1,0 +1,201 @@
+# A pushed tag vX.Y.Z is checked like every commit, then built into a draft release. Publishing the draft and
+# the npm package stays with a person, see "Making a release" in CONTRIBUTING.md.
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: "0.0.25"
+
+jobs:
+  version:
+    name: The tag names the version of the sources
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Compare the tag with the header, the npm package and the change log
+        run: |
+          set -eu
+          version="${GITHUB_REF_NAME#v}"
+          part() { sed -n "s/^#define TSVT_VERSION_$1 \([0-9]*\).*/\1/p" blood/capi/c/tsvt.h; }
+          test "$(part MAJOR).$(part MINOR).$(part PATCH)" = "$version"
+          test "$(jq -r .version packages/terminal/package.json)" = "$version"
+          grep -qF "## [$version]" blood/CHANGELOG.md
+          grep -qF "## [$version]" packages/terminal/CHANGELOG.md
+          grep -qF "\"TermSplit($version)\"" blood/wasm/js/termsplit_vt_wasm.js
+
+  checks:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  compile:
+    name: Compile the C library
+    needs: version
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          set -eu
+          archive="blood-${BLOOD_VERSION}-macos-arm64.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
+          curl -fsSL "$base/$archive" -o "$RUNNER_TEMP/$archive"
+          (cd "$RUNNER_TEMP" && echo "d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566  $archive" | shasum -a 256 -c -)
+          mkdir -p "$HOME/.local/blood"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$HOME/.local/blood"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+
+      - name: Install LLVM 22
+        run: brew install llvm@22
+
+      - name: Compile for every target
+        env:
+          BLOOD_LLVM_BIN: /opt/homebrew/opt/llvm@22/bin
+        run: |
+          (cd blood && blood pkg fetch)
+          blood/capi/c/release.sh out compile
+          # An uploaded folder would lose its links and modes.
+          tar -cf work.tar -C out work
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: compiled
+          path: work.tar
+          if-no-files-found: error
+          retention-days: 7
+
+  link:
+    name: Link and test the C library (${{ matrix.arch }}-linux)
+    needs: compile
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: compiled
+      - name: Link in containers
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          mkdir out
+          tar -xf work.tar -C out
+          blood/capi/c/release.sh out link "$ARCH-linux-gnu" "$ARCH-linux-musl"
+          tar -cf "linked-$ARCH.tar" -C out "work/$ARCH-linux-gnu/out" "work/$ARCH-linux-musl/out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: linked-${{ matrix.arch }}
+          path: linked-${{ matrix.arch }}.tar
+          if-no-files-found: error
+          retention-days: 7
+
+  pack:
+    name: Pack the archives
+    needs: link
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: "{compiled,linked-*}"
+          merge-multiple: true
+      - name: Pack, and try the macOS archive
+        run: |
+          set -eu
+          mkdir out
+          for file in work.tar linked-x86_64.tar linked-aarch64.tar; do tar -xf "$file" -C out; done
+          blood/capi/c/release.sh out pack
+          blood/capi/c/release-check.sh out/tsvt-*-aarch64-macos.tar.gz "$RUNNER_TEMP/try" \
+            blood/capi/c/examples/first_steps.expected.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: archives
+          path: |
+            out/*.tar.gz
+            out/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+
+  try:
+    name: Try the Linux archives (${{ matrix.arch }})
+    needs: pack
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: archives
+          path: files
+      - name: Build and run the first program with each
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -eu
+          expected=blood/capi/c/examples/first_steps.expected.txt
+          blood/capi/c/release-check.sh files/tsvt-*-"$ARCH"-linux-gnu.tar.gz "$RUNNER_TEMP/gnu" "$expected"
+          image="$(sed -n "s/^MUSL_${ARCH^^}=//p" blood/capi/c/release.sh)"
+          docker run --rm -v "$PWD:/repo:ro" -w /repo "$image" sh -c "set -e
+            apk add --no-cache bash gcc musl-dev pkgconf > /dev/null
+            bash blood/capi/c/release-check.sh files/tsvt-*-$ARCH-linux-musl.tar.gz /tmp/musl $expected"
+
+  draft:
+    name: Draft the release
+    needs: [checks, pack, try]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: "{archives,npm-package}"
+          path: files
+          merge-multiple: true
+      - name: Create the draft with the entry of the change log
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          (cd files && sha256sum -c SHA256SUMS && sha256sum termsplit-terminal-*.tgz >> SHA256SUMS)
+          version="${GITHUB_REF_NAME#v}"
+          awk -v head="## [$version]" 'index($0, "## [") == 1 { on = index($0, head) == 1; next } on' \
+            blood/CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" files/* --draft --verify-tag \
+            --title "TermSplit VT $version" --notes-file notes.md

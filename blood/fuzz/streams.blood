@@ -1,0 +1,302 @@
+/// Hostile streams: each one writes a setup (screens of text, images and placements) and then a
+/// unit many times. A stream is a row of the table in `stream_spec`; a named target is `target NAME N`
+/// with N units. Every stream has a time limit per byte of its own (see `Stream.budget`).
+namespace tsvt_fuzz
+
+/// One hostile stream.
+priv struct Stream {
+    /// Screens written first, in order (see `fill_bytes`).
+    fills: Vec<u64>
+    /// Text written after the fills.
+    extra: str
+    /// The text that is repeated, unless `gen` names a unit that depends on its index.
+    unit: str
+    /// Unit made by `gen_unit`, or zero for the fixed `unit`.
+    gen: u64
+    /// Nanoseconds per byte that the writes of the stream may take.
+    budget: u64
+}
+
+/// Writes the screen of a fill code: 1 history of 1,200 lines, 2 a full screen of text, 3 a full
+/// screen of wide characters, 4 a screen with a color on each cell, 5 a screen of cells with marks,
+/// 6 4,096 images, 7 a 320x96 image with 4,096 placements, 8 and 9 a 3,000 x 3,000 and an 8,000 x
+/// 8,000 image that inflate from a small compressed stream, 10 4,096 images with a placement each.
+priv fn fill_bytes(mut out: std.bytes.Bytes, code: u64) {
+    if code == 1 {
+        for i in 0..1200 { out.push_str("line ${i}\r\n") }
+    } else if code == 2 {
+        out.push_str("\x1b[H")
+        for y in 0..24 {
+            if y != 0 { out.push_str("\r\n") }
+            for _ in 0..80 { out.push_byte('x') }
+        }
+    } else if code == 3 {
+        out.push_str("\x1b[H")
+        for y in 0..24 {
+            if y != 0 { out.push_str("\r\n") }
+            for _ in 0..40 { out.push_str("\u{6f22}") }
+        }
+    } else if code == 4 {
+        out.push_str("\x1b[H")
+        for i in 0..1920 { out.push_str("\x1b[38;2;${(i >> 16) & 255};${(i >> 8) & 255};${i & 255}mx") }
+    } else if code == 5 {
+        out.push_str("\x1b[H")
+        for _ in 0..1920 { out.push_str("e\u{301}") }
+    } else if code == 6 || code == 10 {
+        for i in 0..4096 {
+            out.push_str("\x1b_Ga=t,q=2,f=24,s=1,v=1,i=${i + 1};AQID\x1b\\")
+            if code == 10 { out.push_str("\x1b_Ga=p,q=2,i=${i + 1},p=1,c=1,r=1,C=1;\x1b\\") }
+        }
+    } else if code == 7 {
+        big_image(mut out, "t", 1, 320, 96)
+        for i in 0..4096 {
+            out.push_str("\x1b[${1 + i % 24};${1 + i % 80}H\x1b_Ga=p,q=2,i=1,p=${i + 1},c=1,r=1,C=1;\x1b\\")
+        }
+    } else if code == 8 {
+        big_image(mut out, "t", 1, 3000, 3000)
+    } else if code == 9 {
+        big_image(mut out, "t", 1, 8000, 8000)
+    }
+}
+
+/// Kitty graphics command that sends a `w` x `h` RGBA image of one repeated pixel as zlib data,
+/// in 4096-byte chunks. `verb` is the action letter (`t` transmits, `q` queries).
+priv fn big_image(mut out: std.bytes.Bytes, verb: str, id: u64, w: u64, h: u64) {
+    let pixel: [u8] = b"\x10\x20\x30\x40"
+    let data = zlib_repeat(pixel, w * h * 4)
+    let text = base64(data.view_of())
+    let view = text.view_of()
+    let at: u64 = 0
+    let k: u64 = 0
+    while at < view.len() {
+        let end = std.num.min(at + 4096, view.len())
+        let more: u64 = if end < view.len() { 1 } else { 0 }
+        if k == 0 {
+            out.push_str("\x1b_Ga=$verb,q=2,f=32,o=z,i=$id,s=$w,v=$h,m=$more;")
+        } else {
+            out.push_str("\x1b_Gq=2,m=$more;")
+        }
+        out.push_bytes(view[at..end])
+        out.push_str("\x1b\\")
+        at = end
+        k += 1
+    }
+}
+
+/// The unit of a stream that depends on the index `i` of its repeat (see `Stream.gen`).
+priv fn gen_unit(mut out: std.bytes.Bytes, gen: u64, i: u64) {
+    if gen == 7 {
+        out.push_str("\x1b[38;2;${(i >> 16) & 255};${(i >> 8) & 255};${i & 255}mx")
+    } else if gen == 8 {
+        out.push_str("\x1b]8;;u${i}\x07x")
+    } else if gen == 9 {
+        out.push_str("\x1b]8;id=${i};u\x07x")
+    } else if gen == 10 {
+        out.push_str("\x1b_Ga=t,q=2,f=24,s=1,v=1,I=${i + 1};AQID\x1b\\")
+    } else if gen == 11 {
+        out.push_str("\x1b_Ga=t,q=2,f=24,s=1,v=1,i=${i + 1};AQID\x1b\\")
+    } else if gen == 12 {
+        big_image(mut out, "t", 1, 3000, 3000)
+    } else if gen == 13 {
+        big_image(mut out, "q", 1, 3000, 3000)
+    } else if gen == 14 {
+        let raw: [u8] = b"\xe2\x82"
+        out.push_bytes(raw)
+    } else if gen == 15 {
+        let raw: [u8] = b"\xff"
+        out.push_bytes(raw)
+    }
+}
+
+/// Pushes the buffer as a write step once it holds 64 KiB, and returns the buffer to fill next.
+priv fn push_flush(mut steps: Vec<Step>, move buf: std.bytes.Bytes) -> std.bytes.Bytes {
+    if buf.len() >= 65536 {
+        steps.push(Step.Write(std.bytes.Bytes.into_vec(move buf)))
+        return std.bytes.Bytes.new()
+    }
+    buf
+}
+
+/// The plan of a stream with `n` repeats of its unit. The setup is written before the budget starts.
+priv fn stream_plan(s: Stream, n: u64) -> Plan {
+    let steps: Vec<Step> = []
+    let setup = std.bytes.Bytes.new()
+    for code in s.fills { fill_bytes(mut setup, code) }
+    setup.push_str(s.extra)
+    if setup.len() != 0 { steps.push(Step.Write(std.bytes.Bytes.into_vec(move setup))) }
+    steps.push(Step.Budget(s.budget))
+    let once = std.bytes.Bytes.new()
+    if s.gen >= 12 { gen_unit(mut once, s.gen, 0) }
+    let buf = std.bytes.Bytes.new()
+    for i in 0..n {
+        if s.gen == 0 {
+            buf.push_str(s.unit)
+        } else if s.gen < 12 {
+            gen_unit(mut buf, s.gen, i)
+        } else {
+            buf.push_bytes(once.view_of())
+        }
+        buf = push_flush(mut steps, move buf)
+    }
+    if buf.len() != 0 { steps.push(Step.Write(std.bytes.Bytes.into_vec(move buf))) }
+    Plan { setup: Setup { cols: 80, rows: 24, scrollback: 1000, graphics: 320000000, events: true }, steps }
+}
+
+/// The stream named `name`, or none.
+priv fn stream_spec(name: str) -> Option<Stream> {
+    match name {
+        "text" => .Some(Stream { fills: [], extra: "", unit: "the quick brown fox jumps over the lazy dog ", gen: 0, budget: 100 }),
+        "lf" => .Some(Stream { fills: [], extra: "", unit: "\x0a", gen: 0, budget: 222 }),
+        "lf_with_history_full" => .Some(Stream { fills: [1], extra: "", unit: "\x0a", gen: 0, budget: 217 }),
+        "cr_lf_x" => .Some(Stream { fills: [], extra: "", unit: "x\x0d\x0a", gen: 0, budget: 100 }),
+        "nul" => .Some(Stream { fills: [], extra: "", unit: "\x00", gen: 0, budget: 100 }),
+        "esc" => .Some(Stream { fills: [], extra: "", unit: "\x1b", gen: 0, budget: 100 }),
+        "csi_open" => .Some(Stream { fills: [], extra: "", unit: "\x1b[", gen: 0, budget: 100 }),
+        "bell" => .Some(Stream { fills: [], extra: "", unit: "\x07", gen: 0, budget: 166 }),
+        "tab" => .Some(Stream { fills: [], extra: "", unit: "\x09", gen: 0, budget: 100 }),
+        "tab_many" => .Some(Stream { fills: [], extra: "", unit: "\x1b[65535I\x0d", gen: 0, budget: 100 }),
+        "back_tab_many" => .Some(Stream { fills: [], extra: "\x1b[999C", unit: "\x1b[65535Z", gen: 0, budget: 100 }),
+        "decaln" => .Some(Stream { fills: [], extra: "", unit: "\x1b#8", gen: 0, budget: 711 }),
+        "ris" => .Some(Stream { fills: [], extra: "", unit: "\x1bc", gen: 0, budget: 359 }),
+        "ris_full" => .Some(Stream { fills: [], extra: "", unit: "\x1b[Hxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\x0d\x0axxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\x0d\x0axxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\x0d\x0axxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\x0d\x0axxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\x0d\x0axxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\x0d\x0axxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\x0d\x0axxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\x0d\x0axxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\x0d\x0axxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\x0d\x0axxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\x0d\x0axxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\x0d\x0axxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\x0d\x0axxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\x0d\x0axxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\x0d\x0axxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\x0d\x0axxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\x0d\x0axxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\x0d\x0axxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\x0d\x0axxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\x0d\x0axxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\x0d\x0axxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\x0d\x0axxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\x0d\x0axxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\x1bc", gen: 0, budget: 100 }),
+        "decstr" => .Some(Stream { fills: [], extra: "", unit: "\x1b[!p", gen: 0, budget: 100 }),
+        "erase_screen" => .Some(Stream { fills: [], extra: "", unit: "\x1b[2J", gen: 0, budget: 100 }),
+        "erase_screen_full" => .Some(Stream { fills: [], extra: "", unit: "\x1b[2Jx", gen: 0, budget: 100 }),
+        "erase_scrollback" => .Some(Stream { fills: [], extra: "", unit: "\x1b[3J", gen: 0, budget: 100 }),
+        "erase_to_end" => .Some(Stream { fills: [], extra: "", unit: "\x1b[H\x1b[J", gen: 0, budget: 100 }),
+        "ed_22" => .Some(Stream { fills: [], extra: "", unit: "x\x1b[22J", gen: 0, budget: 100 }),
+        "alt_screen" => .Some(Stream { fills: [], extra: "", unit: "\x1b[?1049h\x1b[?1049l", gen: 0, budget: 100 }),
+        "alt_screen_full" => .Some(Stream { fills: [2], extra: "", unit: "\x1b[?47h\x1b[?47l", gen: 0, budget: 100 }),
+        "80_132" => .Some(Stream { fills: [], extra: "\x1b[?40h", unit: "\x1b[?3h\x1b[?3l", gen: 0, budget: 26290 }),
+        "scroll_up_max" => .Some(Stream { fills: [2], extra: "", unit: "\x1b[65535S", gen: 0, budget: 116 }),
+        "scroll_up_max_x" => .Some(Stream { fills: [], extra: "", unit: "x\x1b[65535S", gen: 0, budget: 100 }),
+        "scroll_down_max" => .Some(Stream { fills: [2], extra: "", unit: "\x1b[65535T", gen: 0, budget: 100 }),
+        "scroll_up_1" => .Some(Stream { fills: [2], extra: "", unit: "\x1b[S", gen: 0, budget: 100 }),
+        "scroll_down_1" => .Some(Stream { fills: [2], extra: "", unit: "\x1b[T", gen: 0, budget: 100 }),
+        "insert_line" => .Some(Stream { fills: [2], extra: "\x1b[H", unit: "\x1b[L", gen: 0, budget: 100 }),
+        "delete_line" => .Some(Stream { fills: [2], extra: "\x1b[H", unit: "\x1b[M", gen: 0, budget: 100 }),
+        "insert_max" => .Some(Stream { fills: [2], extra: "\x1b[H", unit: "\x1b[65535@", gen: 0, budget: 100 }),
+        "insert_1" => .Some(Stream { fills: [2], extra: "\x1b[H", unit: "\x1b[@", gen: 0, budget: 100 }),
+        "delete_1" => .Some(Stream { fills: [2], extra: "\x1b[H", unit: "\x1b[P", gen: 0, budget: 100 }),
+        "delete_max" => .Some(Stream { fills: [2], extra: "\x1b[H", unit: "\x1b[65535P", gen: 0, budget: 100 }),
+        "insert_1_wide" => .Some(Stream { fills: [3], extra: "\x1b[H", unit: "\x1b[@", gen: 0, budget: 100 }),
+        "insert_1_colors" => .Some(Stream { fills: [4], extra: "\x1b[H", unit: "\x1b[@", gen: 0, budget: 100 }),
+        "insert_line_colors" => .Some(Stream { fills: [4], extra: "\x1b[H", unit: "\x1b[L", gen: 0, budget: 100 }),
+        "reverse_index" => .Some(Stream { fills: [2], extra: "\x1b[H", unit: "\x1bM", gen: 0, budget: 141 }),
+        "reverse_index_colors" => .Some(Stream { fills: [4], extra: "\x1b[H", unit: "\x1bM", gen: 0, budget: 140 }),
+        "side_margins_index" => .Some(Stream { fills: [2], extra: "\x1b[?69h\x1b[2;79s\x1b[24;5H", unit: "\x0a", gen: 0, budget: 9391 }),
+        "side_margins_reverse" => .Some(Stream { fills: [2], extra: "\x1b[?69h\x1b[2;79s\x1b[H", unit: "\x1bM", gen: 0, budget: 100 }),
+        "side_margins_insert_column" => .Some(Stream { fills: [2], extra: "\x1b[?69h\x1b[2;79s\x1b[2;5H", unit: "\x1b['}", gen: 0, budget: 846 }),
+        "side_margins_delete_column" => .Some(Stream { fills: [2], extra: "\x1b[?69h\x1b[2;79s\x1b[2;5H", unit: "\x1b['~", gen: 0, budget: 5696 }),
+        "side_margins_wide" => .Some(Stream { fills: [3], extra: "\x1b[?69h\x1b[2;79s\x1b[24;5H", unit: "\x0a", gen: 0, budget: 21413 }),
+        "insert_mode" => .Some(Stream { fills: [2], extra: "\x1b[4h\x1b[H", unit: "x\x0d", gen: 0, budget: 117 }),
+        "insert_mode_wide" => .Some(Stream { fills: [3], extra: "\x1b[4h\x1b[H", unit: "\u{6f22}\x0d", gen: 0, budget: 100 }),
+        "repeat_max" => .Some(Stream { fills: [], extra: "", unit: "x\x1b[65535b", gen: 0, budget: 113423 }),
+        "repeat_max_insert" => .Some(Stream { fills: [], extra: "\x1b[4h", unit: "x\x1b[65535b", gen: 0, budget: 147234 }),
+        "repeat_max_wide_insert" => .Some(Stream { fills: [], extra: "\x1b[4h", unit: "\u{6f22}\x1b[65535b", gen: 0, budget: 150999 }),
+        "repeat_max_no_wrap" => .Some(Stream { fills: [], extra: "\x1b[?7l", unit: "x\x1b[65535b", gen: 0, budget: 45491 }),
+        "repeat_max_wide_no_wrap" => .Some(Stream { fills: [], extra: "\x1b[?7l", unit: "\u{6f22}\x1b[65535b", gen: 0, budget: 20183 }),
+        "repeat_max_margins" => .Some(Stream { fills: [], extra: "\x1b[?69h\x1b[2;9s\x1b[H", unit: "x\x1b[65535b", gen: 0, budget: 32804 }),
+        "repeat_max_wide_margins" => .Some(Stream { fills: [], extra: "\x1b[?69h\x1b[2;9s\x1b[1;3H", unit: "\u{6f22}\x1b[65535b", gen: 0, budget: 89345 }),
+        "repeat_max_line_drawing" => .Some(Stream { fills: [], extra: "\x1b(0", unit: "x\x1b[65535b", gen: 0, budget: 73891 }),
+        "repeat_max_flags" => .Some(Stream { fills: [], extra: "\x1b[?2027h", unit: "\u{1f1e9}\x1b[65535b", gen: 0, budget: 439637 }),
+        "repeat_max_wide" => .Some(Stream { fills: [], extra: "", unit: "\u{6f22}\x1b[65535b", gen: 0, budget: 613344 }),
+        "repeat_max_marks" => .Some(Stream { fills: [], extra: "", unit: "e\u{301}\x1b[65535b", gen: 0, budget: 79943 }),
+        "erase_chars" => .Some(Stream { fills: [2], extra: "\x1b[H", unit: "\x1b[65535X", gen: 0, budget: 100 }),
+        "fill_rect" => .Some(Stream { fills: [], extra: "", unit: "\x1b[88;;;;$$x", gen: 0, budget: 636 }),
+        "fill_rect_colors" => .Some(Stream { fills: [], extra: "", unit: "\x1b[88;;;;$$x\x1b[89;;;;$$x", gen: 0, budget: 481 }),
+        "erase_rect" => .Some(Stream { fills: [2], extra: "", unit: "\x1b[$$z", gen: 0, budget: 254 }),
+        "erase_rect_selective" => .Some(Stream { fills: [2], extra: "", unit: "\x1b[$${", gen: 0, budget: 67567 }),
+        "copy_rect" => .Some(Stream { fills: [2], extra: "", unit: "\x1b[;;;;;2;2$$v", gen: 0, budget: 48751 }),
+        "copy_rect_colors" => .Some(Stream { fills: [4], extra: "", unit: "\x1b[;;;;;2;2$$v", gen: 0, budget: 59526 }),
+        "copy_rect_marks" => .Some(Stream { fills: [5], extra: "", unit: "\x1b[;;;;;2;2$$v", gen: 0, budget: 32391 }),
+        "copy_rect_wide" => .Some(Stream { fills: [3], extra: "", unit: "\x1b[;;;;;2;3$$v", gen: 0, budget: 37699 }),
+        "change_rect" => .Some(Stream { fills: [2], extra: "", unit: "\x1b[;;;;1$$r\x1b[;;;;22$$r", gen: 0, budget: 38753 }),
+        "reverse_rect" => .Some(Stream { fills: [2], extra: "", unit: "\x1b[;;;;1$$t", gen: 0, budget: 29636 }),
+        "reverse_rect_colors" => .Some(Stream { fills: [4], extra: "", unit: "\x1b[;;;;1;4;5;7;8$$t\x1b[;;;;1$$t\x1b[;;;;4$$t", gen: 0, budget: 153379 }),
+        "erase_selective" => .Some(Stream { fills: [2], extra: "", unit: "\x1b[?2J", gen: 0, budget: 101 }),
+        "erase_selective_colors" => .Some(Stream { fills: [4], extra: "", unit: "\x1b[?2J", gen: 0, budget: 31029 }),
+        "cursor_pos" => .Some(Stream { fills: [], extra: "", unit: "\x1b[H", gen: 0, budget: 100 }),
+        "mode_set" => .Some(Stream { fills: [], extra: "", unit: "\x1b[?1h", gen: 0, budget: 100 }),
+        "mode_many" => .Some(Stream { fills: [], extra: "", unit: "\x1b[?1;3;5;6;7;12;25;45;47;66;69;1000;1002;1003;1004;1005;1006;1007;1015;1016;2004h", gen: 0, budget: 100 }),
+        "sgr_reset" => .Some(Stream { fills: [], extra: "", unit: "\x1b[m", gen: 0, budget: 100 }),
+        "sgr_rgb" => .Some(Stream { fills: [], extra: "", unit: "\x1b[38;2;1;2;3m", gen: 0, budget: 100 }),
+        "sgr_rgb_x" => .Some(Stream { fills: [], extra: "", unit: "", gen: 7, budget: 100 }),
+        "marks_on_a_cell" => .Some(Stream { fills: [], extra: "e", unit: "\u{301}", gen: 0, budget: 154 }),
+        "marks_on_cells" => .Some(Stream { fills: [], extra: "", unit: "e\u{301}", gen: 0, budget: 149 }),
+        "zwj" => .Some(Stream { fills: [], extra: "", unit: "\u{1f468}\u{200d}", gen: 0, budget: 100 }),
+        "flags" => .Some(Stream { fills: [], extra: "", unit: "\u{1f1e9}", gen: 0, budget: 100 }),
+        "bad_utf8" => .Some(Stream { fills: [], extra: "", unit: "", gen: 14, budget: 145 }),
+        "bad_utf8_2" => .Some(Stream { fills: [], extra: "", unit: "", gen: 15, budget: 323 }),
+        "c1_as_utf8" => .Some(Stream { fills: [], extra: "", unit: "\u{9b}", gen: 0, budget: 113 }),
+        "link_new" => .Some(Stream { fills: [], extra: "", unit: "", gen: 8, budget: 100 }),
+        "link_same" => .Some(Stream { fills: [], extra: "", unit: "\x1b]8;;u\x07x", gen: 0, budget: 100 }),
+        "link_id" => .Some(Stream { fills: [], extra: "", unit: "", gen: 9, budget: 734 }),
+        "title" => .Some(Stream { fills: [], extra: "", unit: "\x1b]2;t\x07", gen: 0, budget: 134 }),
+        "title_long" => .Some(Stream { fills: [], extra: "", unit: "\x1b]2;tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\x07", gen: 0, budget: 100 }),
+        "title_stack_stream" => .Some(Stream { fills: [], extra: "\x1b]2;tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\x07", unit: "\x1b[22t\x1b[23t", gen: 0, budget: 100 }),
+        "directory" => .Some(Stream { fills: [], extra: "", unit: "\x1b]7;file:///a\x07", gen: 0, budget: 100 }),
+        "color_query" => .Some(Stream { fills: [], extra: "", unit: "\x1b]10;?\x07", gen: 0, budget: 100 }),
+        "palette_query" => .Some(Stream { fills: [], extra: "", unit: "\x1b]4;1;?\x07", gen: 0, budget: 100 }),
+        "palette_set" => .Some(Stream { fills: [], extra: "", unit: "\x1b]4;1;#123456\x07", gen: 0, budget: 100 }),
+        "palette_set_x" => .Some(Stream { fills: [2], extra: "", unit: "\x1b]4;1;#123456\x07\x1b]4;1;#654321\x07", gen: 0, budget: 100 }),
+        "palette_reset" => .Some(Stream { fills: [], extra: "", unit: "\x1b]104\x07", gen: 0, budget: 100 }),
+        "color_reset" => .Some(Stream { fills: [], extra: "", unit: "\x1b]110\x07", gen: 0, budget: 113 }),
+        "palette_many" => .Some(Stream { fills: [], extra: "", unit: "\x1b]4;0;?;1;?;2;?;3;?;4;?;5;?;6;?;7;?;8;?;9;?;10;?;11;?;12;?;13;?;14;?;15;?;16;?;17;?;18;?;19;?;20;?;21;?;22;?;23;?;24;?;25;?;26;?;27;?;28;?;29;?;30;?;31;?;32;?;33;?;34;?;35;?;36;?;37;?;38;?;39;?;40;?;41;?;42;?;43;?;44;?;45;?;46;?;47;?;48;?;49;?;50;?;51;?;52;?;53;?;54;?;55;?;56;?;57;?;58;?;59;?;60;?;61;?;62;?;63;?;64;?;65;?;66;?;67;?;68;?;69;?;70;?;71;?;72;?;73;?;74;?;75;?;76;?;77;?;78;?;79;?;80;?;81;?;82;?;83;?;84;?;85;?;86;?;87;?;88;?;89;?;90;?;91;?;92;?;93;?;94;?;95;?;96;?;97;?;98;?;99;?;100;?;101;?;102;?;103;?;104;?;105;?;106;?;107;?;108;?;109;?;110;?;111;?;112;?;113;?;114;?;115;?;116;?;117;?;118;?;119;?;120;?;121;?;122;?;123;?;124;?;125;?;126;?;127;?;128;?;129;?;130;?;131;?;132;?;133;?;134;?;135;?;136;?;137;?;138;?;139;?;140;?;141;?;142;?;143;?;144;?;145;?;146;?;147;?;148;?;149;?;150;?;151;?;152;?;153;?;154;?;155;?;156;?;157;?;158;?;159;?;160;?;161;?;162;?;163;?;164;?;165;?;166;?;167;?;168;?;169;?;170;?;171;?;172;?;173;?;174;?;175;?;176;?;177;?;178;?;179;?;180;?;181;?;182;?;183;?;184;?;185;?;186;?;187;?;188;?;189;?;190;?;191;?;192;?;193;?;194;?;195;?;196;?;197;?;198;?;199;?;200;?;201;?;202;?;203;?;204;?;205;?;206;?;207;?;208;?;209;?;210;?;211;?;212;?;213;?;214;?;215;?;216;?;217;?;218;?;219;?;220;?;221;?;222;?;223;?;224;?;225;?;226;?;227;?;228;?;229;?;230;?;231;?;232;?;233;?;234;?;235;?;236;?;237;?;238;?;239;?;240;?;241;?;242;?;243;?;244;?;245;?;246;?;247;?;248;?;249;?;250;?;251;?;252;?;253;?;254;?;255;?\x07", gen: 0, budget: 100 }),
+        "cursor_report" => .Some(Stream { fills: [], extra: "", unit: "\x1b[6n", gen: 0, budget: 100 }),
+        "attributes_report" => .Some(Stream { fills: [], extra: "", unit: "\x1b[c", gen: 0, budget: 100 }),
+        "mode_report" => .Some(Stream { fills: [], extra: "", unit: "\x1b[?1$$p", gen: 0, budget: 100 }),
+        "xtgettcap" => .Some(Stream { fills: [], extra: "", unit: "\x1bP+q544e\x1b\\", gen: 0, budget: 100 }),
+        "decrqss" => .Some(Stream { fills: [], extra: "", unit: "\x1bP$$qm\x1b\\", gen: 0, budget: 100 }),
+        "version" => .Some(Stream { fills: [], extra: "", unit: "\x1b[>q", gen: 0, budget: 100 }),
+        "size_report" => .Some(Stream { fills: [], extra: "", unit: "\x1b[18t", gen: 0, budget: 100 }),
+        "prompt" => .Some(Stream { fills: [], extra: "", unit: "\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07\x1b]133;D\x07", gen: 0, budget: 100 }),
+        "prompt_lines" => .Some(Stream { fills: [], extra: "", unit: "\x1b]133;A\x07\x0d\x0a", gen: 0, budget: 100 }),
+        "osc_open" => .Some(Stream { fills: [], extra: "\x1b]0;", unit: "x", gen: 0, budget: 100 }),
+        "dcs_open" => .Some(Stream { fills: [], extra: "\x1bP$$q", unit: "x", gen: 0, budget: 100 }),
+        "apc_open" => .Some(Stream { fills: [], extra: "\x1b_G", unit: "x", gen: 0, budget: 100 }),
+        "apc_unknown" => .Some(Stream { fills: [], extra: "\x1b_z", unit: "x", gen: 0, budget: 100 }),
+        "clipboard_open_stream" => .Some(Stream { fills: [], extra: "\x1b]52;c;", unit: "QUFB", gen: 0, budget: 100 }),
+        "kitty_keys" => .Some(Stream { fills: [], extra: "", unit: "\x1b[>1u", gen: 0, budget: 100 }),
+        "kitty_keys_pop" => .Some(Stream { fills: [], extra: "", unit: "\x1b[>1u\x1b[<9u", gen: 0, budget: 100 }),
+        "cursors_set" => .Some(Stream { fills: [], extra: "", unit: "\x1b[>1;4 q", gen: 0, budget: 8764 }),
+        "cursors_many" => .Some(Stream { fills: [], extra: "", unit: "\x1b[>1;2:1:1:2:2:3:3:4:4:5:5:6:6:7:7:8:8:9:9:10:10:11:11 q", gen: 0, budget: 100 }),
+        "cursors_query" => .Some(Stream { fills: [], extra: "\x1b[>1;2:1:1;2:2:2;2:3:3;2:4:4;2:5:5;2:6:6;2:7:7;2:8:8;2:9:9;2:10:10;2:11:11;2:12:12;2:13:13;2:14:14;2:15:15;2:16:16;2:17:17;2:18:18;2:19:19;2:20:20 q", unit: "\x1b[>100 q", gen: 0, budget: 100 }),
+        "image_by_number" => .Some(Stream { fills: [], extra: "", unit: "", gen: 10, budget: 18112 }),
+        "image_by_id" => .Some(Stream { fills: [], extra: "", unit: "", gen: 11, budget: 12916 }),
+        "image_same_id" => .Some(Stream { fills: [], extra: "", unit: "\x1b_Ga=t,q=2,f=24,s=1,v=1,i=1;AQID\x1b\\", gen: 0, budget: 100 }),
+        "image_shown" => .Some(Stream { fills: [], extra: "", unit: "\x1b_Ga=T,q=2,f=24,s=1,v=1;AQID\x1b\\", gen: 0, budget: 9529 }),
+        "image_by_number_after_many" => .Some(Stream { fills: [6], extra: "", unit: "\x1b_Ga=t,q=2,f=24,s=1,v=1,I=7;AQID\x1b\\", gen: 0, budget: 15903 }),
+        "image_inflate" => .Some(Stream { fills: [], extra: "", unit: "", gen: 12, budget: 179 }),
+        "image_query_inflate" => .Some(Stream { fills: [], extra: "", unit: "", gen: 13, budget: 100 }),
+        "compose_one_pixel" => .Some(Stream { fills: [8], extra: "\x1b_Ga=f,q=2,i=1,f=32,s=1,v=1;AAAAAA==\x1b\\", unit: "\x1b_Ga=c,q=2,i=1,r=1,c=2,w=1,h=1;\x1b\\", gen: 0, budget: 100 }),
+        "frame_edit_one_pixel" => .Some(Stream { fills: [8], extra: "\x1b_Ga=f,q=2,i=1,f=32,s=1,v=1;AAAAAA==\x1b\\", unit: "\x1b_Ga=f,q=2,i=1,r=2,f=32,s=1,v=1;AAAAAA==\x1b\\", gen: 0, budget: 100 }),
+        "frame_add_refused" => .Some(Stream { fills: [9], extra: "", unit: "\x1b_Ga=f,q=2,i=1,f=32,s=1,v=1;AAAAAA==\x1b\\", gen: 0, budget: 266 }),
+        "frame_add_delete" => .Some(Stream { fills: [8], extra: "", unit: "\x1b_Ga=f,q=2,i=1,f=32,s=1,v=1;AAAAAA==\x1b\\\x1b_Ga=d,d=f,i=1,r=2;\x1b\\", gen: 0, budget: 153374 }),
+        "frame_small_many" => .Some(Stream { fills: [], extra: "\x1b_Ga=t,q=2,f=24,s=1,v=1,i=1;AQID\x1b\\", unit: "\x1b_Ga=f,q=2,i=1,f=32,s=1,v=1;AAAAAA==\x1b\\", gen: 0, budget: 100 }),
+        "placements_lf" => .Some(Stream { fills: [7], extra: "\x1b[999H", unit: "\x0a", gen: 0, budget: 100 }),
+        "placements_lf_full_history" => .Some(Stream { fills: [7, 1], extra: "\x1b[999H", unit: "\x0a", gen: 0, budget: 100 }),
+        "placements_reverse_index" => .Some(Stream { fills: [7], extra: "\x1b[H", unit: "\x1bM", gen: 0, budget: 1803 }),
+        "placements_scroll_region" => .Some(Stream { fills: [7], extra: "\x1b[2;23r\x1b[23H", unit: "\x0a", gen: 0, budget: 128523 }),
+        "placements_replace" => .Some(Stream { fills: [7], extra: "", unit: "\x1b_Ga=p,q=2,i=1,p=9,C=1;\x1b\\", gen: 0, budget: 16069 }),
+        "placements_new_refused" => .Some(Stream { fills: [7], extra: "", unit: "\x1b_Ga=p,q=2,i=1,C=1;\x1b\\", gen: 0, budget: 37630 }),
+        "placements_delete_none" => .Some(Stream { fills: [7], extra: "", unit: "\x1b_Ga=d,d=z,z=5;\x1b\\", gen: 0, budget: 34097 }),
+        "placements_delete_cell_none" => .Some(Stream { fills: [7, 6], extra: "\x1b[H", unit: "\x1b_Ga=d,d=p,x=1,y=1;\x1b\\", gen: 0, budget: 100 }),
+        "placements_delete_cell_images" => .Some(Stream { fills: [10], extra: "\x1b[H", unit: "\x1b_Ga=d,d=p,x=9,y=9;\x1b\\", gen: 0, budget: 47033 }),
+        "placement_chain_add" => .Some(Stream { fills: [7], extra: "", unit: "\x1b_Ga=p,q=2,i=1,p=4096,P=1,Q=4095;\x1b\\", gen: 0, budget: 28102 }),
+        "placements_query" => .Some(Stream { fills: [7], extra: "", unit: "\x1b_Ga=p,q=2,i=77;\x1b\\", gen: 0, budget: 33675 }),
+        "placements_text" => .Some(Stream { fills: [7], extra: "\x1b[H", unit: "x", gen: 0, budget: 100 }),
+        "placements_erase" => .Some(Stream { fills: [7], extra: "\x1b[H", unit: "\x1b[K", gen: 0, budget: 100 }),
+        "placement_add_delete" => .Some(Stream { fills: [6], extra: "", unit: "\x1b_Ga=p,q=2,i=9,p=1;\x1b\\\x1b_Ga=d,d=i,i=9;\x1b\\", gen: 0, budget: 2008 }),
+        "placeholder" => .Some(Stream { fills: [], extra: "", unit: "\u{10eeee}\u{305}\u{305}", gen: 0, budget: 100 }),
+        "glyph_register" => .Some(Stream { fills: [], extra: "", unit: "\x1b_25a1;r;cp=e000;fmt=glyf;AAAA\x1b\\", gen: 0, budget: 111 }),
+        "glyph_query" => .Some(Stream { fills: [], extra: "", unit: "\x1b_25a1;q;cp=e000\x1b\\", gen: 0, budget: 100 }),
+        "clipboard_write" => .Some(Stream { fills: [], extra: "", unit: "\x1b]5522;type=write\x1b\\\x1b]5522;type=wdata\x1b\\", gen: 0, budget: 100 }),
+        "status_7501" => .Some(Stream { fills: [], extra: "", unit: "\x1b]7501;x\x07", gen: 0, budget: 100 }),
+        "progress" => .Some(Stream { fills: [], extra: "", unit: "\x1b]9;4;1;50\x07", gen: 0, budget: 100 }),
+        "notify" => .Some(Stream { fills: [], extra: "", unit: "\x1b]9;x\x07", gen: 0, budget: 115 }),
+        "drag" => .Some(Stream { fills: [], extra: "", unit: "\x1b]72;t=a;text/plain\x1b\\\x1b]72;t=A\x1b\\", gen: 0, budget: 100 }),
+        "sync" => .Some(Stream { fills: [], extra: "", unit: "\x1b[?2026h\x1b[?2026l", gen: 0, budget: 100 }),
+        _ => .None,
+    }
+}

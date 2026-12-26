@@ -1,0 +1,384 @@
+/// OSC (operating system command) payload parsing.
+///
+/// The caller collects the payload between the introducer and the terminator
+/// and parses it once the string ends. `osc_capture_limit` tells the caller how
+/// many payload bytes to keep; a payload longer than that limit parses to
+/// `OscCommand.None`.
+namespace tsvt
+
+/// Capacity of a fixed OSC capture in bytes.
+priv const OSC_MAX_FIXED_CAPTURE: u64 = 2048
+
+/// Capacity of an allocating OSC capture in bytes.
+priv const OSC_MAX_ALLOCATING_CAPTURE: u64 = 8388608
+
+/// Body limit of OSC 7501 (program status) and OSC 7577 (program resume).
+priv const OSC_PROGRAM_MAX_BODY: u64 = 4087
+
+/// Terminator of OSC 8 hyperlinks: a start with a URI, or the end of one.
+priv enum OscHyperlink {
+    /// Start a hyperlink. `id` is the last non-empty `id=` option.
+    Start { id: Option<std.bytes.Bytes>, uri: std.bytes.Bytes }
+    /// End the active hyperlink.
+    End
+}
+
+/// The two forms of OSC 104 and OSC 112 resets.
+@derive(Copy, Eq, Show)
+priv enum OscColorReset {
+    /// OSC 104 without a color list resets the palette.
+    Palette
+    /// OSC 112 resets the cursor color.
+    DynamicCursor
+}
+
+/// A parsed OSC command with the effects this engine implements.
+///
+/// Families not listed here (other ConEmu forms, OSC 66 and 99, OSC 3008, and the
+/// iTerm2 keys other than `CurrentDir` and `Copy`) are reported as `None`.
+priv enum OscCommand {
+    /// Nothing to apply: malformed, too long, or a family this engine does not handle.
+    None
+    /// OSC 0 and OSC 2: window title bytes, unchanged.
+    WindowTitle(std.bytes.Bytes)
+    /// OSC 1: icon name bytes, unchanged.
+    WindowIcon(std.bytes.Bytes)
+    /// OSC 22: pointer shape name.
+    MouseShape(std.bytes.Bytes)
+    /// OSC 7: working directory as sent.
+    ReportPwd(std.bytes.Bytes)
+    /// OSC 8.
+    Hyperlink(OscHyperlink)
+    /// OSC 777 `notify;title;body`.
+    RxvtNotification { title: std.bytes.Bytes, body: std.bytes.Bytes }
+    /// OSC 52: `kind` is the selector byte, `c` when omitted; `data` is still base64.
+    ClipboardContents { kind: u8, data: std.bytes.Bytes }
+    /// OSC 104 or OSC 112 with no color list.
+    ColorReset(OscColorReset)
+    /// OSC 4, 5, 10-19, 104 and 110-119, in request order. OSC 105 is not produced: the
+    /// prefix grammar cannot reach it.
+    ColorOperation { requests: Vec<OscColorRequest>, end: StringEnd }
+    /// OSC 21.
+    KittyColor { requests: Vec<OscKittyColorRequest>, end: StringEnd }
+    /// OSC 133, and OSC 9;12 as a fresh line that starts a new prompt.
+    SemanticPrompt(OscPrompt)
+    /// OSC 9;4. `state` is the wire value 0-4; `value` is the progress percentage, clamped to 100.
+    ProgressReport { state: u8, value: Option<u8> }
+    /// OSC 72 body after the number and separator, not parsed here.
+    KittyDnd { raw: std.bytes.Bytes, end: StringEnd }
+    /// OSC 5522 body after the number and separator, not parsed here.
+    KittyClipboard { raw: std.bytes.Bytes, end: StringEnd }
+    /// OSC 7501 body after the number and separator, not parsed here.
+    ProgramStatus { raw: std.bytes.Bytes, end: StringEnd }
+    /// OSC 7577 body after the number and separator, not parsed here.
+    ProgramResume { raw: std.bytes.Bytes, end: StringEnd }
+}
+
+/// Parses a canonical decimal prefix of at most four digits. Returns `u64.MAX`
+/// for anything else, so no prefix with leading zeros matches a command.
+priv fn osc_prefix_number(prefix: [u8]) -> u64 {
+    let n = prefix.len()
+    if n == 0 || n > 4 { return std.u64.MAX }
+    if n > 1 && prefix[0] == '0' { return std.u64.MAX }
+    let value: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let c = prefix[i]
+        if c < '0' || c > '9' { return std.u64.MAX }
+        value = value * 10 + (c - '0').to_u64()
+        i += 1
+    }
+    value
+}
+
+/// Body limit for the OSC number `n`, or 0 when `n` does not start a capture.
+///
+/// A body byte past the limit makes the sequence invalid. Commands whose
+/// parser appends a NUL sentinel to the capture lose one byte of body room.
+priv fn osc_body_limit_for_number(n: u64) -> u64 {
+    if n == 0 || n == 1 || n == 2 || n == 7 || n == 8 || n == 22 || n == 777 || n == 1337 {
+        OSC_MAX_FIXED_CAPTURE - 1
+    } else if n == 52 || n == 66 {
+        OSC_MAX_ALLOCATING_CAPTURE - 1
+    } else if n == 72 || n == 99 || n == 5522 {
+        OSC_MAX_ALLOCATING_CAPTURE
+    } else if n == 7501 || n == 7577 {
+        OSC_PROGRAM_MAX_BODY
+    } else if n == 4 || n == 5 || n == 9 || (n >= 10 && n <= 19) || n == 21 || n == 104
+        || (n >= 110 && n <= 119) || n == 133 || n == 3008 {
+        OSC_MAX_FIXED_CAPTURE
+    } else {
+        0
+    }
+}
+
+/// Most payload bytes worth keeping for a command, given the bytes seen so far.
+///
+/// `head` must contain at least the bytes up to the first `;`. Returns 0 when
+/// no `;` has been seen or when the command captures no body.
+priv fn osc_capture_limit(head: [u8]) -> u64 {
+    let i: u64 = 0
+    while i < head.len() {
+        if head[i] == ';' {
+            return osc_body_limit_for_number(osc_prefix_number(head[0..i]))
+        }
+        i += 1
+    }
+    0
+}
+
+/// Index of the first `;` in `s`, or `s.len()` when there is none.
+priv fn osc_find_semicolon(s: [u8]) -> u64 {
+    let i: u64 = 0
+    while i < s.len() {
+        if s[i] == ';' { return i }
+        i += 1
+    }
+    s.len()
+}
+
+/// Copies a byte slice into a new owned buffer.
+priv fn osc_bytes(src: [u8]) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(src.len())
+    out.push_bytes(src)
+    out
+}
+
+/// Range of the last non-empty `id=` option in OSC 8 options, if any.
+///
+/// Options are separated by `:` or NUL. A malformed option ends the scan.
+/// Mirrors the fixed-capture scanner, which treats NUL like `:`.
+priv fn osc_explicit_id(options: [u8]) -> Option<(u64, u64)> {
+    let n = options.len()
+    let id: Option<(u64, u64)> = .None
+    let start: u64 = 0
+    while start < n {
+        let end: u64 = n
+        let j = start + 1
+        while j < n {
+            if options[j] == 0 || options[j] == ':' {
+                end = j
+                break
+            }
+            j += 1
+        }
+        let eq: u64 = end
+        let k = start
+        while k < end {
+            if options[k] == '=' {
+                eq = k
+                break
+            }
+            k += 1
+        }
+        if eq == end { break }
+        let is_id = eq - start == 2 && options[start] == 'i' && options[start + 1] == 'd'
+        if is_id && eq + 1 < end {
+            id = .Some((eq + 1, end))
+        }
+        start = end + 1
+    }
+    id
+}
+
+/// OSC 8 body (after the number and separator): `params;uri`.
+priv fn osc_hyperlink(body: [u8]) -> OscCommand {
+    let semi = osc_find_semicolon(body)
+    if semi == body.len() { return OscCommand.None }
+    let options = body[0..semi]
+    let uri = body[semi + 1..body.len()]
+    let id = osc_explicit_id(options)
+    if uri.len() == 0 {
+        if id is .None { return OscCommand.Hyperlink(OscHyperlink.End) }
+        return OscCommand.None
+    }
+    let id_bytes: Option<std.bytes.Bytes> = .None
+    if id is .Some((from, to)) {
+        id_bytes = .Some(osc_bytes(options[from..to]))
+    }
+    OscCommand.Hyperlink(OscHyperlink.Start { id: id_bytes, uri: osc_bytes(uri) })
+}
+
+/// OSC 777 body: `notify;title;body`.
+priv fn osc_rxvt_notification(body: [u8]) -> OscCommand {
+    let ext_end = osc_find_semicolon(body)
+    if ext_end == body.len() { return OscCommand.None }
+    if !body[0..ext_end].eq(b"notify") { return OscCommand.None }
+    let title_start = ext_end + 1
+    let rest = body[title_start..body.len()]
+    let title_len = osc_find_semicolon(rest)
+    if title_len == rest.len() { return OscCommand.None }
+    let title_end = title_start + title_len
+    OscCommand.RxvtNotification {
+        title: osc_bytes(body[title_start..title_end]),
+        body: osc_bytes(body[title_end + 1..body.len()]),
+    }
+}
+
+/// OSC 52 body: `[kind;]data`. An omitted kind means `c`.
+priv fn osc_clipboard(body: [u8]) -> OscCommand {
+    if body.len() == 0 { return OscCommand.None }
+    if body[0] == ';' {
+        return OscCommand.ClipboardContents { kind: 'c', data: osc_bytes(body[1..body.len()]) }
+    }
+    // The answer to a query repeats the kind, so it has to be a character that can stand there.
+    if body.len() < 2 || body[1] != ';' || body[0] <= ' ' || body[0] > '~' { return OscCommand.None }
+    OscCommand.ClipboardContents { kind: body[0], data: osc_bytes(body[2..body.len()]) }
+}
+
+
+/// Notification text (OSC 9 without a recognized form). The NUL sentinel that the fixed
+/// capture appends must fit, so a body of the full capture size is rejected.
+priv fn osc_notify_text(body: [u8]) -> OscCommand {
+    if body.len() >= OSC_MAX_FIXED_CAPTURE { return OscCommand.None }
+    OscCommand.RxvtNotification { title: std.bytes.Bytes.new(), body: osc_bytes(body) }
+}
+
+/// OSC 9;9 working directory: the text after `9;9;`, under the same sentinel fence.
+priv fn osc_report_pwd_text(body: [u8]) -> OscCommand {
+    if body.len() >= OSC_MAX_FIXED_CAPTURE { return OscCommand.None }
+    OscCommand.ReportPwd(osc_bytes(body[2..body.len()]))
+}
+
+/// OSC 9;4 progress report. Set, error and pause states take an optional percentage;
+/// a malformed percentage leaves the value unset, and values above 100 clamp to 100.
+priv fn osc_progress(body: [u8]) -> OscCommand {
+    let n = body.len()
+    let state: u8 = match body[2] {
+        '0' => 0
+        '1' => 1
+        '2' => 2
+        '3' => 3
+        '4' => 4
+        _ => return osc_notify_text(body)
+    }
+    let value: Option<u8> = if state == 1 { .Some(0) } else { .None }
+    if (state == 1 || state == 2 || state == 4) && n >= 4 && body[3] == ';' {
+        value = match osc_decimal_u64_strict(body[4..n]) {
+            .Some(v) => .Some((if v > 100 { 100 } else { v }).to_u8())
+            .None => .None
+        }
+    }
+    OscCommand.ProgressReport { state: state, value: value }
+}
+
+/// OSC 9 (ConEmu and notification forms). Forms whose effect this engine does not implement
+/// return `None`; the rest of the notification fallback is plain text.
+priv fn osc_osc9(body: [u8]) -> OscCommand {
+    let n = body.len()
+    if n == 0 { return osc_notify_text(body) }
+    if body[0] == '1' && n >= 2 {
+        if body[1] == ';' { return OscCommand.None }
+        if body[1] == '0' && n == 2 { return OscCommand.None }
+        if body[1] == '0' && n >= 4 && body[2] == ';' {
+            if body[3] >= '0' && body[3] <= '3' { return OscCommand.None }
+            return osc_notify_text(body)
+        }
+        if body[1] == '1' && n >= 3 && body[2] == ';' { return OscCommand.None }
+        if body[1] == '2' {
+            return OscCommand.SemanticPrompt(osc_prompt_fresh_line_new())
+        }
+        return osc_notify_text(body)
+    }
+    if body[0] == '2' && n >= 2 && body[1] == ';' { return OscCommand.None }
+    if body[0] == '3' && n >= 2 && body[1] == ';' { return OscCommand.None }
+    if body[0] == '4' && n >= 3 && body[1] == ';' { return osc_progress(body) }
+    if body[0] == '5' { return OscCommand.None }
+    if (body[0] == '6' || body[0] == '7' || body[0] == '8') && n >= 2 && body[1] == ';' {
+        return OscCommand.None
+    }
+    if body[0] == '9' && n >= 2 && body[1] == ';' { return osc_report_pwd_text(body) }
+    osc_notify_text(body)
+}
+
+/// OSC 1337 `CurrentDir=` and `Copy=:` keys, ASCII case-insensitive. Other keys are ignored.
+priv fn osc_iterm2(body: [u8]) -> OscCommand {
+    let n = body.len()
+    let equals = osc_find_byte(body, 0, '=')
+    let key = body[0..equals]
+    if equals + 1 >= n { return OscCommand.None }
+    let value = body[equals + 1..n]
+    if osc_ascii_fold_eq(key, b"currentdir") {
+        return OscCommand.ReportPwd(osc_bytes(value))
+    }
+    if osc_ascii_fold_eq(key, b"copy") {
+        if value[0] != ':' { return OscCommand.None }
+        let data = value[1..value.len()]
+        if data.len() == 0 || data.eq(b"?") { return OscCommand.None }
+        return OscCommand.ClipboardContents { kind: 'c', data: osc_bytes(data) }
+    }
+    OscCommand.None
+}
+
+/// Whether `s` holds a C0 control byte.
+priv fn osc_has_c0(s: [u8]) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        if s[i] < 0x20 { return true }
+        i += 1
+    }
+    false
+}
+
+/// Copy of `payload` without its C0 control bytes. The VT string state drops these before
+/// capture, so they never reach a command.
+priv fn osc_without_c0(payload: [u8]) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(payload.len())
+    let i: u64 = 0
+    while i < payload.len() {
+        if payload[i] >= 0x20 { out.push_byte(payload[i]) }
+        i += 1
+    }
+    out
+}
+
+/// Parses one complete OSC payload (the bytes between the introducer and the terminator,
+/// including the command number and its `;`).
+///
+/// C0 control bytes are dropped first, as the VT string state does, so the limits of
+/// `osc_capture_limit` count the remaining bytes. `end` is recorded only in the raw
+/// forwarding and color variants. Payloads longer than the limit produce `OscCommand.None`.
+priv fn osc_parse(payload: [u8], end: StringEnd) -> OscCommand {
+    if osc_has_c0(payload) {
+        let clean: std.bytes.Bytes = osc_without_c0(payload)
+        return osc_parse_clean(clean.view_of(), end)
+    }
+    osc_parse_clean(payload, end)
+}
+
+/// `osc_parse` for a payload without C0 control bytes.
+priv fn osc_parse_clean(payload: [u8], end: StringEnd) -> OscCommand {
+    let semi = osc_find_semicolon(payload)
+    let number = osc_prefix_number(payload[0..semi])
+    if semi == payload.len() {
+        return osc_color_command(number, payload[semi..semi], end)
+    }
+    let body = payload[semi + 1..payload.len()]
+    let limit = osc_body_limit_for_number(number)
+    if limit == 0 || body.len() > limit { return OscCommand.None }
+    if number == 0 || number == 2 { return OscCommand.WindowTitle(osc_bytes(body)) }
+    if number == 1 { return OscCommand.WindowIcon(osc_bytes(body)) }
+    if number == 22 { return OscCommand.MouseShape(osc_bytes(body)) }
+    if number == 7 { return OscCommand.ReportPwd(osc_bytes(body)) }
+    if number == 8 { return osc_hyperlink(body) }
+    if number == 52 { return osc_clipboard(body) }
+    if number == 777 { return osc_rxvt_notification(body) }
+    if number == 9 { return osc_osc9(body) }
+    if number == 21 { return osc_kitty_color_command(body, end) }
+    if number == 133 { return osc_semantic_prompt(body) }
+    if number == 1337 { return osc_iterm2(body) }
+    if osc_is_color_number(number) { return osc_color_command(number, body, end) }
+    if number == 72 { return OscCommand.KittyDnd { raw: osc_bytes(body), end: end } }
+    if number == 5522 { return OscCommand.KittyClipboard { raw: osc_bytes(body), end: end } }
+    if number == 7501 { return OscCommand.ProgramStatus { raw: osc_bytes(body), end: end } }
+    if number == 7577 { return OscCommand.ProgramResume { raw: osc_bytes(body), end: end } }
+    OscCommand.None
+}
+
+/// OSC 133 body: the mark, or `None` when it is malformed.
+priv fn osc_semantic_prompt(body: [u8]) -> OscCommand {
+    match osc_prompt_parse(body) {
+        .Some(p) => OscCommand.SemanticPrompt(p)
+        .None => OscCommand.None
+    }
+}

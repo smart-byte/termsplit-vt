@@ -1,0 +1,4 @@
+hello, terminal
+中文
+row 0 has 24 columns, first is bold
+cursor at column 4, row 1

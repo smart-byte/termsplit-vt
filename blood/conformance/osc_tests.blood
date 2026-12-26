@@ -1,0 +1,25 @@
+/// Translated from Ghostty terminal/osc.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "osc: Parser end with CAN or SUB cancels the command" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]2;title\x18")
+    assert std.text.from_utf8_lossy(t.title()) == ""
+    feed(mut t, "\x1b]52;c;Zm9v\x1a")
+    assert events(mut t).len() == 0
+    feed(mut t, "\x1b]2;title\x07")
+    assert std.text.from_utf8_lossy(t.title()) == "title"
+    assert events(mut t).len() == 1
+}
+
+test "osc: Parser nextSlice matches per-byte parsing" {
+    let input = "\x1b]52;c;aGVsbG8=\x07"
+    for split in 0..input.len() + 1 {
+        let t = terminal(80, 24)
+        feed(mut t, input[0..split])
+        feed(mut t, input[split..input.len()])
+        let evs = events(mut t)
+        assert evs.len() == 1
+        assert evs[0] is .ClipboardText { kind: 99, text } && std.text.from_utf8_lossy(text.view_of()) == "hello"
+    }
+}

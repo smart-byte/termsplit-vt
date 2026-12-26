@@ -1,0 +1,104 @@
+/// Memory of hyperlinks: how much they may take, and what becomes of links beyond that.
+namespace tsvt
+
+/// Prints one cell with a link of its own whose target is `size` bytes long and ends with `n`.
+priv fn links_test_cell(mut t: Terminal, n: u64, size: u64) {
+    let number = "${n}"
+    let filler = test_repeat("x", size - number.len())
+    test_feed(mut t, "\x1b]8;;${filler}${number}\x1b\\a")
+}
+
+/// Whether the cell in front of the cursor has a link.
+priv fn links_test_linked(t: Terminal) -> bool { t.screen.pen.link != 0 }
+
+test "links take no more memory than allowed and the text stays" {
+    let t = Terminal.new(Config { cols: 40, rows: 4, scrollback_rows: 100 })
+    assert t.links.most == LINK_BYTES_MIN
+    let refused: u64 = 0
+    for n in 0..4000 {
+        links_test_cell(mut t, n, 1000)
+        assert t.links.bytes <= LINK_BYTES_MIN
+        if !links_test_linked(t) { refused += 1 }
+    }
+    assert refused > 2000 && refused < 3200
+    assert t.scrollback_rows() == 96
+    for index in 0..100u64 { assert test_row(t, index) == test_repeat("a", 40) }
+}
+
+test "links work again after rows with links are gone" {
+    let t = Terminal.new(Config { cols: 40, rows: 4, scrollback_rows: 100 })
+    for n in 0..2000 { links_test_cell(mut t, n, 1000) }
+    assert !links_test_linked(t)
+    test_feed(mut t, "\x1b]8;;\x1b\\\x1b[H\x1b[J\x1b[3J")
+    let tries: u64 = 0
+    while !links_test_linked(t) {
+        links_test_cell(mut t, tries, 1000)
+        tries += 1
+        assert tries < 1000
+    }
+}
+
+test "a link that is in use works when there is no room for another" {
+    let t = Terminal.new(Config { cols: 40, rows: 4, scrollback_rows: 100 })
+    test_feed(mut t, "\x1b]8;id=a;https://example.com\x1b\\a")
+    let known = t.screen.pen.link
+    for n in 0..2000 { links_test_cell(mut t, n, 1000) }
+    assert !links_test_linked(t)
+    let filler = test_repeat("x", 1000)
+    test_feed(mut t, "\x1b]8;id=b;${filler}\x1b\\")
+    assert !links_test_linked(t)
+    test_feed(mut t, "\x1b]8;id=a;https://example.com\x1b\\")
+    assert t.screen.pen.link == known
+}
+
+test "links of cells that are printed over leave room for new ones" {
+    let t = Terminal.new(Config { cols: 40, rows: 4, scrollback_rows: 100 })
+    for n in 0..4000 {
+        test_feed(mut t, "\x1b[H")
+        links_test_cell(mut t, n, 1000)
+        assert links_test_linked(t)
+        assert t.links.bytes <= LINK_BYTES_MIN
+    }
+}
+
+priv fn links_test_most(rows: u64, bytes: u64) -> u64 {
+    Terminal.new(Config { scrollback_rows: rows, scrollback_bytes: bytes }).links.most
+}
+
+test "the memory for links follows the limits of the scrollback" {
+    let any: u64 = 0xFFFF_FFFF_FFFF_FFFF
+    assert links_test_most(10_000, any) == 10_000 * LINK_BYTES_PER_ROW
+    assert links_test_most(10_000, 0x20_0000) == 0x20_0000
+    assert links_test_most(10_000, 1000) == LINK_BYTES_MIN
+    assert links_test_most(0, any) == LINK_BYTES_MIN
+    assert links_test_most(any, any) > any / 2
+}
+
+test "a reset and a snapshot keep count of the memory of links" {
+    let t = Terminal.new(Config { cols: 40, rows: 4, scrollback_rows: 5000 })
+    for n in 0..10 { links_test_cell(mut t, n, 1000) }
+    let bytes = t.links.bytes
+    assert bytes == 10 * (1000 + LINK_BYTES_BASE)
+    let data = std.bytes.Bytes.new()
+    t.snapshot(mut data)
+    test_feed(mut t, "\x1bc")
+    assert t.links.bytes == 0 && t.links.most == 5000 * LINK_BYTES_PER_ROW
+    assert (t.restore(data.view_of())).is_ok()
+    assert t.links.bytes == bytes && t.links.most == 5000 * LINK_BYTES_PER_ROW
+}
+
+test "a link that is refused does not leave the pen with a style that is gone" {
+    let t = Terminal.new(Config { cols: 80, rows: 24, scrollback_rows: 0 })
+    let long = test_repeat("x", 1900)
+    for i in 0..540u64 { test_feed(mut t, "\x1b]8;;$long$i\x07a") }
+    test_feed(mut t, "\x1b]8;;\x07\x1b[38;2;10;20;30ma\x1b[D\x1b[K\x1b]8;;${long}new\x07b")
+    let cell = cell_at(t.screen, t.screen.x - 1, t.screen.y)
+    assert t.style(cell) == pen_style(t.screen.pen)
+}
+
+test "a number that no link has any more gives none" {
+    let t = test_terminal(4, 1, "")
+    for _ in 0..1025u64 { test_feed(mut t, "\x1b]8;;u\x1b\\") }
+    assert t.link(1) is .None
+    assert t.link(t.screen.pen.link) is .Some(_)
+}

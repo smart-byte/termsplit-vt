@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>@termsplit/terminal · Custom IStateSource (zero WASM)</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font:
+          15px system-ui,
+          sans-serif;
+        background: #0c0d0f;
+        color: #e6e3dc;
+      }
+      body {
+        display: grid;
+        min-height: 100svh;
+        place-items: center;
+        margin: 0;
+      }
+      #terminal {
+        background: #111317;
+        padding: 1.25rem;
+        border: 1px solid #ffffff20;
+        border-radius: 14px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="terminal"></div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,9 @@
+/// Translated from Ghostty terminal/x11_color.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "x11_color: entries" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]4;1;snow\x1b\\")
+    let c = t.palette(1)
+    assert c.r == 255 && c.g == 250 && c.b == 250
+}

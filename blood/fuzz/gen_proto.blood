@@ -1,0 +1,524 @@
+/// Generators of well-formed protocol sequences with random fields: the OSC protocols the engine
+/// parses (program status and resume, clipboard, drag and drop, prompts, colors, links), known CSI
+/// and DCS requests, animation and placement commands of the graphics protocol, and valid PNG images
+/// with random filters, so that the decoders run past their first check.
+namespace tsvt_fuzz
+
+/// Keys of the key=value bodies of the program protocols.
+priv const KV_KEYS: [str; 16] = ["kind", "pid", "state", "exit", "cwd", "title", "argv", "name", "code", "type", "id", "loc", "mime", "status", "cl", "aid"]
+
+/// `count` random key=value pairs, each followed by `;`.
+priv fn gen_kv(mut r: Rng, mut b: std.bytes.Bytes, count: u64) {
+    for _ in 0..count {
+        b.push_str(KV_KEYS[r.below(KV_KEYS.len())])
+        b.push_byte('=')
+        put_word(mut r, mut b, 1 + r.below(12))
+        b.push_byte(';')
+    }
+}
+
+/// Base64 text of `n` random bytes, as the clipboard and drag protocols carry it.
+priv fn gen_b64(mut r: Rng, mut b: std.bytes.Bytes, n: u64) {
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    for _ in 0..n { b.push_byte(alphabet.byte(r.below(alphabet.len()))) }
+}
+
+/// A color as the OSC color requests spell it: a hex form, an X11 `rgb:` form or a float form.
+priv fn gen_color(mut r: Rng, mut b: std.bytes.Bytes) {
+    let k = r.below(6)
+    if k == 0 {
+        b.push_byte('#')
+        for _ in 0..(3 * (1 + r.below(4))) { b.push_byte("0123456789abcdefABCDEF".byte(r.below(22))) }
+    } else if k == 1 {
+        b.push_str("rgb:")
+        for i in 0..3 {
+            if i != 0 { b.push_byte('/') }
+            put_num(mut b, r.below(65536))
+        }
+    } else if k == 2 {
+        b.push_str("rgbi:0.5/1.0/")
+        put_num(mut b, r.below(3))
+    } else if k == 3 {
+        b.push_str("?")
+    } else if k == 4 {
+        b.push_str("rgb:f/0/8")
+    } else {
+        put_word(mut r, mut b, 1 + r.below(8))
+    }
+}
+
+/// A well-formed OSC body of one of the protocols, after `ESC ]`, with its terminator.
+priv fn gen_known_osc(mut r: Rng, mut b: std.bytes.Bytes) {
+    let k = r.below(20)
+    put_esc(mut b)
+    b.push_byte(']')
+    if k == 0 {
+        b.push_str("7501;")
+        gen_kv(mut r, mut b, r.below(6))
+    } else if k == 1 {
+        b.push_str("7577;")
+        gen_kv(mut r, mut b, r.below(6))
+    } else if k == 2 {
+        b.push_str("5522;type=")
+        let types = ["read", "write", "wdata", "rdata", "list", "alias", "txn", "unknown"]
+        b.push_str(types[r.below(types.len())])
+        b.push_byte(';')
+        gen_kv(mut r, mut b, r.below(4))
+        gen_b64(mut r, mut b, r.below(64))
+    } else if k == 3 {
+        b.push_str("72;t=")
+        let kinds = "aAmMsSdDrRqQ"
+        b.push_byte(kinds.byte(r.below(kinds.len())))
+        b.push_byte(';')
+        put_word(mut r, mut b, 1 + r.below(10))
+        b.push_byte(';')
+        gen_b64(mut r, mut b, r.below(16))
+    } else if k == 4 {
+        b.push_str("1337;CurrentDir=")
+        put_word(mut r, mut b, 1 + r.below(20))
+    } else if k == 5 {
+        b.push_str("1337;Copy=:")
+        gen_b64(mut r, mut b, r.below(24))
+    } else if k == 6 {
+        let marks = ["A", "B", "C", "D;0", "D;130", "A;cl=m;aid=1", "P;k=s", "L"]
+        b.push_str("133;")
+        b.push_str(marks[r.below(marks.len())])
+    } else if k == 7 {
+        b.push_str("8;")
+        if r.chance(50) {
+            b.push_str("id=l")
+            put_num(mut b, r.below(4))
+        }
+        b.push_byte(';')
+        if r.chance(70) {
+            b.push_str("https://example.invalid/")
+            put_word(mut r, mut b, r.below(12))
+        }
+    } else if k == 8 {
+        b.push_str("7;file://host/")
+        for _ in 0..r.below(10) { b.push_str("%2F%20x") }
+    } else if k == 9 {
+        b.push_str("21;foreground=?;background=#112233;cursor=")
+        gen_color(mut r, mut b)
+    } else if k == 10 {
+        let slots = ["4;1;", "10;", "11;", "12;", "17;", "19;"]
+        b.push_str(slots[r.below(slots.len())])
+        gen_color(mut r, mut b)
+    } else if k == 11 {
+        b.push_str("99;i=1:p=title;")
+        put_word(mut r, mut b, r.below(20))
+    } else if k == 12 {
+        b.push_str("9;4;")
+        put_num(mut b, r.below(5))
+        b.push_byte(';')
+        put_num(mut b, r.below(120))
+    } else if k == 13 {
+        b.push_str("777;notify;")
+        put_word(mut r, mut b, r.below(20))
+    } else if k == 14 {
+        let resets = ["104;1", "104", "110", "111", "112", "113", "114", "115", "116", "117", "118", "119"]
+        b.push_str(resets[r.below(resets.len())])
+    } else {
+        b.push_str("52;c;")
+        gen_b64(mut r, mut b, r.below(32))
+    }
+    if r.chance(50) {
+        b.push_byte(0x07)
+    } else {
+        put_esc(mut b)
+        b.push_byte('\\')
+    }
+}
+
+/// A well-formed CSI request of the modes and reports that the engine answers.
+priv fn gen_known_csi(mut r: Rng, mut b: std.bytes.Bytes) {
+    let k = r.below(14)
+    put_esc(mut b)
+    b.push_byte('[')
+    if k == 0 {
+        put_num(mut b, r.below(7))
+        b.push_str(" q")
+    } else if k == 1 {
+        b.push_str(">")
+        put_num(mut b, r.below(8))
+        b.push_str(";")
+        put_num(mut b, r.below(8))
+        b.push_str(" q")
+    } else if k == 2 {
+        b.push_byte(if r.chance(50) { '>' } else { '<' })
+        put_num(mut b, num_pick(mut r))
+        b.push_byte('u')
+    } else if k == 3 {
+        b.push_str("=")
+        put_num(mut b, r.below(32))
+        b.push_str(";")
+        put_num(mut b, r.below(3))
+        b.push_byte('u')
+    } else if k == 4 {
+        b.push_str("?u")
+    } else if k == 5 {
+        b.push_str("?996n")
+    } else if k == 6 {
+        b.push_str("?2031$$p")
+    } else if k == 7 {
+        let reports = ["14t", "16t", "18t", "19t", "11t", "13t", "22;1t", "23;1t", "22;2t", "23;2t"]
+        b.push_str(reports[r.below(reports.len())])
+    } else if k == 8 {
+        put_num(mut b, 1 + r.below(12))
+        b.push_str(if r.chance(50) { "$$p" } else { "n" })
+    } else if k == 9 {
+        b.push_str("?")
+        put_num(mut b, MODES[r.below(MODES.len())])
+        b.push_str("$$p")
+    } else if k == 10 {
+        b.push_str("?")
+        put_num(mut b, MODES[r.below(MODES.len())])
+        b.push_byte(if r.chance(50) { 'h' } else { 'l' })
+        b.push_str("\x1b[?")
+        put_num(mut b, MODES[r.below(MODES.len())])
+        b.push_str("$$p")
+    } else if k == 11 {
+        put_num(mut b, r.below(3))
+        b.push_str(" q")
+    } else if k == 12 {
+        put_num(mut b, 1 + r.below(10))
+        b.push_byte(';')
+        put_num(mut b, 1 + r.below(30))
+        b.push_byte('r')
+    } else {
+        b.push_str("?69h")
+        put_esc(mut b)
+        b.push_byte('[')
+        put_num(mut b, 1 + r.below(20))
+        b.push_byte(';')
+        put_num(mut b, 1 + r.below(40))
+        b.push_byte('s')
+    }
+}
+
+/// A well-formed DCS request: the status and termcap queries, with a name in hex for the termcap.
+priv fn gen_known_dcs(mut r: Rng, mut b: std.bytes.Bytes) {
+    let k = r.below(6)
+    put_esc(mut b)
+    b.push_byte('P')
+    if k == 0 {
+        b.push_str("$$q q")
+    } else if k == 1 {
+        b.push_str("$$q\" p")
+    } else if k == 2 {
+        b.push_str("+q")
+        let names = ["544e", "436f", "524742", "7478", "6f72", "6b626f", "626c6e6b", "73657476", "6b636273", "7465"]
+        b.push_str(names[r.below(names.len())])
+        if r.chance(30) { b.push_str(";544e") }
+    } else if k == 3 {
+        b.push_str("$$qr")
+    } else if k == 4 {
+        b.push_str("$$qm")
+    } else {
+        b.push_str("$$q,")
+    }
+    b.push_str("\x1b\\")
+}
+
+/// A graphics command of the animation, composition, delete and query kinds.
+priv fn gen_anim_apc(mut r: Rng, mut b: std.bytes.Bytes) {
+    put_esc(mut b)
+    b.push_str("_G")
+    let k = r.below(6)
+    if k == 0 {
+        b.push_str("a=a,i=1,s=")
+        put_num(mut b, 1 + r.below(3))
+        b.push_str(",z=")
+        put_num(mut b, num_pick(mut r))
+    } else if k == 1 {
+        b.push_str("a=f,i=1,q=2,f=32,s=1,v=1,r=")
+        put_num(mut b, r.below(4))
+        b.push_str(",z=")
+        put_num(mut b, num_pick(mut r))
+        b.push_str(";AAAAAA==")
+    } else if k == 2 {
+        b.push_str("a=c,q=2,i=1,r=")
+        put_num(mut b, r.below(4))
+        b.push_str(",c=")
+        put_num(mut b, r.below(4))
+        b.push_str(",w=1,h=1")
+    } else if k == 3 {
+        let kinds = "aAiIpPqQxXyYzZcCfFnNrR"
+        b.push_str("a=d,d=")
+        b.push_byte(kinds.byte(r.below(kinds.len())))
+        b.push_str(",i=1,p=1,r=2,x=1,y=1,z=1")
+    } else if k == 4 {
+        b.push_str("a=q,q=1,i=")
+        put_num(mut b, r.below(3))
+        b.push_str(",s=1,v=1,f=24;AQID")
+    } else {
+        b.push_str("a=p,q=2,i=1,p=")
+        put_num(mut b, r.below(8))
+        b.push_str(",x=")
+        put_num(mut b, r.below(10))
+        b.push_str(",y=")
+        put_num(mut b, r.below(10))
+        b.push_str(",w=")
+        put_num(mut b, r.below(10))
+        b.push_str(",h=")
+        put_num(mut b, r.below(10))
+        b.push_str(",U=1,P=1,Q=1,H=")
+        put_num(mut b, r.below(4))
+        b.push_str(",V=")
+        put_num(mut b, r.below(4))
+    }
+    put_esc(mut b)
+    b.push_byte('\\')
+}
+
+/// The chunks of a graphics command carrying `data` as base64, `m=` set on all but the last.
+priv fn push_chunks(mut b: std.bytes.Bytes, first: str, data: [u8]) {
+    let at: u64 = 0
+    let k: u64 = 0
+    while at < data.len() {
+        let end = std.num.min(at + 4096, data.len())
+        let more: u64 = if end < data.len() { 1 } else { 0 }
+        if k == 0 {
+            b.push_str("\x1b_G$first,m=$more;")
+        } else {
+            b.push_str("\x1b_Gm=$more;")
+        }
+        b.push_bytes(data[at..end])
+        b.push_str("\x1b\\")
+        at = end
+        k += 1
+    }
+    if data.len() == 0 { b.push_str("\x1b_Gm=0;\x1b\\") }
+}
+
+/// A PNG file of random size, color type and bit depth, with a random filter on every row.
+pub fn png_random(mut r: Rng) -> Vec<u8> {
+    let w: u64 = 1 + r.below(24)
+    let h: u64 = 1 + r.below(24)
+    let combo = r.below(15)
+    let depths: [u64; 15] = [8, 16, 8, 16, 8, 8, 16, 8, 16, 1, 2, 4, 1, 2, 4]
+    let kinds: [u64; 15] = [0, 0, 2, 2, 3, 4, 4, 6, 6, 0, 0, 0, 3, 3, 3]
+    let depth = depths[combo]
+    let kind = kinds[combo]
+    let channels: u64 = if kind == 0 || kind == 3 { 1 } else if kind == 2 { 3 } else if kind == 4 { 2 } else { 4 }
+    let row_bytes = (w * channels * depth + 7) / 8
+    let raw: Vec<u8> = []
+    for _ in 0..h {
+        raw.push(r.below(5).to_u8())
+        for _ in 0..row_bytes { raw.push(r.byte()) }
+    }
+    let header: Vec<u8> = []
+    push_be32(mut header, w)
+    push_be32(mut header, h)
+    header.push(depth.to_u8())
+    header.push(kind.to_u8())
+    header.push(0)
+    header.push(0)
+    header.push(0)
+    let out: Vec<u8> = []
+    let magic: [u8] = b"\x89PNG\r\n\x1a\n"
+    for c in magic { out.push(c) }
+    png_chunk(mut out, "IHDR", header.view_of())
+    if kind == 3 {
+        let palette: Vec<u8> = []
+        for _ in 0..(1 << depth) { palette.push(r.byte()) }
+        png_chunk(mut out, "PLTE", palette.view_of())
+    }
+    png_chunk(mut out, "IDAT", zlib_stored(raw.view_of()).view_of())
+    png_chunk(mut out, "IEND", b"")
+    out
+}
+
+/// A graphics command that transmits a random PNG, in chunks.
+priv fn gen_png_apc(mut r: Rng, mut b: std.bytes.Bytes) {
+    let png = png_random(mut r)
+    let data = base64(png.view_of())
+    let id = 1 + r.below(4)
+    push_chunks(mut b, "a=t,f=100,i=$id", data.view_of())
+}
+
+/// Ends an OSC string with BEL or with ST, at random.
+priv fn put_st(mut r: Rng, mut b: std.bytes.Bytes) {
+    if r.chance(50) {
+        b.push_byte(0x07)
+    } else {
+        put_esc(mut b)
+        b.push_byte('\\')
+    }
+}
+
+/// Base64 quartets of random letters: a payload that always decodes.
+priv fn gen_b64_valid(mut r: Rng, mut b: std.bytes.Bytes, quartets: u64) {
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    for _ in 0..(4 * quartets) { b.push_byte(alphabet.byte(r.below(alphabet.len()))) }
+}
+
+/// A name of letters, digits and the name marks: an id segment, an app name, a requestor name.
+priv fn put_name(mut r: Rng, mut b: std.bytes.Bytes) {
+    let alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.+-"
+    for _ in 0..(1 + r.below(8)) { b.push_byte(alphabet.byte(r.below(alphabet.len()))) }
+}
+
+/// Base64 of a short text of letters, digits and spaces: a title or a message that is accepted.
+priv fn gen_text_b64(mut r: Rng, mut b: std.bytes.Bytes) {
+    let raw = std.bytes.Bytes.new()
+    let alphabet = "abcdefghijklmnopqrstuvwxyz 0123456789"
+    for _ in 0..(1 + r.below(24)) { raw.push_byte(alphabet.byte(r.below(alphabet.len()))) }
+    let enc = base64(raw.view_of())
+    b.push_bytes(enc.view_of())
+}
+
+/// MIME types in base64, as the clipboard protocol carries them: text/plain, text/html, text/uri-list,
+/// image/png, the alias `a/a`, and a list of two types.
+priv const KCLIP_MIME_B64: [str; 6] = ["dGV4dC9wbGFpbg==", "dGV4dC9odG1s", "dGV4dC91cmktbGlzdA==", "aW1hZ2UvcG5n", "YS9h", "dGV4dC9wbGFpbiB0ZXh0L2h0bWw="]
+
+/// Passwords in base64 (`p0`, `p1`, `p2`): the protocol carries passwords and names encoded.
+priv const KCLIP_PW_B64: [str; 3] = ["cDA=", "cDE=", "cDI="]
+
+/// Read requests: a list of types, a request for the list (`.`), and two lists with a type of each.
+priv const KCLIP_READ_B64: [str; 4] = ["dGV4dC9wbGFpbg==", "Lg==", "LiB0ZXh0L3BsYWlu", "dGV4dC9wbGFpbiAu"]
+
+/// One OSC 5522 clipboard transaction: a write that opens, carries representations and aliases and
+/// commits, or a read that names types. Most fields are valid, so the transaction code runs past
+/// its checks; some commands are damaged on purpose.
+priv fn gen_kclip(mut r: Rng, mut b: std.bytes.Bytes) {
+    let read = r.chance(25)
+    put_esc(mut b)
+    b.push_str("]5522;type=")
+    b.push_str(if read { "read" } else { "write" })
+    b.push_str(if r.chance(30) { ":loc=primary" } else { ":loc=clipboard" })
+    if r.chance(70) {
+        b.push_str(":id=k")
+        put_num(mut b, r.below(6))
+    }
+    if r.chance(40) {
+        b.push_str(":pw=")
+        b.push_str(KCLIP_PW_B64[r.below(KCLIP_PW_B64.len())])
+        if r.chance(70) { b.push_str(":name=YXBw") }
+    } else if r.chance(15) {
+        b.push_str(":name=YXBw")
+    }
+    if read {
+        b.push_byte(';')
+        b.push_str(KCLIP_READ_B64[r.below(KCLIP_READ_B64.len())])
+        put_st(mut r, mut b)
+        return
+    }
+    put_st(mut r, mut b)
+    let n = r.below(7)
+    for _ in 0..n {
+        put_esc(mut b)
+        b.push_str("]5522;")
+        let k = r.below(10)
+        if k < 5 {
+            b.push_str("type=wdata:mime=")
+            b.push_str(KCLIP_MIME_B64[r.below(KCLIP_MIME_B64.len())])
+            b.push_byte(';')
+            if r.chance(10) { b.push_str("!!") } else { gen_b64_valid(mut r, mut b, 1 + r.below(8)) }
+        } else if k < 7 {
+            b.push_str("type=walias:mime=")
+            b.push_str(KCLIP_MIME_B64[r.below(KCLIP_MIME_B64.len())])
+            b.push_byte(';')
+            b.push_str(KCLIP_MIME_B64[r.below(KCLIP_MIME_B64.len())])
+        } else if k < 9 {
+            b.push_str("type=wdata")
+        } else {
+            b.push_str("type=write:id=k")
+            put_num(mut b, r.below(6))
+        }
+        put_st(mut r, mut b)
+    }
+}
+
+/// An OSC 7501 status report with the fields the status parser reads. Values are sometimes out of
+/// range, so that the rejection paths run as well.
+priv fn gen_status_report(mut r: Rng, mut b: std.bytes.Bytes) {
+    put_esc(mut b)
+    b.push_str("]7501;state=")
+    let states = ["idle", "working", "done", "blocked", "error", "clear", "bogus"]
+    b.push_str(states[r.below(states.len())])
+    if r.chance(60) {
+        b.push_str(":id=")
+        for i in 0..(1 + r.below(4)) {
+            if i != 0 { b.push_byte('/') }
+            put_name(mut r, mut b)
+        }
+    }
+    if r.chance(40) {
+        let kinds = ["permission", "question", "auth", "other"]
+        b.push_str(":kind=")
+        b.push_str(kinds[r.below(kinds.len())])
+    }
+    if r.chance(60) {
+        b.push_str(":progress=")
+        put_num(mut b, r.below(120))
+    }
+    if r.chance(30) {
+        b.push_str(":app=")
+        put_name(mut r, mut b)
+    }
+    if r.chance(30) {
+        b.push_str(":title=")
+        gen_text_b64(mut r, mut b)
+    }
+    if r.chance(30) {
+        b.push_str(":msg=")
+        gen_text_b64(mut r, mut b)
+    }
+    put_st(mut r, mut b)
+}
+
+/// An OSC 7577 resume report: pid, time, argv and cwd in base64, a need list, and a MAC in hex.
+/// Some reports clear the state instead of setting it.
+priv fn gen_resume(mut r: Rng, mut b: std.bytes.Bytes) {
+    put_esc(mut b)
+    b.push_str("]7577;pid=")
+    put_num(mut b, 1 + r.below(70000))
+    b.push_str(":time=")
+    put_num(mut b, 1 + r.below(2000000000))
+    if r.chance(80) {
+        b.push_str(":argv=")
+        let args = ["c2g=", "LWM=", "bHM=", "ZWNobw==", "c2hlbGw="]
+        for i in 0..(1 + r.below(3)) {
+            if i != 0 { b.push_byte(',') }
+            b.push_str(args[r.below(args.len())])
+        }
+        if r.chance(50) { b.push_str(":cwd=L3RtcA==") }
+    } else {
+        b.push_str(":clear=1")
+    }
+    if r.chance(40) { b.push_str(":need=pid,time") }
+    b.push_str(":mac=")
+    let hex = "0123456789abcdef"
+    for _ in 0..64 { b.push_byte(hex.byte(r.below(16))) }
+    put_st(mut r, mut b)
+}
+
+/// Kitty placeholder cells: U+10EEEE with row, column and id diacritics, in the color of an image.
+priv fn gen_placeholder(mut r: Rng, mut b: std.bytes.Bytes) {
+    let marks = ["\u{305}", "\u{30D}", "\u{30E}", "\u{310}", "\u{312}", "\u{33D}", "\u{33E}", "\u{33F}"]
+    put_esc(mut b)
+    b.push_str("[38;5;")
+    put_num(mut b, if r.chance(80) { 1 + r.below(4) } else { r.below(256) })
+    b.push_byte('m')
+    for _ in 0..(1 + r.below(6)) {
+        b.push_str("\u{10EEEE}")
+        for _ in 0..(r.below(4)) { b.push_str(marks[r.below(marks.len())]) }
+    }
+    put_esc(mut b)
+    b.push_str("[39m")
+}
+
+/// One well-formed protocol sequence of any of the kinds above.
+pub fn gen_proto(mut r: Rng, mut b: std.bytes.Bytes) {
+    let k = r.below(10)
+    if k == 0 { gen_known_osc(mut r, mut b) }
+    else if k == 1 { gen_known_csi(mut r, mut b) }
+    else if k == 2 { gen_known_dcs(mut r, mut b) }
+    else if k == 3 { gen_anim_apc(mut r, mut b) }
+    else if k == 4 { gen_kclip(mut r, mut b) }
+    else if k == 5 { gen_status_report(mut r, mut b) }
+    else if k == 6 { gen_resume(mut r, mut b) }
+    else if k == 7 { gen_placeholder(mut r, mut b) }
+    else { gen_png_apc(mut r, mut b) }
+}

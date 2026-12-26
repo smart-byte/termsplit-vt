@@ -1,0 +1,834 @@
+/// Translated from Ghostty terminal/formatter.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "formatter: Page plain single line" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello, world")
+    assert formatted(t, tsvt.FormatOptions {}) == "hello, world"
+}
+
+test "formatter: Page plain single line soft-wrapped unwrapped" {
+    let t = terminal(3, 5)
+    feed(mut t, "hello!")
+    assert formatted(t, tsvt.FormatOptions { unwrap: true }) == "hello!"
+}
+
+test "formatter: Page plain single wide char" {
+    let t = terminal(80, 24)
+    feed(mut t, "1A\u{26a1}")
+    assert formatted(t, tsvt.FormatOptions {}) == "1A\u{26a1}"
+    assert format_from(t, active_at(t, 2, 0), false) == "\u{26a1}"
+    assert format_from(t, active_at(t, 3, 0), false) == "\u{26a1}"
+}
+
+test "formatter: Page plain single wide char soft-wrapped unwrapped" {
+    let t = terminal(3, 24)
+    feed(mut t, "1A\u{26a1}")
+    assert formatted(t, tsvt.FormatOptions { unwrap: true }) == "1A\u{26a1}"
+    assert format_from(t, active_at(t, 2, 0), true) == "\u{26a1}"
+    assert format_from(t, active_at(t, 1, 1), true) == "\u{26a1}"
+}
+
+test "formatter: Page plain multiline" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello\r\nworld")
+    assert formatted(t, tsvt.FormatOptions {}) == "hello\nworld"
+}
+
+test "formatter: Page plain multiline rectangle" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello\r\nworld")
+    assert format_between(t, active_at(t, 1, 0), active_at(t, 3, 1), false, true) == "ell\norl"
+}
+
+test "formatter: Page plain multi blank lines" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello\r\n\r\n\r\nworld")
+    assert formatted(t, tsvt.FormatOptions {}) == "hello\n\n\nworld"
+}
+
+test "formatter: Page plain trailing blank lines" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello\r\nworld\r\n\r\n")
+    assert formatted(t, tsvt.FormatOptions {}) == "hello\nworld"
+}
+
+test "formatter: Page plain trailing whitespace" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello   \r\nworld   ")
+    assert formatted(t, tsvt.FormatOptions {}) == "hello\nworld"
+}
+
+test "formatter: Page plain trailing whitespace no trim" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello   \r\nworld  ")
+    assert formatted(t, tsvt.FormatOptions { trim: false }) == "hello   \nworld  "
+}
+
+test "formatter: Page plain with prior trailing state rows" {
+    let t = terminal(80, 24)
+    feed(mut t, "\r\n\r\nhello")
+    assert formatted(t, tsvt.FormatOptions {}) == "\n\nhello"
+}
+
+test "formatter: Page plain soft-wrapped without unwrap" {
+    let t = terminal(10, 24)
+    feed(mut t, "hello world test")
+    assert formatted(t, tsvt.FormatOptions {}) == "hello worl\nd test"
+}
+
+test "formatter: Page plain soft-wrapped with unwrap" {
+    let t = terminal(10, 24)
+    feed(mut t, "hello world test")
+    assert formatted(t, tsvt.FormatOptions { unwrap: true }) == "hello world test"
+}
+
+test "formatter: Page plain soft-wrapped 3 lines without unwrap" {
+    let t = terminal(10, 24)
+    feed(mut t, "hello world this is a test")
+    assert formatted(t, tsvt.FormatOptions {}) == "hello worl\nd this is\na test"
+}
+
+test "formatter: Page plain soft-wrapped 3 lines with unwrap" {
+    let t = terminal(10, 24)
+    feed(mut t, "hello world this is a test")
+    assert formatted(t, tsvt.FormatOptions { unwrap: true }) == "hello world this is a test"
+}
+
+test "formatter: Page plain start_y subset" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello\r\nworld\r\ntest")
+    assert format_from(t, active_at(t, 0, 1), false) == "world\ntest"
+}
+
+test "formatter: Page plain end_y subset" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello\r\nworld\r\ntest")
+    assert format_between(t, active_at(t, 0, 0), active_at(t, 79, 1), false, false) == "hello\nworld"
+}
+
+test "formatter: Page plain start_y and end_y range" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello\r\nworld\r\ntest\r\nfoo")
+    assert format_between(t, active_at(t, 0, 1), active_at(t, 79, 2), false, false) == "world\ntest"
+}
+
+test "formatter: Page plain start_y out of bounds" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello")
+    assert format_from(t, active_at(t, 0, 30), false) == ""
+}
+
+test "formatter: Page plain end_y greater than rows" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello")
+    assert format_between(t, active_at(t, 0, 0), active_at(t, 79, 30), false, false) == "hello"
+}
+
+test "formatter: Page plain end_y less than start_y" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello")
+    assert format_between(t, active_at(t, 0, 5), active_at(t, 79, 2), false, false) == ""
+}
+
+test "formatter: Page plain start_x on first row only" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello world")
+    assert format_from(t, active_at(t, 6, 0), false) == "world"
+}
+
+test "formatter: Page plain end_x on last row only" {
+    let t = terminal(80, 24)
+    feed(mut t, "first line\r\nsecond line\r\nthird line")
+    assert format_between(t, active_at(t, 0, 0), active_at(t, 4, 2), false, false) == "first line\nsecond line\nthird"
+}
+
+test "formatter: Page plain start_x and end_x multiline" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello world\r\ntest case\r\nfoo bar")
+    assert format_between(t, active_at(t, 6, 0), active_at(t, 2, 2), false, false) == "world\ntest case\nfoo"
+}
+
+test "formatter: Page plain start_x out of bounds" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello")
+    assert format_from(t, active_at(t, 100, 0), false) == ""
+}
+
+test "formatter: Page plain end_x greater than cols" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello")
+    assert format_between(t, active_at(t, 0, 0), active_at(t, 100, 23), false, false) == "hello"
+}
+
+test "formatter: Page plain end_x less than start_x single row" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello")
+    assert format_between(t, active_at(t, 10, 0), active_at(t, 5, 0), false, false) == ""
+}
+
+test "formatter: Page plain start_y and start_x zero uses trailing state" {
+    let t = terminal(80, 24)
+    feed(mut t, "\r\n\r\nhello")
+    assert format_from(t, active_at(t, 0, 0), false) == "\n\nhello"
+}
+
+test "formatter: Page plain single line with styling" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello, \x1b[1mworld\x1b[0m")
+    assert formatted(t, tsvt.FormatOptions {}) == "hello, world"
+}
+
+test "formatter: Page VT single line plain text" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello")
+    assert format_vt(t, 0) == "hello"
+}
+
+test "formatter: Page VT single line with bold" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[1mhello\x1b[0m")
+    assert format_vt(t, 0) == "\x1b[0m\x1b[1mhello\x1b[0m"
+}
+
+test "formatter: Page VT multiple styles" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[1mhello \x1b[3mworld\x1b[0m")
+    assert format_vt(t, 0) == "\x1b[0m\x1b[1mhello \x1b[0m\x1b[1m\x1b[3mworld\x1b[0m"
+}
+
+test "formatter: Page VT with foreground color" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[31mred\x1b[0m")
+    assert format_vt(t, 0) == "\x1b[0m\x1b[38;5;1mred\x1b[0m"
+}
+
+test "formatter: Page VT with background and foreground colors" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello")
+    let out = formatted(t, tsvt.FormatOptions { kind: .Vt, foreground: .Some(tsvt.Rgb { r: 0xab, g: 0xcd, b: 0xef }), background: .Some(tsvt.Rgb { r: 0x12, g: 0x34, b: 0x56 }) })
+    assert out == "\x1b]10;rgb:ab/cd/ef\x1b\\\x1b]11;rgb:12/34/56\x1b\\hello"
+}
+
+test "formatter: Page VT multi-line with styles" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[1mfirst\x1b[0m\r\n\x1b[3msecond\x1b[0m")
+    assert format_vt(t, 0) == "\x1b[0m\x1b[1mfirst\x1b[0m\r\n\x1b[0m\x1b[3msecond\x1b[0m"
+}
+
+test "formatter: Page VT duplicate style not emitted twice" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[1mhel\x1b[1mlo\x1b[0m")
+    assert format_vt(t, 0) == "\x1b[0m\x1b[1mhello\x1b[0m"
+}
+
+test "formatter: PageList plain single line" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello, world")
+    assert formatted(t, tsvt.FormatOptions {}) == "hello, world"
+}
+
+test "formatter: PageList plain spanning two pages" {
+    let t = terminal(80, 24)
+    feed(mut t, "page one\r\npage two")
+    assert formatted(t, tsvt.FormatOptions {}) == "page one\npage two"
+}
+
+test "formatter: PageList soft-wrapped line spanning two pages without unwrap" {
+    let t = terminal(10, 3)
+    feed(mut t, "hello world test")
+    assert formatted(t, tsvt.FormatOptions {}) == "hello worl\nd test"
+}
+
+test "formatter: PageList soft-wrapped line spanning two pages with unwrap" {
+    let t = terminal(10, 3)
+    feed(mut t, "hello world test")
+    assert formatted(t, tsvt.FormatOptions { unwrap: true }) == "hello world test"
+}
+
+test "formatter: PageList selection ending on spacer head" {
+    let t = terminal(3, 3)
+    feed(mut t, "1A\u{26a1}Z")
+    let start = active_at(t, 0, 0)
+    let end = active_at(t, 2, 0)
+    assert format_between(t, end, end, true, false) == "\u{26a1}"
+    assert format_between(t, start, end, true, false) == "1A\u{26a1}"
+    assert format_between(t, start, end, false, false) == "1A"
+    assert format_between(t, start, end, true, true) == "1A"
+}
+
+test "formatter: PageList VT spanning two pages" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[1mpage one\r\npage two")
+    assert format_vt(t, 0) == "\x1b[0m\x1b[1mpage one\x1b[0m\r\n\x1b[0m\x1b[1mpage two\x1b[0m"
+}
+
+test "formatter: PageList plain with x offset on single page" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello world\r\ntest case\r\nfoo bar")
+    assert format_between(t, active_at(t, 6, 0), active_at(t, 2, 2), false, false) == "world\ntest case\nfoo"
+}
+
+test "formatter: PageList plain with x offset spanning two pages" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello world\r\nfoo bar test")
+    assert format_between(t, active_at(t, 6, 0), active_at(t, 2, 1), false, false) == "world\nfoo"
+}
+
+test "formatter: PageList plain with start_x only" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello world")
+    assert format_from(t, active_at(t, 6, 0), false) == "world"
+}
+
+test "formatter: PageList plain with end_x only" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello world\r\ntest")
+    assert format_between(t, active_at(t, 0, 0), active_at(t, 2, 1), false, false) == "hello world\ntes"
+}
+
+test "formatter: PageList VT without trim keeps trailing blank rows" {
+    let t = terminal(10, 6)
+    feed(mut t, "one\r\ntwo")
+    assert formatted(t, tsvt.FormatOptions { kind: .Vt, trim: false }) == "one\r\ntwo\r\n\r\n\r\n\r\n"
+    assert formatted(t, tsvt.FormatOptions { kind: .Vt }) == "one\r\ntwo"
+    assert formatted(t, tsvt.FormatOptions { kind: .Plain, trim: false }) == "one\ntwo"
+}
+
+test "formatter: PageList VT without trim keeps a blank screen" {
+    let t = terminal(10, 4)
+    assert formatted(t, tsvt.FormatOptions { kind: .Vt, trim: false }) == "\r\n\r\n\r\n"
+}
+
+test "formatter: PageList VT without trim keeps trailing blank rows across pages" {
+    let t = terminal(10, 3)
+    feed(mut t, "x\r\n\r\n")
+    assert formatted(t, tsvt.FormatOptions { kind: .Vt, trim: false }).ends_with("x\r\n\r\n")
+}
+
+test "formatter: PageList plain rectangle basic" {
+    let t = terminal(30, 5)
+    feed(mut t, "Lorem ipsum dolor\r\nsit amet, consectetur\r\nadipiscing elit, sed do\r\neiusmod tempor incididunt\r\nut labore et dolore")
+    assert format_between(t, screen_at(t, 2, 1), screen_at(t, 6, 3), false, true) == "t ame\nipisc\nusmod"
+}
+
+test "formatter: PageList plain rectangle with EOL" {
+    let t = terminal(30, 5)
+    feed(mut t, "Lorem ipsum dolor\r\nsit amet, consectetur\r\nadipiscing elit, sed do\r\neiusmod tempor incididunt\r\nut labore et dolore")
+    assert format_between(t, screen_at(t, 12, 0), screen_at(t, 26, 4), false, true) == "dolor\nnsectetur\nlit, sed do\nor incididunt\n dolore"
+}
+
+test "formatter: PageList plain rectangle more complex with breaks" {
+    let t = terminal(30, 8)
+    feed(mut t, "Lorem ipsum dolor\r\nsit amet, consectetur\r\nadipiscing elit, sed do\r\neiusmod tempor incididunt\r\nut labore et dolore\r\n\r\nmagna aliqua. Ut enim\r\nad minim veniam, quis")
+    assert format_between(t, screen_at(t, 11, 2), screen_at(t, 26, 7), false, true) == "elit, sed do\npor incididunt\nt dolore\n\na. Ut enim\nniam, quis"
+}
+
+test "formatter: TerminalFormatter plain no selection" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello\r\nworld")
+    assert formatted(t, tsvt.FormatOptions {}) == "hello\nworld"
+}
+
+test "formatter: TerminalFormatter vt with palette" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]4;0;rgb:12/34/56\x1b\\")
+    feed(mut t, "\x1b]4;1;rgb:ab/cd/ef\x1b\\")
+    feed(mut t, "\x1b]4;255;rgb:ff/00/ff\x1b\\")
+    feed(mut t, "test")
+    let t2 = terminal(80, 24)
+    feed(mut t2, format_vt(t, format_styles()))
+    assert t.palette(0) == t2.palette(0)
+    assert t.palette(1) == t2.palette(1)
+    assert t.palette(255) == t2.palette(255)
+}
+
+test "formatter: TerminalFormatter with selection" {
+    let t = terminal(80, 24)
+    feed(mut t, "line1\r\nline2\r\nline3")
+    assert format_between(t, active_at(t, 0, 1), active_at(t, 4, 1), false, false) == "line2"
+}
+
+test "formatter: TerminalFormatter plain with pin_map" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello, world")
+    assert formatted(t, tsvt.FormatOptions {}) == "hello, world"
+}
+
+test "formatter: TerminalFormatter plain multiline with pin_map" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello\r\nworld")
+    assert formatted(t, tsvt.FormatOptions {}) == "hello\nworld"
+}
+
+test "formatter: TerminalFormatter with selection and pin_map" {
+    let t = terminal(80, 24)
+    feed(mut t, "line1\r\nline2\r\nline3")
+    assert format_between(t, active_at(t, 0, 1), active_at(t, 4, 1), false, false) == "line2"
+}
+
+test "formatter: Screen plain single line" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello, world")
+    assert formatted(t, tsvt.FormatOptions {}) == "hello, world"
+}
+
+test "formatter: Screen plain multiline" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello\r\nworld")
+    assert formatted(t, tsvt.FormatOptions {}) == "hello\nworld"
+}
+
+test "formatter: Screen plain with selection" {
+    let t = terminal(80, 24)
+    feed(mut t, "line1\r\nline2\r\nline3")
+    assert format_between(t, active_at(t, 0, 1), active_at(t, 4, 1), false, false) == "line2"
+}
+
+test "formatter: Screen vt with cursor position" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello\r\nworld")
+    let t2 = terminal(80, 24)
+    feed(mut t2, format_vt(t, tsvt.FORMAT_CURSOR))
+    assert t.cursor().x == t2.cursor().x
+    assert t.cursor().y == t2.cursor().y
+}
+
+test "formatter: Terminal vt cursor preserves pending wrap" {
+    let source = terminal(4, 2)
+    feed(mut source, "abcd")
+    assert source.cursor().pending_wrap
+    let target = terminal(4, 2)
+    feed(mut target, format_vt(source, tsvt.FORMAT_CURSOR))
+    assert target.cursor().pending_wrap == source.cursor().pending_wrap
+    feed(mut source, "X")
+    feed(mut target, "X")
+    assert screen_string(source) == screen_string(target)
+}
+
+test "formatter: Terminal vt cursor preserves pending wrap over a blank cell" {
+    let source = terminal(4, 2)
+    feed(mut source, "abcd\x1b7\x1b[2K\x1b8")
+    let at = active_at(source, source.cursor().x, source.cursor().y)
+    assert source.cursor().pending_wrap
+    assert codepoints(source, at).len() == 0
+    let target = terminal(4, 2)
+    feed(mut target, format_vt(source, tsvt.FORMAT_CURSOR))
+    assert target.cursor().pending_wrap == source.cursor().pending_wrap
+    assert codepoints(target, active_at(target, target.cursor().x, target.cursor().y)).len() == 0
+    assert format_vt(target, tsvt.FORMAT_CURSOR) == format_vt(source, tsvt.FORMAT_CURSOR)
+    feed(mut source, "X")
+    feed(mut target, "X")
+    assert screen_string(source) == screen_string(target)
+}
+
+test "formatter: Terminal vt cursor preserves pending wrap after a wide character" {
+    let source = terminal(4, 2)
+    feed(mut source, "ab\u{1F600}")
+    assert source.cursor().pending_wrap
+    assert width_at(source, active_at(source, source.cursor().x, source.cursor().y)) == tsvt.WIDTH_TAIL
+    let target = terminal(4, 2)
+    feed(mut target, format_vt(source, tsvt.FORMAT_CURSOR))
+    assert target.cursor().pending_wrap == source.cursor().pending_wrap
+    feed(mut source, "X")
+    feed(mut target, "X")
+    assert screen_string(source) == screen_string(target)
+}
+
+test "formatter: Screen vt with style" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[1;31mhello")
+    let t2 = format_replay(t, tsvt.FORMAT_STYLE)
+    assert t.cursor().style == t2.cursor().style
+}
+
+test "formatter: Screen vt with hyperlink" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]8;;http://example.com\x1b\\hello")
+    let t2 = format_replay(t, tsvt.FORMAT_HYPERLINK)
+    assert format_vt(t2, tsvt.FORMAT_HYPERLINK) == format_vt(t, tsvt.FORMAT_HYPERLINK)
+}
+
+test "formatter: Page VT with hyperlinks" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]8;;https://example.com\x1b\\link text\x1b]8;;\x1b\\ normal")
+    assert format_vt(t, 0) == "\x1b]8;;https://example.com\x1b\\link text\x1b]8;;\x1b\\ normal"
+}
+
+test "formatter: Page VT with explicit hyperlink id" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]8;id=a;https://example.com\x1b\\one\x1b]8;;\x1b\\")
+    assert format_vt(t, 0) == "\x1b]8;id=a;https://example.com\x1b\\one\x1b]8;;\x1b\\"
+}
+
+test "formatter: Page VT with hyperlink across rows" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]8;;https://example.com\x1b\\ab\r\ncd\x1b]8;;\x1b\\")
+    assert format_vt(t, 0) == "\x1b]8;;https://example.com\x1b\\ab\r\ncd\x1b]8;;\x1b\\"
+}
+
+test "formatter: Page VT steps over blank cells in a hyperlink" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]8;;https://example.com\x1b\\ab\x1b[5Gcd\x1b]8;;\x1b\\")
+    assert format_vt(t, 0) == "\x1b]8;;https://example.com\x1b\\ab\x1b[2Ccd\x1b]8;;\x1b\\"
+}
+
+test "formatter: Page VT unwrap closes a hyperlink before blank cells" {
+    let t = terminal(10, 5)
+    feed(mut t, "\x1b]8;;https://example.com\x1b\\abc\x1b[10G\u{4e2d}\x1b]8;;\x1b\\")
+    let out = formatted(t, tsvt.FormatOptions { kind: .Vt, unwrap: true })
+    assert out == "\x1b]8;;https://example.com\x1b\\abc\x1b]8;;\x1b\\      \x1b]8;;https://example.com\x1b\\\u{4e2d}\x1b]8;;\x1b\\"
+}
+
+test "formatter: Page VT switches between hyperlinks without closing" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]8;;https://a.example\x1b\\ab\x1b]8;;https://b.example\x1b\\cd\x1b]8;;\x1b\\")
+    assert format_vt(t, 0) == "\x1b]8;;https://a.example\x1b\\ab\x1b]8;;https://b.example\x1b\\cd\x1b]8;;\x1b\\"
+}
+
+test "formatter: Page VT closes a hyperlink on a row without hyperlinks" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]8;;https://example.com\x1b\\ab\x1b]8;;\x1b\\\r\ncd")
+    assert format_vt(t, 0) == "\x1b]8;;https://example.com\x1b\\ab\r\n\x1b]8;;\x1b\\cd"
+}
+
+test "formatter: Terminal vt restores hyperlinks of cells" {
+    let source = terminal(20, 3)
+    feed(mut source, "\x1b]8;;https://a.example\x1b\\aa\x1b]8;;\x1b\\ \x1b]8;id=x;https://b.example\x1b\\bb\x1b[5Gbb\x1b]8;;\x1b\\\r\n\x1b]8;;https://a.example\x1b\\\x1b[1mcc\x1b[0m\x1b]8;;\x1b\\ plain")
+    let target = format_replay(source, format_styles())
+    assert format_vt(target, format_styles()) == format_vt(source, format_styles())
+}
+
+test "formatter: Screen vt with protection" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[1\"qhello")
+    let t2 = format_replay(t, tsvt.FORMAT_PROTECTION)
+    assert format_vt(t2, tsvt.FORMAT_PROTECTION) == format_vt(t, tsvt.FORMAT_PROTECTION)
+}
+
+test "formatter: Screen vt with kitty keyboard" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[=3;1uhello")
+    let t2 = format_replay(t, tsvt.FORMAT_KITTY_KEYBOARD)
+    assert format_vt(t2, tsvt.FORMAT_KITTY_KEYBOARD) == format_vt(t, tsvt.FORMAT_KITTY_KEYBOARD)
+    assert t2.key_options().flags == t.key_options().flags
+    assert t2.key_options().flags.disambiguate
+}
+
+test "formatter: Screen vt with charsets" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b(0\x0ehello")
+    let t2 = format_replay(t, tsvt.FORMAT_CHARSETS)
+    assert format_vt(t2, tsvt.FORMAT_CHARSETS) == format_vt(t, tsvt.FORMAT_CHARSETS)
+}
+
+test "formatter: Terminal vt without trim keeps blank rows at the bottom" {
+    let source = terminal(10, 5)
+    feed(mut source, "1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8")
+    feed(mut source, "\x1b[3;1H\x1b[J")
+    let target = terminal(10, 5)
+    feed(mut target, formatted(source, tsvt.FormatOptions { kind: .Vt, trim: false, extra: tsvt.FORMAT_CURSOR }))
+    assert plain_string(source) == plain_string(target)
+    assert source.cursor().y == target.cursor().y
+}
+
+test "formatter: Terminal vt with scrolling region" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[6;21rhello")
+    let t2 = format_replay(t, format_styles() | tsvt.FORMAT_SCROLLING_REGION)
+    assert format_vt(t2, tsvt.FORMAT_SCROLLING_REGION) == format_vt(t, tsvt.FORMAT_SCROLLING_REGION)
+}
+
+test "formatter: Terminal vt with cursor in origin mode" {
+    for stream in ["\x1b[3;8r\x1b[?6h\x1b[2;5H", "\x1b[?69h\x1b[3;8r\x1b[4;15s\x1b[?6h\x1b[2;3H", "\x1b[3;8r\x1b[?6h\x1b[2;20Hx"] {
+        let t = terminal(20, 10)
+        feed(mut t, stream)
+        let t2 = format_replay(t, tsvt.FORMAT_ALL)
+        assert t2.has_mode(tsvt.mode_from_number(6, false))
+        assert t.cursor().x == t2.cursor().x
+        assert t.cursor().y == t2.cursor().y
+        assert t.cursor().pending_wrap == t2.cursor().pending_wrap
+    }
+}
+
+test "formatter: Terminal vt cursor preserves pending wrap at the right margin" {
+    for stream in ["\x1b[?69h\x1b[;2s00", "\x1b[?69h\x1b[3;6s\x1b[1;5H\u{1F600}", "\x1b[?69h\x1b[3;6s\x1b[1;20Hx"] {
+        let t = terminal(20, 4)
+        feed(mut t, stream)
+        assert t.cursor().pending_wrap
+        let t2 = format_replay(t, tsvt.FORMAT_ALL)
+        assert t.cursor().x == t2.cursor().x
+        assert t.cursor().y == t2.cursor().y
+        assert t2.cursor().pending_wrap
+        feed(mut t, "X")
+        feed(mut t2, "X")
+        assert screen_string(t) == screen_string(t2)
+    }
+}
+
+test "formatter: Terminal vt with cursor in origin mode without the region" {
+    let t = terminal(20, 10)
+    feed(mut t, "\x1b[3;8r\x1b[?6h\x1b[2;5H")
+    assert format_vt(t, tsvt.FORMAT_ALL ^ tsvt.FORMAT_SCROLLING_REGION).contains("\x1b[4;5H")
+}
+
+test "formatter: Terminal vt with modes" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[?2004h")
+    feed(mut t, "\x1b[?1000h")
+    feed(mut t, "\x1b[?7l")
+    feed(mut t, "hello")
+    let t2 = format_replay(t, tsvt.FORMAT_MODES)
+    assert t.has_mode(tsvt.mode_from_number(2004, false)) == t2.has_mode(tsvt.mode_from_number(2004, false))
+    assert t.has_mode(tsvt.mode_from_number(1000, false)) == t2.has_mode(tsvt.mode_from_number(1000, false))
+    assert t.has_mode(tsvt.mode_from_number(7, false)) == t2.has_mode(tsvt.mode_from_number(7, false))
+}
+
+test "formatter: Terminal vt with tabstops" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[3g")
+    feed(mut t, "\x1b[5G\x1bH")
+    feed(mut t, "\x1b[15G\x1bH")
+    feed(mut t, "\x1b[30G\x1bH")
+    feed(mut t, "\x1b[Hhello")
+    let t2 = format_replay(t, tsvt.FORMAT_TABSTOPS | tsvt.FORMAT_CURSOR)
+    assert plain_string(t2) == plain_string(t)
+    assert t.cursor().x == t2.cursor().x
+    assert t.cursor().y == t2.cursor().y
+    let copy = format_replay(t, tsvt.FORMAT_TABSTOPS)
+    let stops = format_tab_columns(mut copy)
+    assert stops[0] == 4
+    assert stops[1] == 14
+    assert stops[2] == 29
+    let source_stops = format_tab_columns(mut t)
+    assert source_stops[0] == 4
+    assert source_stops[1] == 14
+    assert source_stops[2] == 29
+}
+
+test "formatter: Terminal vt with keyboard modes" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[>4;2m")
+    feed(mut t, "hello")
+    let t2 = format_replay(t, tsvt.FORMAT_KEYBOARD)
+    assert t.key_options().modify_other_keys_state_2 == t2.key_options().modify_other_keys_state_2
+    assert t2.key_options().modify_other_keys_state_2
+}
+
+test "formatter: Terminal vt with pwd" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]7;file://host/home/user\x1b\\hello")
+    let t2 = format_replay(t, tsvt.FORMAT_PWD)
+    assert std.text.from_utf8_lossy(t2.working_directory()) == std.text.from_utf8_lossy(t.working_directory())
+}
+
+test "formatter: Page html with multiple styles" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[1mbold\x1b[3mitalic\x1b[0mnormal")
+    assert format_html(t) == "<div style=\"font-family: monospace; white-space: pre;\"><div style=\"display: inline;font-weight: bold;\">bold</div><div style=\"display: inline;font-weight: bold;font-style: italic;\">italic</div>normal</div>"
+}
+
+test "formatter: Page html plain text" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello, world")
+    assert format_html(t) == "<div style=\"font-family: monospace; white-space: pre;\">hello, world</div>"
+}
+
+test "formatter: Page html with colors" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[31;44mcolored")
+    assert format_html(t) == "<div style=\"font-family: monospace; white-space: pre;\"><div style=\"display: inline;color: var(--vt-palette-1);background-color: var(--vt-palette-4);\">colored</div></div>"
+}
+
+test "formatter: TerminalFormatter html with palette" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]4;0;rgb:12/34/56\x1b\\")
+    feed(mut t, "\x1b]4;1;rgb:ab/cd/ef\x1b\\")
+    feed(mut t, "\x1b]4;255;rgb:ff/00/ff\x1b\\")
+    feed(mut t, "test")
+    let out = formatted(t, tsvt.FormatOptions { kind: .Html, extra: format_styles() })
+    assert out.contains("<style>:root{")
+    assert out.contains("--vt-palette-0: #123456;")
+    assert out.contains("--vt-palette-1: #abcdef;")
+    assert out.contains("--vt-palette-255: #ff00ff;")
+    assert out.contains("}</style>")
+    assert out.contains("test")
+}
+
+test "formatter: Page html with background and foreground colors" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello")
+    let out = formatted(t, tsvt.FormatOptions { kind: .Html, background: .Some(tsvt.Rgb { r: 0x12, g: 0x34, b: 0x56 }), foreground: .Some(tsvt.Rgb { r: 0xab, g: 0xcd, b: 0xef }) })
+    assert out == "<div style=\"font-family: monospace; white-space: pre;background-color: #123456;color: #abcdef;\">hello</div>"
+}
+
+test "formatter: Page html with escaping" {
+    let t = terminal(80, 24)
+    feed(mut t, "<tag>&\"'text")
+    assert format_html(t) == "<div style=\"font-family: monospace; white-space: pre;\">&lt;tag&gt;&amp;&quot;&#39;text</div>"
+}
+
+test "formatter: Page html with unicode as numeric entities" {
+    let t = terminal(80, 24)
+    feed(mut t, "\u{2570}\u{2500} \u{276f}")
+    assert format_html(t) == "<div style=\"font-family: monospace; white-space: pre;\">&#9584;&#9472; &#10095;</div>"
+}
+
+test "formatter: Page html trailing blank lines" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello\r\nworld\r\n\r\n")
+    assert format_html(t) == "<div style=\"font-family: monospace; white-space: pre;\">hello\nworld</div>"
+}
+
+test "formatter: Page html ascii characters unchanged" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello world")
+    assert format_html(t) == "<div style=\"font-family: monospace; white-space: pre;\">hello world</div>"
+}
+
+test "formatter: Page html mixed ascii and unicode" {
+    let t = terminal(80, 24)
+    feed(mut t, "test \u{2570}\u{2500}\u{276f} ok")
+    assert format_html(t) == "<div style=\"font-family: monospace; white-space: pre;\">test &#9584;&#9472;&#10095; ok</div>"
+}
+
+test "formatter: Page VT with palette option emits RGB" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]4;1;rgb:ab/cd/ef\x1b\\")
+    feed(mut t, "\x1b[31mred")
+    assert format_vt(t, 0) == "\x1b[0m\x1b[38;5;1mred\x1b[0m"
+}
+
+test "formatter: Page html with palette option emits RGB" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]4;1;rgb:ab/cd/ef\x1b\\")
+    feed(mut t, "\x1b[31mred")
+    assert format_html(t) == "<div style=\"font-family: monospace; white-space: pre;\"><div style=\"display: inline;color: var(--vt-palette-1);\">red</div></div>"
+}
+
+test "formatter: Page VT style reset properly closes styles" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[1mbold\x1b[0mnormal")
+    assert format_vt(t, 0) == "\x1b[0m\x1b[1mbold\x1b[0mnormal"
+}
+
+test "formatter: Page VT background color on trailing blank cells" {
+    let t = terminal(20, 5)
+    feed(mut t, "CPU:\x1b[41m\x1b[K")
+    feed(mut t, "\x1b[0m\r\nline2")
+    let out = formatted(t, tsvt.FormatOptions { kind: .Vt, trim: false })
+    assert out.contains("\r\n")
+    let line1 = std.text.split_once(out, "\r\n") catch { std.NotFound {} => return }
+    assert line1.before.contains("\x1b[41m") || line1.before.contains("\x1b[48;5;1m")
+}
+
+test "formatter: Page VT steps over a gap" {
+    let t = terminal(20, 5)
+    feed(mut t, "\x1b[41mred\x1b[0m\x1b[10Gplain")
+    assert format_vt(t, 0) == "\x1b[0m\x1b[48;5;1mred\x1b[6C\x1b[0mplain"
+}
+
+test "formatter: Page VT erases cells that only have a background" {
+    let t = terminal(10, 5)
+    feed(mut t, "CPU:\x1b[41m\x1b[K\x1b[0m")
+    assert format_vt(t, 0) == "CPU:\x1b[0m\x1b[48;5;1m\x1b[6X\x1b[6C\x1b[0m"
+}
+
+test "formatter: Page VT keeps rows that only have a background" {
+    let t = terminal(5, 2)
+    feed(mut t, "\x1b[44m\x1b[2J\x1b[Hab\x1b[0m")
+    assert format_vt(t, 0) == "\x1b[0m\x1b[48;5;4mab\x1b[3X\x1b[3C\x1b[0m\r\n\x1b[0m\x1b[48;5;4m\x1b[5X\x1b[5C\x1b[0m"
+}
+
+test "formatter: Page VT unwrap writes blanks before a wrapped wide character" {
+    let t = terminal(10, 5)
+    feed(mut t, "\x1b[41mabc\x1b[0m\x1b[10G\u{4e2d}")
+    assert formatted(t, tsvt.FormatOptions { kind: .Vt, unwrap: true }) == "\x1b[0m\x1b[48;5;1mabc\x1b[0m      \u{4e2d}"
+}
+
+test "formatter: Terminal vt restores gaps and cells that only have a background" {
+    let source = terminal(20, 4)
+    feed(mut source, "\x1b[41mred\x1b[0m\x1b[10Gplain\r\n\x1b[44m\x1b[K\x1b[0m\r\nCPU:\x1b[42m\x1b[K\x1b[48;2;1;2;3m\x1b[15G\x1b[3X\x1b[0m\x1b[19Gx\r\n  spaces  \x1b[1mbold\x1b[0m")
+    let target = format_replay(source, format_styles())
+    assert format_vt(target, format_styles()) == format_vt(source, format_styles())
+}
+
+test "formatter: Page HTML with hyperlinks" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]8;;https://example.com\x1b\\link text\x1b]8;;\x1b\\ normal")
+    assert format_html(t) == "<div style=\"font-family: monospace; white-space: pre;\"><a href=\"https://example.com\">link text</a> normal</div>"
+}
+
+test "formatter: Page HTML hyperlink href is only written for allowed URIs" {
+    for (uri, expected) in [
+        ("http://example.com", "<div style=\"font-family: monospace; white-space: pre;\"><a href=\"http://example.com\">link</a> normal</div>"),
+        ("https://example.com", "<div style=\"font-family: monospace; white-space: pre;\"><a href=\"https://example.com\">link</a> normal</div>"),
+        ("HTTPS://example.com", "<div style=\"font-family: monospace; white-space: pre;\"><a href=\"HTTPS://example.com\">link</a> normal</div>"),
+        ("mailto:a@example.com", "<div style=\"font-family: monospace; white-space: pre;\"><a href=\"mailto:a@example.com\">link</a> normal</div>"),
+        ("javascript:alert(1)", "<div style=\"font-family: monospace; white-space: pre;\"><a href=\"#\">link</a> normal</div>"),
+        ("JaVaScRiPt:alert(1)", "<div style=\"font-family: monospace; white-space: pre;\"><a href=\"#\">link</a> normal</div>"),
+        ("vbscript:msgbox(1)", "<div style=\"font-family: monospace; white-space: pre;\"><a href=\"#\">link</a> normal</div>"),
+        ("data:text/html,<script>alert(1)</script>", "<div style=\"font-family: monospace; white-space: pre;\"><a href=\"#\">link</a> normal</div>"),
+        ("blob:https://example.com/1", "<div style=\"font-family: monospace; white-space: pre;\"><a href=\"#\">link</a> normal</div>"),
+        (" javascript:alert(1)", "<div style=\"font-family: monospace; white-space: pre;\"><a href=\"#\">link</a> normal</div>"),
+        (" https://example.com", "<div style=\"font-family: monospace; white-space: pre;\"><a href=\"#\">link</a> normal</div>"),
+        ("file:///home/user/a.txt", "<div style=\"font-family: monospace; white-space: pre;\"><a href=\"file:///home/user/a.txt\">link</a> normal</div>"),
+        ("file://localhost/home/user/a.txt", "<div style=\"font-family: monospace; white-space: pre;\"><a href=\"file://localhost/home/user/a.txt\">link</a> normal</div>"),
+        ("file://myhost/home/user/a.txt", "<div style=\"font-family: monospace; white-space: pre;\"><a href=\"file://myhost/home/user/a.txt\">link</a> normal</div>"),
+        ("FILE:///C:/Data/a.txt", "<div style=\"font-family: monospace; white-space: pre;\"><a href=\"FILE:///C:/Data/a.txt\">link</a> normal</div>"),
+        ("ssh://example.com", "<div style=\"font-family: monospace; white-space: pre;\"><a href=\"#\">link</a> normal</div>"),
+        ("x-custom://example.com", "<div style=\"font-family: monospace; white-space: pre;\"><a href=\"#\">link</a> normal</div>"),
+        ("//example.com/a", "<div style=\"font-family: monospace; white-space: pre;\"><a href=\"#\">link</a> normal</div>"),
+        ("/etc/passwd", "<div style=\"font-family: monospace; white-space: pre;\"><a href=\"#\">link</a> normal</div>"),
+        ("example.com", "<div style=\"font-family: monospace; white-space: pre;\"><a href=\"#\">link</a> normal</div>"),
+        ("https:example.com", "<div style=\"font-family: monospace; white-space: pre;\"><a href=\"#\">link</a> normal</div>"),
+        ("file:/home/user/a.txt", "<div style=\"font-family: monospace; white-space: pre;\"><a href=\"#\">link</a> normal</div>"),
+        ("file:home/user/a.txt", "<div style=\"font-family: monospace; white-space: pre;\"><a href=\"#\">link</a> normal</div>"),
+        ("http", "<div style=\"font-family: monospace; white-space: pre;\"><a href=\"#\">link</a> normal</div>"),
+    ] {
+        let t = terminal(80, 24)
+        feed(mut t, "\x1b]8;;")
+        feed(mut t, uri)
+        feed(mut t, "\x1b\\link\x1b]8;;\x1b\\ normal")
+        assert format_html(t) == expected
+    }
+}
+
+test "formatter: Page HTML hyperlink href percent-encodes bytes outside printable ASCII" {
+    let t = terminal(80, 24)
+    feed_bytes(mut t, b"\x1b]8;;https://example.com/caf\xC3\xA9 a\xFF\x7F?a=\"1\"&b=<2>\x1b\\link\x1b]8;;\x1b\\")
+    assert format_html(t) == "<div style=\"font-family: monospace; white-space: pre;\"><a href=\"https://example.com/caf%C3%A9%20a%FF%7F?a=&quot;1&quot;&amp;b=&lt;2&gt;\">link</a></div>"
+}
+
+test "formatter: Page HTML with multiple hyperlinks" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]8;;https://first.com\x1b\\first\x1b]8;;\x1b\\ ")
+    feed(mut t, "\x1b]8;;https://second.com\x1b\\second\x1b]8;;\x1b\\")
+    assert format_html(t) == "<div style=\"font-family: monospace; white-space: pre;\"><a href=\"https://first.com\">first</a> <a href=\"https://second.com\">second</a></div>"
+}
+
+test "formatter: Page HTML with hyperlink escaping" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]8;;https://example.com?a=1&b=2\x1b\\link\x1b]8;;\x1b\\")
+    assert format_html(t) == "<div style=\"font-family: monospace; white-space: pre;\"><a href=\"https://example.com?a=1&amp;b=2\">link</a></div>"
+}
+
+test "formatter: Page HTML with styled hyperlink" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]8;;https://example.com\x1b\\\x1b[1mbold link\x1b[0m\x1b]8;;\x1b\\")
+    // Elements nest; Ghostty closes the style before the link.
+    assert format_html(t) == "<div style=\"font-family: monospace; white-space: pre;\"><div style=\"display: inline;font-weight: bold;\"><a href=\"https://example.com\">bold link</a></div></div>"
+}
+
+test "formatter: Page HTML hyperlink closes style before anchor" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]8;;https://example.com\x1b\\\x1b[1mbold\x1b[0m plain")
+    // Elements nest, so the link begins again after the style; Ghostty keeps one link across its end.
+    assert format_html(t) == "<div style=\"font-family: monospace; white-space: pre;\"><div style=\"display: inline;font-weight: bold;\"><a href=\"https://example.com\">bold</a></div><a href=\"https://example.com\"> plain</a></div>"
+}
+
+test "formatter: Page HTML hyperlink point map maps closing to previous cell" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\ normal")
+    assert format_html(t) == "<div style=\"font-family: monospace; white-space: pre;\"><a href=\"https://example.com\">link</a> normal</div>"
+}

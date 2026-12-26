@@ -1,0 +1,39 @@
+/// Translated from Ghostty terminal/device_status.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "device_status: encode color scheme report dark" {
+    let t = terminal(80, 24)
+    t.host.color_scheme = .Some(.Dark)
+    feed(mut t, "\x1b[?996n")
+    assert replies(mut t) == "\x1b[?997;1n"
+}
+
+test "device_status: encode color scheme report light" {
+    let t = terminal(80, 24)
+    t.host.color_scheme = .Some(.Light)
+    feed(mut t, "\x1b[?996n")
+    assert replies(mut t) == "\x1b[?997;2n"
+}
+
+test "device_status: encode visibility report" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[?998n")
+    assert replies(mut t) == "\x1b[?999;1n"
+}
+
+test "device_status: encode keyboard report follows conformance level" {
+    for (level, reply) in [(1u16, "\x1b[?27;0n"), (62u16, "\x1b[?27;0n"), (63u16, "\x1b[?27;0;0n"), (64u16, "\x1b[?27;0;0;0n"), (65u16, "\x1b[?27;0;0;0n")] {
+        let t = terminal(80, 24)
+        t.host.conformance_level = level
+        feed(mut t, "\x1b[?26n")
+        assert replies(mut t) == reply
+    }
+}
+
+test "device_status: encode memory checksum report" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[?63;123n")
+    assert replies(mut t) == "\x1bP123!~0000\x1b\\"
+    feed(mut t, "\x1b[?63;65535n")
+    assert replies(mut t) == "\x1bP65535!~0000\x1b\\"
+}

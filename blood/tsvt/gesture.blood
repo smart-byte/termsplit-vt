@@ -1,0 +1,336 @@
+/// Pointer gestures that turn clicks and drags into selections: click counting, the drag threshold
+/// inside a cell, word, line and output granularity, rectangles, and autoscroll while the pointer
+/// is outside the grid.
+///
+/// Points are absolute rows and columns, see `Point`. The embedder owns the selection and the
+/// viewport: it sets the selection to what a method returns, and clears it on `None`. To autoscroll,
+/// it scrolls by the rows that `autoscroll_rows` returns, then calls `autoscroll_tick` with the cell
+/// under the pointer after that scroll.
+namespace tsvt
+
+/// The granularity that a click count selects.
+@derive(Copy, Eq, Show)
+pub enum SelectionBehavior {
+    Cell
+    Word
+    Line
+    Output
+}
+
+/// Cells for the first click, words for the second and lines for the third.
+pub const DEFAULT_SELECTION_BEHAVIORS: [SelectionBehavior; 3] = [SelectionBehavior.Cell, SelectionBehavior.Word, SelectionBehavior.Line]
+
+/// One primary-button press. `time` is in nanoseconds. A press repeats the click sequence when it
+/// comes within `repeat_interval` of the previous click and within `max_distance` pixels of the
+/// first click of the sequence. `behaviors` gives the granularity of click counts one to three.
+@derive(Copy)
+pub struct GesturePress {
+    pub time: u64
+    pub at: Point
+    pub xpos: f64
+    pub ypos: f64
+    pub max_distance: f64
+    pub repeat_interval: u64
+    pub behaviors: [SelectionBehavior; 3]
+}
+
+/// Cell size, left padding and grid height in pixels. The drag threshold and the autoscroll edges
+/// come from these.
+@derive(Copy)
+pub struct GestureGeometry {
+    pub columns: u64
+    pub cell_width: u64
+    pub padding_left: u64
+    pub screen_height: f64
+}
+
+/// One pointer position during a drag. `at` is the cell under the pointer.
+pub struct GestureDrag {
+    pub at: Point
+    pub xpos: f64
+    pub ypos: f64
+    pub rectangle: bool
+    pub geometry: GestureGeometry
+}
+
+/// The click sequence and the drag of one primary-button stream. Create it with
+/// `SelectionGesture.new`.
+pub struct SelectionGesture {
+    anchor: Point
+    anchor_alt: bool
+    /// `Terminal.resizes` at the press; a resize renumbers the rows.
+    anchor_resizes: u64
+    has_anchor: bool
+    count: u64
+    time: u64
+    behavior: SelectionBehavior
+    press_x: f64
+    press_y: f64
+    dragged: bool
+    scroll: i64
+}
+
+/// A gesture without a click.
+pub fn SelectionGesture.new() -> SelectionGesture {
+    SelectionGesture {
+        anchor: Point { row: 0, x: 0 }
+        anchor_alt: false
+        anchor_resizes: 0
+        has_anchor: false
+        count: 0
+        time: 0
+        behavior: SelectionBehavior.Cell
+        press_x: 0.0
+        press_y: 0.0
+        dragged: false
+        scroll: 0
+    }
+}
+
+/// Records a press and returns the selection that its click count selects. `None` clears the
+/// selection, which is what a plain cell click does. `boundaries` lists the word-ending codepoints.
+pub fn SelectionGesture.press(mut g: SelectionGesture, t: Terminal, ev: GesturePress, boundaries: [u32]) -> Option<Selection> {
+    if g.count > 0 && gst_repeats(g, t, ev) {
+        g.time = ev.time
+        g.dragged = false
+        g.scroll = 0
+        g.count = std.num.min(g.count + 1, 3)
+        g.behavior = gst_behavior(ev.behaviors, g.count - 1)
+        return gst_press_selection(t, g.behavior, ev.at, boundaries)
+    }
+    g.anchor = ev.at
+    g.anchor_alt = t.alternate
+    g.anchor_resizes = t.resizes
+    g.has_anchor = true
+    g.count = 1
+    g.behavior = ev.behaviors[0]
+    g.press_x = ev.xpos
+    g.press_y = ev.ypos
+    g.time = ev.time
+    g.dragged = false
+    g.scroll = 0
+    gst_press_selection(t, g.behavior, ev.at, boundaries)
+}
+
+/// Follows the pointer during a drag and returns the selection it spans, or `None` to clear it. A
+/// drag before a press, or one whose anchor has left the terminal or was moved by a resize, returns
+/// `None` and changes nothing. A drag that is not on the terminal does the same.
+pub fn SelectionGesture.drag(mut g: SelectionGesture, t: Terminal, ev: GestureDrag, boundaries: [u32]) -> Option<Selection> {
+    if g.count == 0 || !gst_anchored(g, t) || !gst_on(t, ev.at) { return .None }
+    if ev.at != g.anchor { g.dragged = true }
+    g.scroll = gst_scroll(ev.ypos, ev.geometry.screen_height)
+    let selection = match g.behavior {
+        .Cell => gst_cell_drag(t, g.anchor, ev.at, gst_pixel(g.press_x), gst_pixel(ev.xpos), ev.rectangle, ev.geometry),
+        .Word => gst_word_drag(t, g.anchor, ev.at, boundaries),
+        .Line => gst_line_drag(t, g.anchor, ev.at),
+        .Output => gst_output_drag(t, g.anchor, ev.at),
+    }
+    if g.behavior == SelectionBehavior.Cell && selection.is_some() { g.dragged = true }
+    selection
+}
+
+/// Ends the drag and stops autoscroll. `at` is the cell under the pointer at release, or `None`
+/// when the pointer is not over the grid. The gesture counts as dragged when the release is not on
+/// the press cell, or when the anchor has left the terminal.
+pub fn SelectionGesture.release(mut g: SelectionGesture, t: Terminal, at: Option<Point>) {
+    if g.count == 0 { return }
+    let moved = match at {
+        .Some(p) => !gst_anchored(g, t) || p != g.anchor,
+        .None => true,
+    }
+    g.dragged = g.dragged || moved
+    g.scroll = 0
+}
+
+/// Whether the click sequence has seen a drag: the pointer left the press cell, or the release was
+/// off that cell.
+pub fn SelectionGesture.dragged(g: SelectionGesture) -> bool {
+    g.dragged
+}
+
+/// Rows to scroll the viewport before the next `autoscroll_tick`: -1 while the drag is held above
+/// the grid, 1 below it, 0 otherwise. A gesture whose anchor has left the terminal drops its click
+/// sequence and returns 0.
+pub fn SelectionGesture.autoscroll_rows(mut g: SelectionGesture, t: Terminal) -> i64 {
+    if g.count == 0 || g.scroll == 0 { return 0 }
+    if !gst_anchored(g, t) {
+        SelectionGesture.reset(mut g)
+        return 0
+    }
+    g.scroll
+}
+
+/// Replays the drag at `ev.at`, the cell under the pointer after the viewport scrolled by the rows
+/// that `autoscroll_rows` returned. Without autoscroll it returns `None` and changes nothing.
+pub fn SelectionGesture.autoscroll_tick(mut g: SelectionGesture, t: Terminal, ev: GestureDrag, boundaries: [u32]) -> Option<Selection> {
+    if g.count == 0 || g.scroll == 0 { return .None }
+    SelectionGesture.drag(mut g, t, ev, boundaries)
+}
+
+/// Cancels the click sequence. The next press starts a new one.
+pub fn SelectionGesture.reset(mut g: SelectionGesture) {
+    g.count = 0
+    g.time = 0
+    g.behavior = SelectionBehavior.Cell
+    g.dragged = false
+    g.scroll = 0
+    g.has_anchor = false
+}
+
+/// Whether the anchor is still a row of the terminal, on the same screen as at the press.
+priv fn gst_anchored(g: SelectionGesture, t: Terminal) -> bool {
+    g.has_anchor && g.anchor_alt == t.alternate && g.anchor_resizes == t.resizes && g.anchor.row >= t.first_row()
+}
+
+/// Whether `p` is a cell of the terminal, its scrollback included.
+priv fn gst_on(t: Terminal, p: Point) -> bool {
+    p.row >= t.first_row() && p.row <= sel_last_row(t) && p.x < t.cols
+}
+
+/// Whether a press continues the click sequence of `g`.
+priv fn gst_repeats(g: SelectionGesture, t: Terminal, ev: GesturePress) -> bool {
+    if ev.time < g.time { return false }
+    if ev.time - g.time > ev.repeat_interval { return false }
+    let dx = ev.xpos - g.press_x
+    let dy = ev.ypos - g.press_y
+    if std.f64.sqrt(dx * dx + dy * dy) > ev.max_distance { return false }
+    g.anchor_alt == t.alternate
+}
+
+priv fn gst_behavior(behaviors: [SelectionBehavior; 3], i: u64) -> SelectionBehavior {
+    match i {
+        0 => behaviors[0],
+        1 => behaviors[1],
+        _ => behaviors[2],
+    }
+}
+
+priv fn gst_press_selection(t: Terminal, behavior: SelectionBehavior, at: Point, boundaries: [u32]) -> Option<Selection> {
+    match behavior {
+        .Cell => .None,
+        .Word => t.select_word(at, boundaries),
+        .Line => t.select_line(at, false),
+        .Output => t.select_output(at),
+    }
+}
+
+/// The autoscroll direction for a pointer at height `ypos`: the top and bottom pixel rows are edges.
+priv fn gst_scroll(ypos: f64, height: f64) -> i64 {
+    if ypos <= 1.0 { return -1 }
+    if ypos > height - 1.0 { return 1 }
+    0
+}
+
+/// A pixel coordinate as a cell coordinate: negative and NaN values count as zero, large ones
+/// saturate at the largest 32-bit value.
+priv fn gst_pixel(v: f64) -> u64 {
+    if !(v > 0.0) { return 0 }
+    if v >= 4294967295.0 { return 4294967295 }
+    v.to_u64()
+}
+
+/// `columns * cell_width`, saturated at the largest 32-bit value.
+priv fn gst_span(columns: u64, cell_width: u64) -> u64 {
+    let product = std.num.min(columns, 0xFFFF_FFFF) * std.num.min(cell_width, 0xFFFF_FFFF)
+    std.num.min(product, 0xFFFF_FFFF)
+}
+
+priv fn gst_left_clamp(p: Point) -> Point {
+    if p.x > 0 { Point { row: p.row, x: p.x - 1 } } else { p }
+}
+
+priv fn gst_right_clamp(t: Terminal, p: Point) -> Point {
+    if p.x + 1 < t.cols { Point { row: p.row, x: p.x + 1 } } else { p }
+}
+
+/// The cell before `p` in reading order, which is the last cell of the row above at the left edge.
+priv fn gst_left_wrap(t: Terminal, p: Point) -> Option<Point> {
+    if p.x > 0 { return .Some(Point { row: p.row, x: p.x - 1 }) }
+    if p.row > t.first_row() { return .Some(Point { row: p.row - 1, x: t.cols - 1 }) }
+    .None
+}
+
+/// The cell after `p` in reading order, which is the first cell of the row below at the right edge.
+priv fn gst_right_wrap(t: Terminal, p: Point) -> Option<Point> {
+    if p.x + 1 < t.cols { return .Some(Point { row: p.row, x: p.x + 1 }) }
+    if p.row < sel_last_row(t) { return .Some(Point { row: p.row + 1, x: 0 }) }
+    .None
+}
+
+/// The selection of one press-to-pointer drag inside cells. Both ends are cells, and the click and
+/// drag cells are included or left out depending on which side of its cell the pointer is.
+priv fn gst_cell_drag(t: Terminal, click: Point, drag: Point, click_px: u64, drag_px: u64, rectangle: bool, geo: GestureGeometry) -> Option<Selection> {
+    if geo.columns == 0 || geo.cell_width == 0 { return .None }
+    let cw = std.num.min(geo.cell_width, 0xFFFF_FFFF)
+    let threshold = (cw * 6 + 5) / 10
+    let max_x = gst_span(geo.columns, cw) - 1
+    let drag_fraction = std.num.min(drag_px - std.num.min(drag_px, geo.padding_left), max_x) % cw
+    let click_fraction = std.num.min(click_px - std.num.min(click_px, geo.padding_left), max_x) % cw
+    let same = drag == click
+    let before = if same {
+        drag_fraction < click_fraction
+    } else if rectangle {
+        drag.x < click.x || (drag.x == click.x && drag_fraction < click_fraction)
+    } else {
+        sel_before(drag, click)
+    }
+    let include_click = if before { click_fraction >= threshold } else { click_fraction < threshold }
+    let include_drag = if before { drag_fraction < threshold } else { drag_fraction >= threshold }
+    let start = if include_click {
+        click
+    } else if before {
+        if rectangle { gst_left_clamp(click) } else { gst_left_wrap(t, click) ?? click }
+    } else if rectangle {
+        gst_right_clamp(t, click)
+    } else {
+        gst_right_wrap(t, click) ?? click
+    }
+    let end = if include_drag {
+        drag
+    } else if before {
+        if rectangle { gst_right_clamp(t, drag) } else { gst_right_wrap(t, drag) ?? drag }
+    } else if rectangle {
+        gst_left_clamp(drag)
+    } else {
+        gst_left_wrap(t, drag) ?? drag
+    }
+    // An end that is left out can take the last cell with it.
+    let click_empty = same || end == click || (rectangle && (click.x == drag.x || end.x == click.x))
+    let drag_empty = start == drag || (rectangle && start.x == drag.x)
+    if (!include_click && click_empty) || (!include_drag && drag_empty) { return .None }
+    .Some(Selection { start, end, rectangle })
+}
+
+/// The words from the click word to the word under the drag, in either direction.
+priv fn gst_word_drag(t: Terminal, click: Point, drag: Point, boundaries: [u32]) -> Option<Selection> {
+    let word_start = t.select_word_between(click, drag, boundaries) ?? return .None
+    let word_current = t.select_word_between(drag, click, boundaries) ?? return .None
+    if sel_before(drag, click) {
+        .Some(Selection { start: word_current.start, end: word_start.end, rectangle: false })
+    } else {
+        .Some(Selection { start: word_start.start, end: word_current.end, rectangle: false })
+    }
+}
+
+/// The lines from the click line to the line under the drag, in either direction.
+priv fn gst_line_drag(t: Terminal, click: Point, drag: Point) -> Option<Selection> {
+    let line = t.select_line(drag, false) ?? return .None
+    let base = t.select_line(click, false) ?? return .None
+    if sel_before(drag, click) {
+        .Some(Selection { start: line.start, end: base.end, rectangle: false })
+    } else {
+        .Some(Selection { start: base.start, end: line.end, rectangle: false })
+    }
+}
+
+/// The output blocks from the click block to the block under the drag, in either direction. When the
+/// drag is not on output, the click block alone is selected.
+priv fn gst_output_drag(t: Terminal, click: Point, drag: Point) -> Option<Selection> {
+    let base = t.select_output(click) ?? return .None
+    let current = t.select_output(drag) ?? return .Some(base)
+    if sel_before(drag, click) {
+        .Some(Selection { start: current.start, end: base.end, rectangle: false })
+    } else {
+        .Some(Selection { start: base.start, end: current.end, rectangle: false })
+    }
+}

@@ -1,0 +1,11 @@
+# Build output and local state
+out/
+/tmp/
+/target/
+.blood/
+node_modules/
+dist/
+tsvt-fuzz
+/packages/terminal/lib/generated/
+*.tgz
+.DS_Store

@@ -1,0 +1,26 @@
+namespace tsvt
+
+test "base64 may lack its padding, but not a part of it" {
+    let cases: [(str, str, u8); 8] = [
+        ("", "", 0),
+        ("YWJj", "abc", 0),
+        ("YQ==", "a", 0),
+        ("YQ", "a", 0),
+        ("YWI=", "ab", 0),
+        ("YWI", "ab", 0),
+        // The last character has bits that no encoder sets.
+        ("YR==", "a", 1),
+        ("YWK", "ab", 2),
+    ]
+    for (text, want, spare) in cases {
+        let out = std.bytes.Bytes.new()
+        assert b64_decode(std.bytes.of_str(text), mut out) == .Some(spare)
+        assert out.view_of() == std.bytes.of_str(want)
+    }
+}
+
+test "damaged base64 is refused" {
+    for text in ["YQ=", "=", "==", "====", "A===", "AB=C", "Y", "YWJjY", "YWJj=", "YWI==", "YQ==YQ==", "YQ==\n", " YWI", "YW Ij", "YW-_"] {
+        assert b64_decode(std.bytes.of_str(text), mut std.bytes.Bytes.new()) is .None
+    }
+}

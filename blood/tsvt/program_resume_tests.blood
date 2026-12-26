@@ -1,0 +1,120 @@
+namespace tsvt
+
+priv const PRT_MAC: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+/// `Set`, `Clear`, `Invalid`, or `ignored` for a report that no event is made of.
+priv fn prt_result(pairs: str) -> str {
+    let report = program_resume_parse(std.bytes.of_str("$pairs:mac=$PRT_MAC")) ?? return "ignored"
+    match report.action {
+        .Set { argv: _, cwd: _ } => "Set"
+        .Clear => "Clear"
+        .Invalid => "Invalid"
+    }
+}
+
+priv fn prt_with(argv: str) -> str {
+    prt_result("pid=1:time=1:argv=$argv")
+}
+
+priv fn prt_base64(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    b64_encode(std.bytes.of_str(text), mut out)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+test "a set report with cwd and need parses argv, cwd, and the signed prefix" {
+    let signed = "pid=74877:time=1795543200:argv=bnZpbQ==,LVM=,L3RtcC9zZXNzaW9uLnZpbQ==:cwd=L3Nydi9hcHA=:need=cwd"
+    let .Some(r) = program_resume_parse(std.bytes.of_str("$signed:mac=$PRT_MAC")) else { assert false }
+    assert r.pid == 74877
+    assert r.time == 1795543200
+    assert r.action == .Set { argv: ["nvim", "-S", "/tmp/session.vim"], cwd: .Some("/srv/app") }
+    assert std.text.from_utf8_lossy(r.signed_body.view_of()) == signed
+    assert r.mac[0] == 0x01
+    assert r.mac[31] == 0xef
+}
+
+// The valid reports of the specification, whose macs are real for this token:
+// https://www.superlogical.com/rex/docs/build/program-resume
+test "the examples of the specification verify with their token" {
+    let session = "/home/user/.local/state/nvim/sessions/8f2c1d.vim"
+    let examples: Vec<(str, u32, ProgramResumeAction)> = [
+        ("pid=74877:time=1795543200:argv=bnZpbQ==,LVM=,L2hvbWUvdXNlci8ubG9jYWwvc3RhdGUvbnZpbS9zZXNzaW9ucy84ZjJjMWQudmlt:mac=9dbb99bfb856749a87563839d7ce9062818d78cf25909db93f309e0cd3b1909b", 74877, .Set { argv: ["nvim", "-S", session], cwd: .None }),
+        ("pid=74877:time=1795543200:clear=1:mac=c30603369f98fef581a4098be889175b0c74f0641e49f8b25f4326cb38f97c93", 74877, .Clear),
+        ("pid=74877:time=1795543200:argv=bGF6eWdpdA==:cwd=L2hvbWUvdXNlci9zcmMvcHJvamVjdA==:mac=35cb909805c380336efd3689a125acc774a9dec8422a1d21492ebec06ca758e1", 74877, .Set { argv: ["lazygit"], cwd: .Some("/home/user/src/project") }),
+        ("pid=90412:time=1795543200:argv=cmVzdW1lLXdyYXA=,c3No,ZGV2Ym94:mac=e76149d0ba54a83570ffab0583867dacdfa23928ba9d18604f0badea88b62b65", 90412, .Set { argv: ["resume-wrap", "ssh", "devbox"], cwd: .None }),
+    ]
+    for (body, pid, action) in examples {
+        let .Some(r) = program_resume_parse(std.bytes.of_str(body)) else { assert false }
+        assert r.pid == pid
+        assert r.time == 1795543200
+        assert r.action == action
+        let signed = std.bytes.Bytes.new()
+        signed.push_bytes(r.signed_body.view_of())
+        signed.push_str(":dummy-token-replace-me")
+        assert std.crypto.sha256(signed.view_of()) == r.mac
+    }
+}
+
+test "a report that nobody can verify or assign is ignored" {
+    assert program_resume_parse(b"?") is .None
+    assert program_resume_parse(b"pid=1:time=1:clear=1") is .None
+    assert program_resume_parse(std.bytes.of_str(":mac=$PRT_MAC")) is .None
+    assert program_resume_parse(std.bytes.of_str("mac=$PRT_MAC:pid=1:time=1:clear=1")) is .None
+    assert program_resume_parse(b"pid=1:time=1:clear=1:mac=0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef") is .None
+    for pairs in [
+        "time=1:clear=1", "pid=1:clear=1", "pid=:time=1:clear=1", "pid=0:time=1:clear=1", "pid=01:time=1:clear=1",
+        "pid=4294967296:time=1:clear=1", "pid=1:time=0:clear=1", "pid=1:time=18446744073709551616:clear=1",
+        "pid=-1:time=1:clear=1", "pid=1:pid=1:time=1:clear=1", "pid=1:time=1:time=2:clear=1",
+    ] {
+        assert prt_result(pairs) == "ignored"
+    }
+    assert prt_result("pid=4294967295:time=18446744073709551615:clear=1") == "Clear"
+}
+
+test "a report that breaks a rule is invalid, so that the older command goes" {
+    for pairs in [
+        "", "argv=bnZpbQ==:clear=1", "clear=0", "clear=", "clear=1:clear=1", "argv=bnZpbQ==:argv=bnZpbQ==", "clear=1:mac=$PRT_MAC",
+        "clear=1:need=future", "clear=1:need=", "clear=1:need=cwd,", "argv=bnZpbQ==:cwd=", "argv=bnZpbQ==:cwd=cHJvamVjdA==",
+        "argv=", "argv=,bnZpbQ==", "argv=bnZpbQ=", "argv=bnZpbR==", "argv=bnZpbQ==,YQNi", "argv=bnZpbQ==,YQ1i", "argv=bnZpbQ==,YcKFYg==",
+        "argv=bnZpbQ==,/w==", "clear=1:extra", "clear=1:=a", "clear=1:extra=a b", "clear=1:extra2=a", "clear=1:extra=a:extra=b", "clear=1:",
+    ] {
+        assert prt_result("pid=1:time=1:$pairs") == "Invalid"
+    }
+}
+
+test "a report may carry unknown keys of any length, empty arguments and many arguments" {
+    assert prt_result("clear=1:pid=1:extra=:time=1") == "Clear"
+    assert prt_result("clear=1:pid=1:aratherlongkeyofalaterversion=a,b/c+d=:time=1") == "Clear"
+    assert prt_result("clear=1:cwd=L3RtcA==:pid=1:time=1") == "Clear"
+    assert prt_with("bnZpbQ==,") == "Set"
+    let .Some(r) = program_resume_parse(std.bytes.of_str("pid=1:time=1:argv=bnZpbQ==,,LVM=:mac=$PRT_MAC")) else { assert false }
+    assert r.action == .Set { argv: ["nvim", "", "-S"], cwd: .None }
+    let many = "bnZpbQ"
+    for _ in 0..500 { many = "$many,YQ" }
+    assert prt_with(many) == "Set"
+}
+
+test "the first argument is a command name or an absolute path, and cwd an absolute path" {
+    for name in ["nvim", "g++", "[", "ab:c"] { assert prt_with(prt_base64(name)) == "Set" }
+    for path in ["/usr/bin/nvim", "C:\\tools\\nvim.exe", "c:/tools/nvim.exe", "\\\\server\\share\\nvim.exe"] {
+        assert prt_with(prt_base64(path)) == "Set"
+        assert prt_with("bnZpbQ==:cwd=${prt_base64(path)}") == "Set"
+    }
+    for other in ["-x", "./run.sh", "bin/run", "bin\\run", "\\code", "C:code", "C:", "\\\\", "\\\\\\a", "..\\a"] {
+        assert prt_with(prt_base64(other)) == "Invalid"
+    }
+    for relative in ["nvim", "./src", "C:code", "\\code", "\\\\", ""] {
+        assert prt_with("bnZpbQ==:cwd=${prt_base64(relative)}") == "Invalid"
+    }
+}
+
+test "a resume report reaches the embedder only when it takes part, valid or not" {
+    let body = "\x1b]7577;pid=7:time=1:argv=Li9ydW4uc2g=:mac=$PRT_MAC\x1b\\"
+    let t = Terminal.new(Config { cols: 10, rows: 2 })
+    assert t.write(std.bytes.of_str(body)) == body.len()
+    assert t.next_event() is .None
+    t.host.program_resume = true
+    assert t.write(std.bytes.of_str(body)) == body.len()
+    let .Some(event) = t.next_event() else { assert false }
+    assert event is .Resume(r) && r.pid == 7 && r.action is .Invalid
+}

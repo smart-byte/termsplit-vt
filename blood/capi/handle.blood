@@ -1,0 +1,585 @@
+/// One terminal behind a C handle, with the state that a C caller needs between calls.
+namespace tsvt_c
+
+/// Most columns or rows that `tsvtb_new` and `tsvtb_resize` accept.
+pub const MAX_SIDE: u64 = 10_000
+/// Most scrollback rows that `tsvtb_new` accepts.
+pub const MAX_SCROLLBACK: u64 = 1_000_000
+/// Returned by functions that answer with a size or count when the handle or an index is invalid.
+pub const INVALID: u64 = 0xFFFF_FFFF_FFFF_FFFF
+/// Clipboard requests that stay open at a time; the oldest is answered as busy when one more comes.
+pub const OPEN_REQUESTS: u64 = 16
+/// Items that a drag keeps for its drop; `tsvtb_drag_add` refuses more.
+pub const DRAG_ITEMS: u64 = 16
+
+/// Words per cell in the buffer of `tsvtb_read_row`: codepoint, width, foreground, background,
+/// underline, attributes, link, flags.
+pub const CELL_WORDS: u64 = 8
+
+pub const WIDTH_SHIFT: u64 = 26
+pub const CURSOR_VISIBLE: u32 = 1
+pub const CURSOR_BLINKING: u32 = 2
+pub const CURSOR_PENDING_WRAP: u32 = 4
+pub const CURSOR_FOLLOWS_DEFAULT: u32 = 8
+pub const CURSOR_SHAPE_SHIFT: u32 = 4
+
+/// Cell flags of `tsvtb_read_row`.
+pub const CELL_PROTECTED_FLAG: u32 = 1
+pub const CELL_SEMANTIC_SHIFT: u32 = 1
+pub const CELL_CLUSTER_FLAG: u32 = 8
+pub const CELL_FOREGROUND_DEFAULT: u32 = 16
+pub const CELL_BACKGROUND_DEFAULT: u32 = 32
+pub const CELL_UNDERLINE_COLORED: u32 = 64
+
+/// Event kinds of `tsvtb_next_event`. Zero means that there is none.
+pub const EVENT_NONE: u32 = 0
+pub const EVENT_BELL: u32 = 1
+pub const EVENT_TITLE: u32 = 2
+pub const EVENT_DIRECTORY: u32 = 3
+pub const EVENT_NOTIFICATION: u32 = 4
+pub const EVENT_PROGRESS: u32 = 5
+pub const EVENT_CLIPBOARD_TEXT: u32 = 6
+pub const EVENT_CLIPBOARD_QUERY: u32 = 7
+pub const EVENT_RESIZE_REQUEST: u32 = 8
+pub const EVENT_RESET: u32 = 9
+pub const EVENT_COLOR: u32 = 10
+pub const EVENT_PROMPT: u32 = 11
+pub const EVENT_PROGRAM_STATUS: u32 = 12
+pub const EVENT_CLIPBOARD_WRITE: u32 = 13
+pub const EVENT_CLIPBOARD_READ: u32 = 14
+pub const EVENT_DRAG_AND_DROP: u32 = 15
+
+/// A clipboard write that the program made and that waits for its answer.
+priv struct OpenWrite {
+    write: tsvt.ClipboardWrite
+}
+
+/// A clipboard read that waits for its data and its answer.
+priv struct OpenRead {
+    read: tsvt.ClipboardRead
+    available: Vec<str>
+    contents: Vec<tsvt.ClipboardContent>
+}
+
+/// Settings of the gesture, as `tsvtb_gesture_set` stores them.
+priv struct GestureSettings {
+    repeat_interval: u64
+    repeat_distance: f64
+    behaviors: [tsvt.SelectionBehavior; 3]
+    boundaries: Vec<u32>
+    cell_width: u64
+    padding_left: u64
+    height: f64
+}
+
+/// A terminal with the state a C caller needs between calls. The buffers are reused.
+priv struct CTerm {
+    t: tsvt.Terminal
+    frame: tsvt.Frame
+    /// Row the cursor was in at the last update.
+    cursor_row: u64 = 0
+    /// Replies taken from the terminal, of which the first `replies_sent` bytes were copied out.
+    replies: std.bytes.Bytes
+    replies_sent: u64 = 0
+    row: tsvt.Row
+    scalars: buf<u32>
+    gesture: Option<tsvt.SelectionGesture>
+    settings: GestureSettings
+    search: Option<tsvt.Search> = .None
+    writes: std.Map<u32, OpenWrite>
+    reads: std.Map<u32, OpenRead>
+    next_request: u32 = 1
+    drag_items: Vec<tsvt.DropItem>
+    mouse: tsvt.MouseState
+    key_alt: tsvt.KeyOptionAsAlt = .False
+    key_macos: bool = false
+}
+
+/// The payload of a handle's box. The terminal sits in a one-element buffer, so that a claim moves
+/// only the buffer header and the terminal is used where it lies.
+priv struct CBox {
+    cell: buf<CTerm>
+}
+
+priv const TERM: std.hot.BoxKey<CBox> = std.hot.box_key<CBox>()
+
+/// Puts a new terminal into the payload of a box.
+priv fn cbox_new(move c: CTerm) -> CBox {
+    let cell = std.buf.new<CTerm>()
+    cell.push(move c)
+    CBox { cell }
+}
+
+/// The word boundaries of a terminal that was never given options: those of `tsvt_gesture_options_init`.
+priv fn default_boundaries() -> Vec<u32> {
+    let v = Vec.new<u32>()
+    for x in tsvt.DEFAULT_WORD_BOUNDARIES { v.push(x) }
+    v
+}
+
+/// Creates a terminal. The sizes must already be within the limits of `tsvtb_new`.
+pub fn cterm_new(config: [u64]) -> CTerm {
+    let shape: tsvt.CursorShape = match config[5] {
+        0 => .Block
+        1 => .Underline
+        _ => .Bar
+    }
+    let t = tsvt.Terminal.new(tsvt.Config {
+        cols: config[0]
+        rows: config[1]
+        scrollback_rows: config[2]
+        scrollback_bytes: if config[3] == 0 { std.u64.MAX } else { config[3] }
+        graphics_bytes: config[4]
+        cursor_shape: shape
+        cursor_blink: config[6] != 0
+        events: config[7] != 0
+    })
+    CTerm {
+        t: move t
+        frame: tsvt.Frame.new()
+        replies: std.bytes.Bytes.new()
+        row: tsvt.Row.new()
+        scalars: std.buf.new<u32>()
+        gesture: .Some(tsvt.SelectionGesture.new())
+        settings: GestureSettings {
+            repeat_interval: 500_000_000
+            repeat_distance: 5.0
+            behaviors: [.Cell, .Word, .Line]
+            boundaries: default_boundaries()
+            cell_width: 0
+            padding_left: 0
+            height: 0.0
+        }
+        writes: std.Map.new<u32, OpenWrite>()
+        reads: std.Map.new<u32, OpenRead>()
+        drag_items: Vec.new<tsvt.DropItem>()
+        mouse: tsvt.MouseState { last_cell: .Untracked }
+    }
+}
+
+/// Claims the terminal of a handle. `None` for zero, a freed handle or a handle of another type.
+priv fn cterm_lease(handle: u64) -> Option<(std.hot.BoxLease<CBox>, CBox)> {
+    match std.hot.try_box_lease<CBox>(handle, TERM) {
+        .Claimed(pair) => .Some(move pair)
+        .Invalid => .None
+        .Busy => .None
+    }
+}
+
+/// Gives back a terminal claimed with `cterm_lease`.
+priv fn cterm_give(move lease: std.hot.BoxLease<CBox>, move b: CBox) {
+    std.hot.box_restore<CBox>(move lease, move b)
+}
+
+/// Copies the next replies to `out`, as many bytes as fit, and returns how many there were.
+pub fn cterm_take_replies(mut c: CTerm, mut out: [u8]) -> u64 {
+    if c.replies_sent == c.replies.len() {
+        c.replies.clear()
+        c.replies_sent = 0
+    }
+    if c.replies.len() - c.replies_sent < out.len() { c.t.take_replies(mut c.replies) }
+    let count = std.num.min(c.replies.len() - c.replies_sent, out.len())
+    let _ = copy_out(c.replies.view_range(c.replies_sent, c.replies_sent + count), mut out)
+    c.replies_sent += count
+    count
+}
+
+/// Copies `from` to `out` when it fits and returns its length either way.
+pub fn copy_out(from: [u8], mut out: [u8]) -> u64 {
+    if from.len() <= out.len() {
+        for i in 0..from.len() { out[i] = from[i] }
+    }
+    from.len()
+}
+
+/// Brings the frame up to date. 0 when nothing has to be drawn, 1 when the rows for which
+/// `row_changed` holds have to be drawn, 2 when everything has to be or rows have moved.
+pub fn cterm_update(mut c: CTerm) -> u32 {
+    let damage = c.t.update(mut c.frame)
+    let row = c.t.cursor().y
+    if row != c.cursor_row {
+        if c.cursor_row < c.t.rows() { c.frame.mark(c.cursor_row) }
+        c.frame.mark(row)
+        c.cursor_row = row
+        if damage is .Nothing { return 1 }
+    }
+    match damage {
+        .Nothing => 0
+        .Rows => if c.frame.rows_moved() { 2 } else { 1 }
+        .All => 2
+    }
+}
+
+/// Copies row `index` (counted from the oldest kept row) into `c.row`.
+pub fn cterm_load(mut c: CTerm, index: u64) -> bool {
+    c.t.read_row(index, mut c.row)
+}
+
+/// Writes `CELL_WORDS` words per cell for the `cols` cells of `c.row` into `out`, which must be
+/// that large.
+pub fn cterm_pack(mut c: CTerm, mut out: [u32]) {
+    let cols = c.t.cols()
+    for x in 0..cols {
+        let cell = if x < c.row.used { c.row.cells.get(x) } else { 0 }
+        let style = c.t.row_style(c.row, x)
+        let (codepoint, cluster) = cell_scalar(mut c, x, cell)
+        let bg: u32 = match cell & tsvt.CELL_TAG {
+            tsvt.TAG_BG_PALETTE => tsvt.COLOR_PALETTE | (cell & 0xFF).to_u32()
+            tsvt.TAG_BG_RGB => tsvt.COLOR_RGB | (cell & 0xFF_FFFF).to_u32()
+            _ => style.bg
+        }
+        let foreground = resolve(c.t, style.fg, true)
+        let background = resolve(c.t, bg, false)
+        let underline = if style.underline == tsvt.COLOR_NONE { foreground } else { resolve(c.t, style.underline, true) }
+        let flags: u32 = 0
+        if cell & tsvt.CELL_PROTECTED != 0 { flags |= CELL_PROTECTED_FLAG }
+        flags |= ((cell & tsvt.CELL_SEMANTIC) >> 29).to_u32() << CELL_SEMANTIC_SHIFT
+        if cluster { flags |= CELL_CLUSTER_FLAG }
+        if style.fg == tsvt.COLOR_NONE { flags |= CELL_FOREGROUND_DEFAULT }
+        if bg == tsvt.COLOR_NONE { flags |= CELL_BACKGROUND_DEFAULT }
+        if style.underline != tsvt.COLOR_NONE { flags |= CELL_UNDERLINE_COLORED }
+        let at = x * CELL_WORDS
+        out[at] = codepoint
+        out[at + 1] = ((cell & tsvt.CELL_WIDTH) >> WIDTH_SHIFT).to_u32()
+        out[at + 2] = foreground
+        out[at + 3] = background
+        out[at + 4] = underline
+        out[at + 5] = style.attrs
+        out[at + 6] = style.link
+        out[at + 7] = flags
+    }
+}
+
+/// The first scalar of a cell and whether it has more. Only clusters need the scalar list.
+priv fn cell_scalar(mut c: CTerm, x: u64, cell: u64) -> (u32, bool) {
+    let tag = cell & tsvt.CELL_TAG
+    if tag == tsvt.TAG_CLUSTER {
+        c.scalars.clear()
+        c.t.row_scalars(c.row, x, mut c.scalars)
+        return (c.scalars.get(0), c.scalars.len() > 1)
+    }
+    if tag == 0 { ((cell & tsvt.CELL_PAYLOAD).to_u32(), false) } else { (0, false) }
+}
+
+/// `0xRRGGBB` of a `COLOR_*` value. A default is white on black unless the program set one.
+priv fn resolve(t: tsvt.Terminal, color: u32, foreground: bool) -> u32 {
+    if color & tsvt.COLOR_RGB != 0 { return color & 0xFF_FFFF }
+    if color == tsvt.COLOR_NONE { return default_color(t, foreground) }
+    rgb_pack(t.palette((color & 0xFF).to_u8()))
+}
+
+priv fn default_color(t: tsvt.Terminal, foreground: bool) -> u32 {
+    let swap = t.has_mode(tsvt.MODE_REVERSE_COLORS)
+    let color = if foreground != swap { t.color(.Foreground) } else { t.color(.Background) }
+    if color is .Some(c) { return rgb_pack(c) }
+    if foreground != swap { 0xFF_FFFF } else { 0 }
+}
+
+/// `0xRRGGBB` of a color.
+pub fn rgb_pack(c: tsvt.Rgb) -> u32 { (c.r.to_u32() << 16) | (c.g.to_u32() << 8) | c.b.to_u32() }
+
+/// The `tsvt.Rgb` of a 0xRRGGBB value; the high byte is ignored.
+pub fn rgb_unpack(c: u32) -> tsvt.Rgb {
+    tsvt.Rgb { r: ((c >> 16) & 0xFF).to_u8(), g: ((c >> 8) & 0xFF).to_u8(), b: (c & 0xFF).to_u8() }
+}
+
+/// Appends the scalars of cell `x` of `c.row`, which the caller has loaded.
+pub fn cterm_scalars(mut c: CTerm, x: u64, mut out: [u32]) -> u64 {
+    c.scalars.clear()
+    c.t.row_scalars(c.row, x, mut c.scalars)
+    let count = c.scalars.len()
+    if count <= out.len() {
+        for i in 0..count { out[i] = c.scalars.get(i) }
+    }
+    count
+}
+
+/// The cursor as flags of `CURSOR_*` and the shape in the bits from `CURSOR_SHAPE_SHIFT` on.
+pub fn cterm_cursor_flags(c: CTerm) -> u32 {
+    let cursor = c.t.cursor()
+    let shape: u32 = match cursor.shape {
+        .Underline => 1
+        .Bar => 2
+        _ => 0
+    }
+    let flags = shape << CURSOR_SHAPE_SHIFT
+    if cursor.visible { flags |= CURSOR_VISIBLE }
+    if cursor.blinking { flags |= CURSOR_BLINKING }
+    if cursor.pending_wrap { flags |= CURSOR_PENDING_WRAP }
+    if cursor.follows_default { flags |= CURSOR_FOLLOWS_DEFAULT }
+    flags
+}
+
+/// Takes the next event that the header lists and writes its payload to `out` when it fits. Its
+/// kind goes to `kind[0]`, `EVENT_NONE` when there is no event. When the payload is larger than
+/// `out`, nothing changes and the size of the payload is returned.
+pub fn cterm_next_event(mut c: CTerm, mut kind: [u32], mut out: [u8]) -> u64 {
+    while true {
+        let body = std.bytes.Bytes.new()
+        kind[0] = match c.t.peek_event() {
+            .Some(event) => event_encode(event, c.next_request, mut body)
+            .None => EVENT_NONE
+        }
+        let len = copy_out(body.view_of(), mut out)
+        if len > out.len() { return len }
+        let taken = c.t.next_event()
+        if kind[0] != EVENT_NONE || taken is .None {
+            if taken is .Some(event) { request_open(mut c, move event) }
+            return len
+        }
+    }
+    0
+}
+
+/// Gives a clipboard request that was handed out its number and keeps it open until the answer.
+priv fn request_open(mut c: CTerm, move event: tsvt.Event) {
+    let id = c.next_request
+    match move event {
+        .ClipboardWrite(write) => open_write(mut c, id, move write)
+        .ClipboardRead(read) => open_read(mut c, id, move read)
+        _ => return
+    }
+    c.next_request = id.wrapping_add(1)
+}
+
+/// Encodes an event as its kind and payload. The payload layouts are in `tsvt.h`. Events that the
+/// header does not list give `EVENT_NONE` and are skipped. `id` is the number of a clipboard request.
+priv fn event_encode(e: tsvt.Event, id: u32, mut out: std.bytes.Bytes) -> u32 {
+    match e {
+        .Bell => EVENT_BELL
+        .TitleChanged(title) => {
+            push_text(mut out, title.view_of())
+            EVENT_TITLE
+        }
+        .DirectoryChanged(dir) => {
+            push_text(mut out, dir.view_of())
+            EVENT_DIRECTORY
+        }
+        .Reset => EVENT_RESET
+        .Notification { title, body } => {
+            push_text(mut out, title.view_of())
+            push_text(mut out, body.view_of())
+            EVENT_NOTIFICATION
+        }
+        .Progress { state, value } => {
+            out.push_byte(state)
+            out.push_byte(match value {
+                .Some(v) => v
+                .None => 0xFF
+            })
+            EVENT_PROGRESS
+        }
+        .ClipboardText { kind, text } => {
+            out.push_byte(kind)
+            push_text(mut out, text.view_of())
+            EVENT_CLIPBOARD_TEXT
+        }
+        .ClipboardQuery { kind, end } => {
+            out.push_byte(kind)
+            out.push_byte(end_code(end))
+            EVENT_CLIPBOARD_QUERY
+        }
+        .ResizeRequest { cols, rows } => {
+            push_u64(mut out, cols, 8)
+            push_u64(mut out, rows, 8)
+            EVENT_RESIZE_REQUEST
+        }
+        .ColorChanged(slot) => {
+            out.push_u32_le(color_slot_code(slot))
+            EVENT_COLOR
+        }
+        .Prompt(p) => {
+            encode_prompt(mut out, p)
+            EVENT_PROMPT
+        }
+        .Program(report) => {
+            encode_program(mut out, report)
+            EVENT_PROGRAM_STATUS
+        }
+        .ClipboardWrite(write) => {
+            encode_write(mut out, id, write)
+            EVENT_CLIPBOARD_WRITE
+        }
+        .ClipboardRead(read) => {
+            encode_read(mut out, id, read)
+            EVENT_CLIPBOARD_READ
+        }
+        .DragAndDrop(kind) => {
+            out.push_byte(match kind {
+                .Registration => 0
+                .Acceptance => 1
+                .ConcludedCancel => 2
+                .ConcludedCopy => 3
+                .ConcludedMove => 4
+            })
+            EVENT_DRAG_AND_DROP
+        }
+        _ => EVENT_NONE
+    }
+}
+
+/// Writes a text as a u32 length and the bytes.
+priv fn push_text(mut out: std.bytes.Bytes, text: [u8]) {
+    out.push_u32_le(text.len().to_u32())
+    out.push_bytes(text)
+}
+
+/// Appends `v` as `bytes` little-endian bytes.
+priv fn push_u64(mut out: std.bytes.Bytes, v: u64, bytes: u64) {
+    for i in 0..bytes { out.push_byte(((v >> (8 * i)) & 0xFF).to_u8()) }
+}
+
+/// 0 for a BEL terminator, 1 for ST.
+pub fn end_code(end: tsvt.StringEnd) -> u8 {
+    match end {
+        .Bel => 0
+        .St => 1
+    }
+}
+
+/// The `tsvt_color_slot` number of a color slot.
+priv fn color_slot_code(slot: tsvt.ColorSlot) -> u32 {
+    match slot {
+        .Foreground => 0
+        .Background => 1
+        .Cursor => 2
+        .Palette(index) => 256 + index.to_u32()
+        .PaletteAll => 0xFFFF_FFFF
+    }
+}
+
+priv fn encode_prompt(mut out: std.bytes.Bytes, p: tsvt.PromptEvent) {
+    out.push_byte(match p.mark {
+        .PromptStart => 0
+        .InputStart => 1
+        .OutputStart => 2
+        .CommandEnd => 3
+    })
+    out.push_byte(match p.kind {
+        .Some(.Initial) => 1
+        .Some(.Right) => 2
+        .Some(.Continuation) => 3
+        .Some(.Secondary) => 4
+        .None => 0
+    })
+    out.push_byte(if p.alternate { 1 } else { 0 })
+    out.push_byte(if p.exit_code is .Some(_) { 1 } else { 0 })
+    out.push_u32_le(match p.exit_code {
+        .Some(code) => code.to_u32()
+        .None => 0
+    })
+    push_u64(mut out, p.row, 8)
+    match p.command {
+        .Some(text) => push_text(mut out, text.view_of())
+        .None => push_text(mut out, [])
+    }
+    match p.aid {
+        .Some(text) => push_text(mut out, text.view_of())
+        .None => push_text(mut out, [])
+    }
+    match p.error {
+        .Some(text) => push_text(mut out, text.view_of())
+        .None => push_text(mut out, [])
+    }
+}
+
+priv fn encode_program(mut out: std.bytes.Bytes, r: tsvt.ProgramStatusReport) {
+    out.push_byte(match r.state {
+        .Idle => 0
+        .Working => 1
+        .Done => 2
+        .Blocked => 3
+        .Error => 4
+        .Clear => 5
+    })
+    out.push_byte(match r.kind {
+        .Some(.Permission) => 1
+        .Some(.Question) => 2
+        .Some(.Auth) => 3
+        .None => 0
+    })
+    out.push_byte(match r.progress {
+        .Some(v) => v
+        .None => 0xFF
+    })
+    let which: u8 = 0
+    if r.id is .Some(_) { which |= 1 }
+    if r.app is .Some(_) { which |= 2 }
+    if r.title is .Some(_) { which |= 4 }
+    if r.msg is .Some(_) { which |= 8 }
+    out.push_byte(which)
+    if r.id is .Some(v) { push_str_text(mut out, v) }
+    if r.app is .Some(v) { push_str_text(mut out, v) }
+    if r.title is .Some(v) { push_str_text(mut out, v) }
+    if r.msg is .Some(v) { push_str_text(mut out, v) }
+}
+
+priv fn encode_write(mut out: std.bytes.Bytes, id: u32, w: tsvt.ClipboardWrite) {
+    out.push_u32_le(id)
+    out.push_byte(if w.location is .Primary { 1 } else { 0 })
+    out.push_byte(if w.can_remember { 1 } else { 0 })
+    out.push_byte(if w.granted { 1 } else { 0 })
+    push_str_text(mut out, w.name)
+    out.push_u32_le(w.contents.len().to_u32())
+    for item in w.contents {
+        push_str_text(mut out, item.mime)
+        push_text(mut out, item.data.view_of())
+    }
+}
+
+priv fn encode_read(mut out: std.bytes.Bytes, id: u32, r: tsvt.ClipboardRead) {
+    out.push_u32_le(id)
+    out.push_byte(if r.location is .Primary { 1 } else { 0 })
+    out.push_byte(if r.can_remember { 1 } else { 0 })
+    out.push_byte(if r.granted { 1 } else { 0 })
+    out.push_byte(if r.list { 1 } else { 0 })
+    push_str_text(mut out, r.name)
+    out.push_u32_le(r.mimes.len().to_u32())
+    for mime in r.mimes { push_str_text(mut out, mime) }
+}
+
+/// Answers the oldest open clipboard write with `result`. False when there is none.
+pub fn write_answer_oldest(mut c: CTerm, result: tsvt.ClipboardWriteResult) -> bool {
+    if c.writes.len() == 0 { return false }
+    // The map keeps the order of insertion.
+    let oldest = c.writes.keys_view()[0]
+    match c.writes.shift_remove(oldest) {
+        .Some(open) => {
+            c.t.finish_clipboard_write(open.write, result)
+            true
+        }
+        .None => false
+    }
+}
+
+/// Answers the oldest open clipboard read with `result`. False when there is none.
+pub fn read_answer_oldest(mut c: CTerm, result: tsvt.ClipboardReadResult) -> bool {
+    if c.reads.len() == 0 { return false }
+    let oldest = c.reads.keys_view()[0]
+    match c.reads.shift_remove(oldest) {
+        .Some(open) => {
+            c.t.finish_clipboard_read(move open.read, result)
+            true
+        }
+        .None => false
+    }
+}
+
+/// Keeps a write request open. When there are already `OPEN_REQUESTS`, the oldest is answered busy.
+priv fn open_write(mut c: CTerm, id: u32, move w: tsvt.ClipboardWrite) {
+    if c.writes.len() >= OPEN_REQUESTS { let _ = write_answer_oldest(mut c, .Busy) }
+    c.writes.insert(id, OpenWrite { write: w })
+}
+
+/// Keeps a read request open until its answer. When there are already `OPEN_REQUESTS`, the oldest is
+/// answered busy.
+priv fn open_read(mut c: CTerm, id: u32, move r: tsvt.ClipboardRead) {
+    if c.reads.len() >= OPEN_REQUESTS { let _ = read_answer_oldest(mut c, .Busy) }
+    c.reads.insert(id, OpenRead { read: r, available: Vec.new<str>(), contents: Vec.new<tsvt.ClipboardContent>() })
+}
+
+/// Writes a text that is a `str` as a u32 length and the bytes.
+priv fn push_str_text(mut out: std.bytes.Bytes, text: str) {
+    out.push_u32_le(text.len().to_u32())
+    out.push_str(text)
+}

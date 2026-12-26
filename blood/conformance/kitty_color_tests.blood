@@ -1,0 +1,24 @@
+/// Translated from Ghostty terminal/kitty/color.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "kitty/color: OSC: kitty color indexes reject digit separators" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]21;1_0=rgb:01/02/03\x1b\\")
+    assert t.palette(10) != tsvt.Rgb { r: 1, g: 2, b: 3 }
+    feed(mut t, "\x1b]21;10=rgb:01/02/03\x1b\\")
+    assert t.palette(10) == tsvt.Rgb { r: 1, g: 2, b: 3 }
+    feed(mut t, "\x1b]21;1_0=?\x1b\\")
+    assert replies(mut t) == ""
+    feed(mut t, "\x1b]21;10=?\x1b\\")
+    assert replies(mut t) == "\x1b]21;10=rgb:01/02/03\x1b\\"
+}
+
+test "kitty/color: OSC: kitty color protocol kind string" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]21;foreground=rgb:01/02/03;42=rgb:04/05/06\x1b\\")
+    assert replies(mut t) == ""
+    feed(mut t, "\x1b]21;foreground=?;42=?\x1b\\")
+    assert replies(mut t) == "\x1b]21;foreground=rgb:01/02/03;42=rgb:04/05/06\x1b\\"
+    feed(mut t, "\x1b]21;selection_background=?\x1b\\")
+    assert replies(mut t) == ""
+}

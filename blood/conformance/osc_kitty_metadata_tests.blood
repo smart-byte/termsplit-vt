@@ -1,0 +1,9 @@
+/// Translated from Ghostty terminal/osc/kitty_metadata.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "osc/kitty_metadata: ValueIterator skips malformed and prefix-matching keys" {
+    let r = osc2_report(osc2_status("state=working:title-extra=d3Jvbmc=:title: title = Zmlyc3Q= "))
+    assert r is .Some(report) && report.state == .Working && report.title == .Some("first")
+    let dup = osc2_report(osc2_status("state=working:title=Zmlyc3Q=:title=c2Vjb25k"))
+    assert dup is .Some(report) && report.title == .Some("second")
+}

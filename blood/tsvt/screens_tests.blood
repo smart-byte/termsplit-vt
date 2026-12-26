@@ -1,0 +1,177 @@
+/// Tests of the alternate screen (modes 47, 1047 and 1049), the saved cursor and the resets.
+namespace tsvt
+
+test "mode 1049 clears the alternate screen and restores the primary one on exit" {
+    let t = test_terminal(5, 5, "1A\x1b[?1049h2B\x1b[?1049lC")
+    assert test_screen(t) == "1AC"
+    assert !t.is_alternate()
+}
+
+test "mode 1049 starts the alternate screen with the cursor where it was" {
+    let t = test_terminal(5, 5, "1A\x1b[?1049h2B")
+    assert t.is_alternate()
+    assert test_screen(t) == "  2B"
+}
+
+test "mode 1049 restores the cursor saved on entry when the alternate screen is left" {
+    let t = test_terminal(5, 5, "1A\x1b[?1049h\x1b[3;3H\x1b[?1049l")
+    assert t.cursor().x == 2 && t.cursor().y == 0
+}
+
+test "entering the alternate screen again starts from an empty screen" {
+    let t = test_terminal(5, 2, "ab\x1b[?1049hxy\x1b[?1049l\x1b[?1049h")
+    assert test_screen(t) == ""
+}
+
+test "mode 1047 copies the cursor to the alternate screen" {
+    let t = test_terminal(5, 5, "1A\x1b[?1047h2B")
+    assert test_screen(t) == "  2B"
+}
+
+test "mode 1047 clears the alternate screen when it is left" {
+    let t = test_terminal(5, 5, "\x1b[?1047h2B\x1b[?1047l\x1b[?1047h")
+    assert test_screen(t) == ""
+}
+
+test "the next program does not see what the last one protected on the alternate screen" {
+    for mode in ["1047", "1049"] {
+        let t = test_terminal(5, 5, "\x1b[?${mode}h\x1bVab\x1b[?${mode}l\x1b[?${mode}h")
+        assert test_screen(t) == ""
+    }
+}
+
+test "mode 47 keeps the contents of the alternate screen between switches" {
+    let t = test_terminal(5, 5, "1A\x1b[?47h2B\x1b[?47l\x1b[?47h")
+    assert test_screen(t) == "  2B"
+}
+
+test "DECSC and DECRC restore the cursor position" {
+    let t = test_terminal(5, 2, "abc\x1b7\r\n\r\x1b8X")
+    assert test_screen(t) == "abcX"
+}
+
+test "DECSC saves the pen and DECRC restores it" {
+    let t = test_terminal(5, 2, "\x1b[1m\x1b7\x1b[0mX\x1b8Y")
+    assert test_screen(t) == "Y"
+    assert t.style(t.cell(0, 0)).attrs & ATTR_BOLD != 0
+}
+
+test "restoring the cursor keeps a pending wrap at the right edge" {
+    let t = test_terminal(5, 2, "abcde\x1b7\x1b[H\x1b8f")
+    assert test_screen(t) == "abcde\nf"
+}
+
+test "DECSTR keeps the text on the screen" {
+    let t = test_terminal(5, 2, "abc\x1b[!p")
+    assert test_screen(t) == "abc"
+}
+
+test "DECSTR resets the modes, margins, pen, protection, character sets and saved cursor, and leaves the cursor in place" {
+    let t = test_terminal(8, 4, "\x1b[2;3H\x1b7\x1b[2h\x1b[4h\x1b[?1h\x1b[?6h\x1b[?7l\x1b[?25l\x1b[?45h\x1b[?66h\x1b[?1045h")
+    test_feed(mut t, "\x1b[?69h\x1b[2;6s\x1b[2;3r\x1b[1;3m\x1b[1\"q\x1b(0\x1b[3;2H\x1b[!p")
+    for mode in [MODE_KEYBOARD_LOCK, MODE_INSERT, MODE_CURSOR_KEYS, MODE_ORIGIN, MODE_REVERSE_WRAP, MODE_KEYPAD, MODE_REVERSE_WRAP_EXTENDED, MODE_SIDE_MARGINS] {
+        assert !t.has_mode(mode)
+    }
+    assert t.has_mode(MODE_CURSOR_VISIBLE) && t.has_mode(MODE_WRAPAROUND)
+    assert t.cursor().x == 2 && t.cursor().y == 2
+    test_feed(mut t, "\x1bP$$qr\x1b\\\x1bP$$qs\x1b\\\x1bP$$qm\x1b\\\x1bP$$q\"q\x1b\\")
+    assert test_replies(mut t) == "\x1bP1$$r1;4r\x1b\\\x1bP0$$r\x1b\\\x1bP1$$r0m\x1b\\\x1bP1$$r0\"q\x1b\\"
+    test_feed(mut t, "q\x1b8")
+    assert test_screen(t) == "\n\n  q"
+    assert t.cursor().x == 0 && t.cursor().y == 0
+}
+
+test "DECSTR resets the cursor style, palette and modifyOtherKeys, but not the default colors" {
+    let t = test_terminal(8, 2, "\x1b[5 q\x1b]4;1;#010203\x07\x1b]10;#040506\x07\x1b[>4;2m\x1b[!p\x1bP$$q q\x1b\\\x1b[?4m")
+    assert test_replies(mut t) == "\x1bP1$$r2 q\x1b\\\x1b[>4;1m"
+    assert t.replaced_color(.Palette(1)) is .None
+    assert t.replaced_color(.Foreground) is .Some(Rgb { r: 4, g: 5, b: 6 })
+}
+
+test "DECSTR leaves the mouse, focus and paste modes and the kitty keyboard flags alone" {
+    let t = test_terminal(8, 2, "\x1b[?1000h\x1b[?1004h\x1b[?1006h\x1b[?2004h\x1b[>5u\x1b[!p\x1b[?u")
+    assert t.mouse_events() == .Normal && t.mouse_format() == .Sgr
+    assert t.has_mode(MODE_FOCUS) && t.has_mode(MODE_BRACKETED_PASTE)
+    assert test_replies(mut t) == "\x1b[?5u"
+}
+
+test "a cursor that comes back from the alternate screen inside a prompt keeps the prompt when the screen is cleared" {
+    for mode in ["47", "1047"] {
+        let t = test_terminal(4, 3, "\x1b[?${mode}h\x1b]133;A\x07ab\x1b[?47l\r\nxy\x1b[2J")
+        assert test_screen(t) == "" && t.scrollback_rows() == 2
+        assert test_row(t, 1) == "xy"
+    }
+}
+
+test "RIS clears the screen and resets the cursor and the modes" {
+    let t = test_terminal(5, 2, "abc\x1b7\x1b[?7l\x1bc")
+    assert test_screen(t) == ""
+    assert t.cursor().x == 0 && t.cursor().y == 0
+    assert t.has_mode(MODE_WRAPAROUND)
+}
+
+test "RIS resets the pen so later text is not bold" {
+    let t = test_terminal(5, 2, "\x1b[1m\x1bcX")
+    assert t.style(t.cell(0, 0)).attrs & ATTR_BOLD == 0
+}
+
+test "an embedder can drop the keyboard flags of a program that is gone" {
+    let t = test_terminal(8, 2, "\x1b[>1u\x1b[>5u\x1b[?u")
+    assert test_replies(mut t) == "\x1b[?5u"
+    t.drop_key_flags()
+    test_feed(mut t, "\x1b[?u\x1b[<u\x1b[?u")
+    assert test_replies(mut t) == "\x1b[?0u\x1b[?0u"
+}
+
+test "the embedder can reset a terminal in the middle of a sequence" {
+    let t = test_terminal(10, 2, "one\r\ntwo\r\nthree\x1b[31;1m\x1b]0;name\x07\x1b[?1049hfour\x1b]2;half")
+    t.host.unit_id = 7
+    t.reset()
+    test_feed(mut t, "x")
+    assert test_screen(t) == "x"
+    assert t.scrollback_rows() == 0
+    assert !t.is_alternate()
+    assert t.title() == b""
+    assert t.style(t.cell(0, 0)) == Style {}
+    assert t.host.unit_id == 7
+}
+
+test "restoring mode 40 together with mode 3 restores both" {
+    let t = test_terminal(4, 1, "")
+    test_feed(mut t, "\x1b[?40;3h\x1b[?40;3s\x1b[?3;40l\x1b[?40;3r")
+    assert t.has_mode(MODE_ALLOW_132_COLUMNS) && t.has_mode(MODE_132_COLUMNS)
+}
+
+test "restoring all modes brings back the mouse mode and its format" {
+    for (events, format) in [("1000", "1006"), ("9", "1005"), ("1002", "1015"), ("1003", "1016")] {
+        let t = test_terminal(4, 1, "\x1b[?$events;${format}h")
+        let (wanted, as) = (t.mouse_events(), t.mouse_format())
+        test_feed(mut t, "\x1b[?s\x1b[?$events;${format}l\x1b[?r")
+        assert t.mouse_events() == wanted
+        assert t.mouse_format() == as
+    }
+}
+
+test "of several mouse modes the one that counts is restored" {
+    for (on, off) in [("1003;1000", "1003;1000"), ("1000;1003", "1000;1003"), ("1016;1006", "1016;1006"), ("1003;1016;1005;9", "9;1003;1005;1016")] {
+        let t = test_terminal(4, 1, "\x1b[?${on}h")
+        let (events, format) = (t.mouse_events(), t.mouse_format())
+        for mask in ["", on.clone()] {
+            test_feed(mut t, "\x1b[?${mask}s\x1b[?${off}l\x1b[?1002;1015h\x1b[?1002;1015l")
+            let copy = snap_copy(mut t)
+            test_feed(mut t, "\x1b[?${mask}r")
+            test_feed(mut copy, "\x1b[?${mask}r")
+            assert t.mouse_events() == events && copy.mouse_events() == events
+            assert t.mouse_format() == format && copy.mouse_format() == format
+        }
+        let back = fmt_replay(t)
+        assert back.mouse_events() == events
+        assert back.mouse_format() == format
+        assert back.modes == t.modes
+    }
+    // One that went off ends the reports, and the other one stays set without a meaning.
+    let t = test_terminal(4, 1, "\x1b[?1000;1003h\x1b[?1003l\x1b[?s\x1b[?1002h\x1b[?r")
+    assert t.mouse_events() == .None && t.has_mode(MODE_MOUSE_NORMAL)
+    let back = fmt_replay(t)
+    assert back.mouse_events() == .None && back.modes == t.modes
+}

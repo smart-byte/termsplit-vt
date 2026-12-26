@@ -1,0 +1,50 @@
+/// Translated from Ghostty terminal/osc/parsers/kitty_clipboard_protocol.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "osc/parsers/kitty_clipboard_protocol: OSC: 5522: non-empty metadata and payload" {
+    let evs = osc2_events("\x1b]5522;type=read;dGV4dC9wbGFpbg==\x07", true, false)
+    assert evs.len() == 1
+    assert evs[0] is .ClipboardRead(r) && r.id.len() == 0 && r.name.len() == 0 && r.password.len() == 0
+}
+
+test "osc/parsers/kitty_clipboard_protocol: OSC: 5522: example 1" {
+    let evs = osc2_events("\x1b]5522;type=read:status=OK\x07", true, false)
+    assert evs.len() == 1
+    assert evs[0] is .ClipboardRead(r) && r.id.len() == 0 && r.name.len() == 0 && r.password.len() == 0
+}
+
+test "osc/parsers/kitty_clipboard_protocol: OSC: 5522: example 2" {
+    let evs = osc2_events("\x1b]5522;type=read:mime=dGV4dC9wbGFpbg==;R2hvc3R0eQ==\x07", true, false)
+    assert evs.len() == 1
+    assert evs[0] is .ClipboardRead(r) && r.mimes.len() == 1 && r.mimes[0] == "Ghostty"
+}
+
+test "osc/parsers/kitty_clipboard_protocol: OSC: 5522: example 3" {
+    let evs = osc2_events("\x1b]5522;type=read:status=OK\x07", true, false)
+    assert evs.len() == 1
+    assert evs[0] is .ClipboardRead(r) && r.id.len() == 0 && r.name.len() == 0 && r.password.len() == 0
+}
+
+test "osc/parsers/kitty_clipboard_protocol: OSC: 5522: example 4" {
+    assert osc2_replies("\x1b]5522;type=write\x07", false, false) == "\x1b]5522;type=write:status=ENOSYS\x07"
+}
+
+test "osc/parsers/kitty_clipboard_protocol: OSC: 5522: example 7" {
+    assert osc2_replies("\x1b]5522;type=write:status=DONE\x07", false, false) == "\x1b]5522;type=write:status=ENOSYS\x07"
+}
+
+test "osc/parsers/kitty_clipboard_protocol: OSC: 5522: example 8" {
+    assert osc2_replies("\x1b]5522;type=write:status=EPERM\x07", false, false) == "\x1b]5522;type=write:status=ENOSYS\x07"
+}
+
+test "osc/parsers/kitty_clipboard_protocol: OSC: 5522: example 13" {
+    let evs = osc2_events("\x1b]5522;type=read:status=OK\x07", true, false)
+    assert evs.len() == 1
+    assert evs[0] is .ClipboardRead(r) && r.id.len() == 0 && r.name.len() == 0 && r.password.len() == 0
+}
+
+test "osc/parsers/kitty_clipboard_protocol: OSC: 5522: example 15" {
+    let evs = osc2_events("\x1b]5522;type=read:status=OK\x07", true, false)
+    assert evs.len() == 1
+    assert evs[0] is .ClipboardRead(r) && r.id.len() == 0 && r.name.len() == 0 && r.password.len() == 0
+}

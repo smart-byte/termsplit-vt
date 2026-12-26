@@ -1,0 +1,119 @@
+/// What a terminal tells its embedder: queued events and collected replies.
+///
+/// Both are bounded. Once either is full, `Terminal.write` stops early and says how much input it
+/// used, so a program that floods the terminal waits for the embedder instead of growing the queue.
+/// An embedder that has no use for one of them has to take it all the same. `write` also stops after
+/// an event with a large payload, so that no two of them wait, and after a request for another size,
+/// because what follows is often laid out for that size.
+namespace tsvt
+
+priv const EVENT_LIMIT: u64 = 1024
+/// The largest payload of an event that others may follow in the queue.
+priv const EVENT_BYTES: u64 = 0x1_0000
+priv const REPLY_LIMIT: u64 = 0x10_0000
+
+/// What happened in a terminal, for the embedder. Only queued with `Config.events`.
+pub enum Event {
+    Bell
+    /// The new title. `Terminal.title` has the newest one.
+    TitleChanged(std.bytes.Bytes)
+    /// The URI that the program reported. `Terminal.working_directory` has the newest one.
+    DirectoryChanged(std.bytes.Bytes)
+    Notification { title: std.bytes.Bytes, body: std.bytes.Bytes }
+    /// OSC 9;4. `state` is 0 to 4; `value` is a percentage.
+    Progress { state: u8, value: Option<u8> }
+    /// OSC 52: put `text` on the clipboard. `kind` is `s` for the selection, `p` for the primary
+    /// selection and anything else for the clipboard.
+    ClipboardText { kind: u8, text: std.bytes.Bytes }
+    /// OSC 52: the program asks for the clipboard. Answer with `Terminal.answer_clipboard`.
+    ClipboardQuery { kind: u8, end: StringEnd }
+    /// OSC 5522. Answer with `Terminal.finish_clipboard_write`.
+    ClipboardWrite(ClipboardWrite)
+    /// OSC 5522. Answer with `Terminal.finish_clipboard_read`.
+    ClipboardRead(ClipboardRead)
+    DragAndDrop(DropEvent)
+    Program(ProgramStatusReport)
+    Resume(ProgramResume)
+    ColorChanged(ColorSlot)
+    /// The program asks for another size; zero leaves a dimension alone. The terminal keeps its size
+    /// until `Terminal.resize`. To follow the request, resize before you write the rest of the output.
+    ResizeRequest { cols: u64, rows: u64 }
+    Prompt(PromptEvent)
+    /// RIS. Also ends the progress and the program status that the program reported.
+    Reset
+}
+
+/// A shell integration mark (OSC 133), at the cursor row.
+pub struct PromptEvent {
+    pub mark: PromptMark
+    pub kind: Option<PromptKind> = .None
+    pub command: Option<std.bytes.Bytes> = .None
+    pub exit_code: Option<i32> = .None
+    /// What went wrong, for `CommandEnd`. Few shells say it.
+    pub error: Option<std.bytes.Bytes> = .None
+    pub aid: Option<std.bytes.Bytes> = .None
+    /// Number of the row since the terminal was created; it does not change when rows scroll.
+    pub row: u64
+    pub alternate: bool
+}
+
+/// What begins or ends at a shell integration mark: OSC 133 A, B, C and D.
+@derive(Copy, Eq, Show)
+pub enum PromptMark {
+    PromptStart
+    InputStart
+    OutputStart
+    CommandEnd
+}
+
+priv fn event_push(mut t: Terminal, move event: Event) {
+    if !t.config.events { return }
+    let holds = event_holds(event)
+    t.events.push_back(move event)
+    if holds { t.holding = t.events.len().to_u32() }
+    if events_hold(t) { t.blocked = true }
+}
+
+/// Whether the terminal takes no input before the embedder takes events.
+priv fn events_hold(t: Terminal) -> bool { t.holding != 0 || t.events.len() >= EVENT_LIMIT }
+
+/// Whether the terminal takes no input before the embedder takes `event`.
+priv fn event_holds(event: Event) -> bool {
+    match event {
+        .ResizeRequest { .. } => true
+        .ClipboardText { text, .. } => text.len() > EVENT_BYTES
+        .ClipboardWrite(write) => {
+            let bytes: u64 = 0
+            for c in write.contents { bytes += c.data.len() }
+            bytes > EVENT_BYTES
+        }
+        _ => false
+    }
+}
+
+@inline
+priv fn replies_check(mut t: Terminal) {
+    if t.replies.len() >= REPLY_LIMIT { t.blocked = true }
+}
+
+/// The event that `Terminal.next_event` would take, for an embedder that first has to make room for it.
+pub fn Terminal.peek_event(t: Terminal) -> Option<view Event> from { t } { t.events.front() }
+
+/// The oldest event that was not taken yet.
+pub fn Terminal.next_event(mut t: Terminal) -> Option<Event> {
+    let event = t.events.pop_front()
+    if t.holding != 0 { t.holding -= 1 }
+    t.blocked = events_hold(t)
+    replies_check(mut t)
+    event
+}
+
+/// Whether `Terminal.take_replies` has something to send to the program.
+pub fn Terminal.has_replies(t: Terminal) -> bool { t.replies.len() != 0 }
+
+/// Moves the collected replies to the end of `out`. Send them to the program unchanged.
+pub fn Terminal.take_replies(mut t: Terminal, mut out: std.bytes.Bytes) {
+    t.blocked = events_hold(t)
+    out.push_bytes(t.replies.view_of())
+    t.replies.clear()
+}

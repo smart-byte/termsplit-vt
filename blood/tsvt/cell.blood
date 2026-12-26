@@ -1,0 +1,318 @@
+/// Cells, styles and row headers.
+///
+/// A cell is one `u64`: the content word in the low half, the style word in the high half. A run of
+/// text is written by OR-ing bytes into a precomputed template, and cells can be compared, copied
+/// and packed without reading a side table.
+///
+/// | bits  | content word                                                 |
+/// |-------|--------------------------------------------------------------|
+/// | 0-23  | codepoint, cluster offset, palette index or RGB              |
+/// | 24-25 | tag: codepoint, cluster, palette background, RGB background  |
+/// | 26-27 | width: narrow, wide, spacer tail, spacer head                |
+/// | 28    | protected                                                    |
+/// | 29-30 | semantic content: output, input, prompt                      |
+///
+/// | bits  | style word                                                   |
+/// |-------|--------------------------------------------------------------|
+/// | 0     | set for an inline style                                      |
+/// | 1     | set for an index (bits 2-31) into the row's `StyleTable`      |
+/// | 2-10  | inline foreground: 0 for none, else palette index + 1        |
+/// | 11-19 | inline background, same encoding                             |
+/// | 20-30 | inline attributes, same order as `Style.attrs`               |
+///
+/// The zero cell is empty with the default style.
+namespace tsvt
+
+/// Codepoint, cluster offset, palette index or RGB color, depending on `CELL_TAG`.
+pub const CELL_PAYLOAD: u64 = 0xFF_FFFF
+/// What the payload is: a codepoint when zero, else one of `TAG_*`.
+pub const CELL_TAG: u64 = 0x300_0000
+/// Several codepoints in one cell; read them with `Terminal.cluster`.
+pub const TAG_CLUSTER: u64 = 0x100_0000
+/// An empty cell that shows a palette color.
+pub const TAG_BG_PALETTE: u64 = 0x200_0000
+/// An empty cell that shows an RGB color.
+pub const TAG_BG_RGB: u64 = 0x300_0000
+/// How many columns the character takes: one when zero, else one of `WIDTH_*`.
+pub const CELL_WIDTH: u64 = 0xC00_0000
+/// First half of a character that is two columns wide.
+pub const WIDTH_WIDE: u64 = 0x400_0000
+/// Second half of the wide character to the left.
+pub const WIDTH_TAIL: u64 = 0x800_0000
+/// Empty last column of a row: the wide character that did not fit begins the next one.
+pub const WIDTH_HEAD: u64 = 0xC00_0000
+/// DECSCA: selective erase leaves the cell alone.
+pub const CELL_PROTECTED: u64 = 0x1000_0000
+/// What shell integration says about the cell: output when zero, else one of `SEMANTIC_*`.
+pub const CELL_SEMANTIC: u64 = 0x6000_0000
+/// Typed by the user at a prompt.
+pub const SEMANTIC_INPUT: u64 = 0x2000_0000
+/// Part of a prompt.
+pub const SEMANTIC_PROMPT: u64 = 0x4000_0000
+priv const CELL_CONTENT: u64 = 0xFFFF_FFFF
+priv const CELL_STYLE: u64 = 0xFFFF_FFFF_0000_0000
+
+/// Bits of `Style.attrs`.
+pub const ATTR_BOLD: u32 = 1
+pub const ATTR_ITALIC: u32 = 2
+pub const ATTR_FAINT: u32 = 4
+pub const ATTR_BLINK: u32 = 8
+pub const ATTR_INVERSE: u32 = 16
+pub const ATTR_INVISIBLE: u32 = 32
+pub const ATTR_STRIKETHROUGH: u32 = 64
+pub const ATTR_OVERLINE: u32 = 128
+/// The kind of underline, shifted by `ATTR_UNDERLINE_SHIFT`: 0 none, 1 single, 2 double, 3 curly,
+/// 4 dotted, 5 dashed.
+pub const ATTR_UNDERLINE: u32 = 0x700
+pub const ATTR_UNDERLINE_SHIFT: u32 = 8
+
+/// No color set: the default of the terminal.
+pub const COLOR_NONE: u32 = 0
+/// The low byte is a palette index.
+pub const COLOR_PALETTE: u32 = 0x100_0000
+/// The low three bytes are `0xRRGGBB`.
+pub const COLOR_RGB: u32 = 0x200_0000
+
+priv const WORD_INLINE: u32 = 1
+priv const WORD_TABLE: u32 = 2
+priv const WORD_FG: u32 = 0x7FC
+priv const WORD_FG_SHIFT: u32 = 2
+priv const WORD_BG: u32 = 0xF_F800
+priv const WORD_BG_SHIFT: u32 = 11
+priv const WORD_ATTR_SHIFT: u32 = 20
+
+/// Row header bits. The low half says where the row is stored. Only the first `used` cells are part
+/// of the row: what an open row's slot holds after them is left over from earlier rows. That way
+/// clearing and scrolling a row only changes its header.
+priv const ROW_OFFSET: u64 = 0xFFFF_FFFF
+priv const ROW_USED: u64 = 0xFFFF_0000_0000
+priv const ROW_USED_SHIFT: u64 = 32
+/// The text goes on in the next row.
+pub const ROW_WRAP: u64 = 0x1_0000_0000_0000
+/// The text began in the row before.
+pub const ROW_CONTINUED: u64 = 0x2_0000_0000_0000
+/// A shell prompt starts in this row.
+pub const ROW_PROMPT: u64 = 0x4_0000_0000_0000
+/// A later row of a prompt.
+pub const ROW_PROMPT_CONT: u64 = 0x8_0000_0000_0000
+/// `ROW_PROMPT` and `ROW_PROMPT_CONT`.
+pub const ROW_PROMPT_MASK: u64 = 0xC_0000_0000_0000
+/// May hold a Kitty graphics placeholder (U+10EEEE). Never missing on a row that does.
+pub const ROW_PLACEHOLDER: u64 = 0x10_0000_0000_0000
+/// May hold wide cells or spacers. Never missing on a row that does.
+priv const ROW_WIDE: u64 = 0x20_0000_0000_0000
+priv const ROW_DIRTY: u64 = 0x40_0000_0000_0000
+/// The form the row is stored in, see `History`. An open row has none of these.
+priv const ROW_TEXT: u64 = 0x80_0000_0000_0000
+priv const ROW_RUNS: u64 = 0x100_0000_0000_0000
+priv const ROW_RAW: u64 = 0x200_0000_0000_0000
+priv const ROW_STORED: u64 = ROW_TEXT | ROW_RUNS | ROW_RAW
+/// What `read_row` tells about a row.
+priv const ROW_META: u64 = 0x1F_0000_0000_0000
+/// What a row keeps when it changes its form.
+priv const ROW_KEEP: u64 = 0x3F_FFFF_0000_0000
+
+/// A resolved cell style. Colors are `COLOR_NONE`, `COLOR_PALETTE | index` or `COLOR_RGB | 0xRRGGBB`.
+/// `link` is a hyperlink number, zero for none.
+@derive(Copy, Eq, Default, Show)
+pub struct Style {
+    pub fg: u32 = 0
+    pub bg: u32 = 0
+    pub underline: u32 = 0
+    pub attrs: u32 = 0
+    pub link: u32 = 0
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn color_inline(c: u32) -> u32 {
+    if c == 0 { 0 } else { (c & 0xFF) + 1 }
+}
+
+/// The inline word for `s`, or `WORD_TABLE` when it needs a table entry.
+@inline
+@overflow(wrap)
+priv fn style_inline(s: Style) -> u32 {
+    if ((s.fg | s.bg) & COLOR_RGB) != 0 || (s.underline | s.link) != 0 { WORD_TABLE } else { style_inline_word(s) }
+}
+
+/// The word for a style without RGB colors, underline color and link.
+@inline
+@overflow(wrap)
+priv fn style_inline_word(s: Style) -> u32 {
+    let body: u32 = (color_inline(s.fg) << WORD_FG_SHIFT)
+        | (color_inline(s.bg) << WORD_BG_SHIFT)
+        | (s.attrs << WORD_ATTR_SHIFT)
+    if body == 0 { 0 } else { body | WORD_INLINE }
+}
+
+@inline
+@overflow(wrap)
+priv fn color_from_inline(index: u32) -> u32 {
+    if index == 0 { COLOR_NONE } else { COLOR_PALETTE | (index - 1) }
+}
+
+@inline
+@overflow(wrap)
+priv fn style_from_inline(word: u32) -> Style {
+    Style {
+        fg: color_from_inline((word & WORD_FG) >> WORD_FG_SHIFT)
+        bg: color_from_inline((word & WORD_BG) >> WORD_BG_SHIFT)
+        attrs: (word >> WORD_ATTR_SHIFT) & 0x7FF
+    }
+}
+
+/// Marks in `Style.attrs` of table entries, during `style_table_sweep` and while they are unused.
+priv const STYLE_USED: u32 = 0x4000_0000
+priv const STYLE_FREE: u32 = 0x8000_0000
+
+/// Styles an inline word cannot hold: RGB colors, underline colors and hyperlinks.
+///
+/// Nothing counts the cells of a style. When the table gets long, its owner marks the styles still in
+/// use and `style_table_sweep` frees the others.
+struct StyleTable {
+    items: buf<Style>
+    /// Numbers of items by hash, zero for an empty slot.
+    slots: buf<u32>
+    live: u64 = 0
+    /// The first unused item; `fg` of each holds the number of the next.
+    free: u32 = 0
+}
+
+/// An empty table.
+fn StyleTable.new() -> StyleTable {
+    StyleTable { items: std.buf.new<Style>(), slots: std.buf.new<u32>() }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn style_hash(colors: u64, rest: u64, link: u32) -> u64 {
+    let h: u64 = (colors ^ (rest * 0x9E37_79B9_7F4A_7C15) ^ link.to_u64()) * 0xD6E8_FEB8_6659_FD93
+    h ^ (h >> 32)
+}
+
+@inline(always)
+priv fn style_place(s: Style) -> u64 {
+    let pen = pen_of(s)
+    style_hash(pen.colors, pen.rest, pen.link)
+}
+
+/// The word for the style with the fields of a `Pen` if it is in the table, or zero. It can also be
+/// zero for one that is.
+@inline(always)
+@overflow(wrap)
+priv fn style_table_find(t: StyleTable, colors: u64, rest: u64, link: u32) -> u32 {
+    let at = style_hash(colors, rest, link) & (t.slots.len() - 1)
+    if at >= t.slots.len() { return 0 }
+    let id = t.slots.get(at)
+    let known = pen_of(t.items.get(id.to_u64()))
+    let other = (known.colors ^ colors) | (known.rest ^ rest) | (known.link ^ link).to_u64()
+    if other == 0 && id != 0 { (id << 2) | WORD_TABLE } else { 0 }
+}
+
+/// The style word for `s`. Equal styles always get equal words from the same table.
+fn StyleTable.intern(mut t: StyleTable, s: Style) -> u32 {
+    let word = style_inline(s)
+    if word != WORD_TABLE { return word }
+    if t.slots.len() == 0 {
+        t.items = std.buf.filled<Style>(1, Style {})
+        t.slots = std.buf.filled<u32>(16, 0)
+    }
+    let mask = t.slots.len() - 1
+    let at = style_place(s) & mask
+    loop {
+        let id = t.slots.get(at)
+        if id == 0 { break }
+        if t.items.get(id.to_u64()) == s { return (id << 2) | WORD_TABLE }
+        at = (at + 1) & mask
+    }
+    let id = t.free
+    if id == 0 {
+        id = t.items.len().to_u32()
+        t.items.push(s)
+    } else {
+        t.free = t.items.get(id.to_u64()).fg
+        t.items.set(id.to_u64(), s)
+    }
+    t.slots.set(at, id)
+    t.live += 1
+    if t.live * 2 > mask {
+        t.slots = std.buf.filled<u32>(t.slots.len() * 2, 0)
+        style_table_index(mut t)
+    }
+    (id << 2) | WORD_TABLE
+}
+
+/// Fills the empty `slots`.
+@cold
+@overflow(wrap)
+priv fn style_table_index(mut t: StyleTable) {
+    let mask = t.slots.len() - 1
+    for id in 1..t.items.len() {
+        let style = t.items.get(id)
+        if style.attrs == STYLE_FREE { continue }
+        let at = style_place(style) & mask
+        while t.slots.get(at) != 0 { at = (at + 1) & mask }
+        t.slots.set(at, id.to_u32())
+    }
+}
+
+/// Marks the style of `word` as used if it is one of the table.
+@inline(always)
+priv fn style_table_mark(mut t: StyleTable, word: u32) {
+    if word & WORD_TABLE == 0 { return }
+    let id = (word >> 2).to_u64()
+    let style = t.items.get(id)
+    style.attrs |= STYLE_USED
+    t.items.set(id, style)
+}
+
+/// Frees every style that was not marked, and removes the marks.
+@overflow(wrap)
+priv fn style_table_sweep(mut t: StyleTable) {
+    t.live = 0
+    t.free = 0
+    let id = t.items.len()
+    while id > 1 {
+        id -= 1
+        let style = t.items.get(id)
+        if style.attrs & STYLE_USED == 0 {
+            style = Style { fg: t.free, attrs: STYLE_FREE }
+            t.free = id.to_u32()
+        } else {
+            style.attrs &= ~STYLE_USED
+            t.live += 1
+        }
+        t.items.set(id, style)
+    }
+    t.slots.fill(0)
+    style_table_index(mut t)
+}
+
+/// The style a word from this table stands for.
+@inline
+fn StyleTable.resolve(t: StyleTable, word: u32) -> Style {
+    if word & WORD_TABLE == 0 { style_from_inline(word) } else { t.items.get((word >> 2).to_u64()) }
+}
+
+/// The erased cell that keeps background color `bg`.
+@inline
+priv fn blank_cell(bg: u32) -> u64 {
+    if bg == COLOR_NONE { return 0 }
+    let payload: u64 = (bg & 0xFF_FFFF).to_u64()
+    if bg & COLOR_RGB != 0 { TAG_BG_RGB | payload } else { TAG_BG_PALETTE | payload }
+}
+
+@inline(always)
+priv fn row_used(line: u64) -> u64 { (line & ROW_USED) >> ROW_USED_SHIFT }
+
+@inline(always)
+priv fn row_with_used(line: u64, used: u64) -> u64 { (line & ~ROW_USED) | (used << ROW_USED_SHIFT) }
+
+/// The cell's first codepoint is `TAG_CLUSTER`-indirect, so callers that hold clusters pass them.
+@inline
+priv fn cell_codepoint(cell: u64, clusters: buf<u32>) -> u32 {
+    let tag = cell & CELL_TAG
+    if tag == 0 { return (cell & CELL_PAYLOAD).to_u32() }
+    if tag == TAG_CLUSTER { clusters.get((cell & CELL_PAYLOAD) + 1) } else { 0 }
+}

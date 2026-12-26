@@ -1,0 +1,9 @@
+/// Translated from Ghostty terminal/kitty/dnd_command.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "kitty/dnd_command: Metadata: u32 boundary accepted" {
+    let t = drop_terminal(80, 24)
+    feed(mut t, "\x1b]72;t=a:i=4294967295;\x1b\\")
+    let _ = t.drag_move(tsvt.DragMove { cell_x: 0, cell_y: 0, pixel_x: 0, pixel_y: 0, allow_copy: true, allow_move: false }, ["text/plain"])
+    assert replies(mut t) == "\x1b]72;t=m:x=0:y=0:X=0:Y=0:o=1:i=4294967295:m=0;text/plain \x1b\\"
+}

@@ -1,0 +1,69 @@
+/// Translated from Ghostty terminal/c/formatter.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "c/formatter: format_alloc empty output" {
+    let t = terminal(100, 40)
+    assert formatted(t, tsvt.FormatOptions { trim: false }) == ""
+    feed(mut t, "hello")
+    assert formatted(t, tsvt.FormatOptions { trim: false }) == "hello"
+}
+
+test "c/formatter: format plain" {
+    let t = terminal(80, 24)
+    feed(mut t, "Hello")
+    assert formatted(t, tsvt.FormatOptions {}) == "Hello"
+}
+
+test "c/formatter: format streams to writer" {
+    let t = terminal(80, 24)
+    feed(mut t, "Hello\r\nWorld")
+    assert formatted(t, tsvt.FormatOptions {}) == "Hello\nWorld"
+}
+
+test "c/formatter: format reflects terminal changes" {
+    let t = terminal(80, 24)
+    feed(mut t, "Hello")
+    assert formatted(t, tsvt.FormatOptions {}) == "Hello"
+    feed(mut t, "\r\nWorld")
+    assert formatted(t, tsvt.FormatOptions {}) == "Hello\nWorld"
+}
+
+test "c/formatter: format null returns required size" {
+    let t = terminal(80, 24)
+    feed(mut t, "Hello")
+    assert formatted(t, tsvt.FormatOptions {}).len() == 5
+    assert formatted(t, tsvt.FormatOptions {}) == "Hello"
+}
+
+test "c/formatter: format buffer too small" {
+    let t = terminal(80, 24)
+    feed(mut t, "Hello")
+    assert formatted(t, tsvt.FormatOptions {}).len() == 5
+}
+
+test "c/formatter: format vt" {
+    let t = terminal(80, 24)
+    feed(mut t, "Test")
+    assert formatted(t, tsvt.FormatOptions { kind: .Vt }).contains("Test")
+}
+
+test "c/formatter: format plain with selection" {
+    let t = terminal(80, 24)
+    feed(mut t, "Hello World")
+    assert format_between(t, active_at(t, 6, 0), active_at(t, 10, 0), false, false) == "World"
+}
+
+test "c/formatter: format html" {
+    let t = terminal(80, 24)
+    feed(mut t, "Html")
+    assert format_html(t).contains("Html")
+}
+
+test "c/formatter: set null resets to defaults" {
+    let t = terminal(10, 5)
+    feed(mut t, "0123456789abc\r\nhi   ")
+    assert formatted(t, tsvt.FormatOptions {}) == "0123456789\nabc\nhi"
+    let defaults = tsvt.FormatOptions {}
+    // Ghostty's C interface asks for the style of the pen by default.
+    assert defaults.extra == 0
+}

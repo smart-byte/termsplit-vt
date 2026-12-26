@@ -1,0 +1,317 @@
+/// Tests of what control functions mean on the screen: shell integration, wrapping, margins, tabs,
+/// saved state, wide characters, reports, resizing and a few modes.
+namespace tsvt
+
+test "a prompt that spans two lines marks its first row as a prompt and the next as a continuation" {
+    let t = test_terminal(8, 3, "\x1b]133;A\x07$ \r\n\x1b]133;A;k=c\x07> ")
+    assert t.row_flags(0) & ROW_PROMPT_MASK == ROW_PROMPT
+    assert t.row_flags(1) & ROW_PROMPT_MASK == ROW_PROMPT_CONT
+}
+
+test "typed input that wraps at the right edge continues the prompt on the next row" {
+    let t = test_terminal(8, 4, "\x1b]133;A\x07$ \x1b]133;B\x07abcdefghij")
+    assert t.row_flags(0) & ROW_WRAP != 0 && t.row_flags(0) & ROW_PROMPT != 0
+    assert t.row_flags(1) & ROW_CONTINUED != 0
+    assert t.row_flags(1) & ROW_PROMPT_MASK == ROW_PROMPT_CONT
+}
+
+test "a line feed during typed input marks the row below as a prompt continuation" {
+    let t = test_terminal(8, 3, "\x1b]133;A\x07$ \x1b]133;B\x07ls\r\n")
+    assert t.row_flags(1) & ROW_PROMPT_MASK == ROW_PROMPT_CONT
+}
+
+test "output after the command starts carries no prompt marks" {
+    let t = test_terminal(8, 4, "\x1b]133;A\x07$ \x1b]133;B\x07ls\x1b]133;C\x07\r\nfile\r\n")
+    assert t.row_flags(1) & ROW_PROMPT_MASK == 0
+    assert t.row_flags(2) & ROW_PROMPT_MASK == 0
+}
+
+test "a prompt that starts after text moves to a fresh row" {
+    let t = test_terminal(8, 3, "ab\x1b]133;A\x07$")
+    assert test_screen(t) == "ab\n$"
+    assert t.row_flags(0) & ROW_PROMPT_MASK == 0
+    assert t.row_flags(1) & ROW_PROMPT == ROW_PROMPT
+    assert t.cursor().x == 1 && t.cursor().y == 1
+}
+
+test "a prompt that starts at column 0 uses the current row" {
+    let t = test_terminal(8, 3, "ab\r\n\x1b]133;A\x07$")
+    assert test_screen(t) == "ab\n$"
+    assert t.scrollback_rows() == 0
+}
+
+test "fresh line of OSC 133 L moves to the next row without starting a prompt" {
+    let t = test_terminal(8, 3, "ab\x1b]133;L\x07c")
+    assert test_screen(t) == "ab\nc"
+    assert t.row_flags(1) & ROW_PROMPT_MASK == 0
+}
+
+test "PromptStart of OSC 133 P marks the current row as a continuation without moving" {
+    let t = test_terminal(8, 3, "ab\x1b]133;P;k=s\x07")
+    assert t.row_flags(0) & ROW_PROMPT_MASK == ROW_PROMPT_CONT
+    assert t.cursor().x == 2 && t.cursor().y == 0
+}
+
+test "ED 2 at a prompt moves the old screen into the scrollback" {
+    let t = test_terminal(8, 3, "a\r\nb\r\n\x1b]133;A\x07$ \x1b[2J")
+    assert t.scrollback_rows() == 3
+    assert test_row(t, 0) == "a"
+    assert test_row(t, 2) == "$"
+    assert test_screen(t) == ""
+    assert t.cursor().x == 0 && t.cursor().y == 0
+}
+
+test "ED 2 moves the old screen into the scrollback when typed input continues, even without a marked prompt" {
+    let t = test_terminal(8, 3, "$$ \x1b]133;B\x07l\r\ns\x1b[2J")
+    assert test_screen(t) == ""
+    assert t.scrollback_rows() == 2 && test_row(t, 0) == "$$ l" && test_row(t, 1) == "s"
+    assert t.cursor().x == 0 && t.cursor().y == 0
+}
+
+test "ED 2 without a prompt clears the screen and adds nothing to the scrollback" {
+    let t = test_terminal(8, 3, "a\r\nb\x1b[2J")
+    assert t.scrollback_rows() == 0
+    assert test_screen(t) == ""
+}
+
+test "a prompt with redraw=last clears only its last line when the terminal is resized" {
+    let t = test_terminal(10, 3, "\x1b]133;A;redraw=last\x07top\r\n$ \x1b]133;B\x07ls\r\nbelow\x1b[2;1H")
+    t.resize(5, 3)
+    assert test_screen(t) == "top\n\nbelow"
+}
+
+test "EL cancels a pending wrap, so the next character lands in the last column" {
+    let t = test_terminal(8, 2, "abcdefgh\x1b[2KX")
+    assert test_row(t, 0) == "       X"
+    assert test_row(t, 1) == ""
+    assert t.cursor().x == 7 && t.cursor().pending_wrap
+}
+
+test "EL 0 cancels a pending wrap, so the next character overwrites the last column" {
+    let t = test_terminal(8, 2, "abcdefgh\x1b[KX")
+    assert test_row(t, 0) == "abcdefgX"
+    assert test_row(t, 1) == ""
+}
+
+test "a backward tab keeps a pending wrap, so the next character starts the next row" {
+    let t = test_terminal(8, 2, "abcdefgh\x1b[Z")
+    assert t.cursor().x == 0 && t.cursor().pending_wrap
+    test_feed(mut t, "X")
+    assert test_row(t, 0) == "abcdefgh"
+    assert test_row(t, 1) == "X"
+}
+
+test "insert mode pushes the last character off the right edge" {
+    let t = test_terminal(4, 2, "abcd\x1b[1;2H\x1b[4hX")
+    assert test_row(t, 0) == "aXbc"
+}
+
+test "insert mode at the right edge moves the next character to the next row" {
+    let t = test_terminal(4, 2, "abc\x1b[4hXY")
+    assert test_row(t, 0) == "abcX"
+    assert test_row(t, 1) == "Y"
+}
+
+test "reverse wrap with mode 45 moves back over a soft wrap" {
+    let t = test_terminal(4, 3, "abcdefghi\x1b[?45h\x08\x08\x08")
+    assert t.cursor().x == 2 && t.cursor().y == 1
+}
+
+test "backspace at the left edge stays there without reverse wrap" {
+    let t = test_terminal(4, 2, "abcde\x08\x08")
+    assert t.cursor().x == 0 && t.cursor().y == 1
+}
+
+test "a mix of sequences has the same effect wherever it is cut" {
+    assert test_cut_effect(6, 3, 100, "ab\x1b[31mcdefgh\x1b]133;A\x07\x1b[Z\x1b[2;3H\x1b[4hQ\x1b[4l\x1b[3;1H\x1b[1L\x1b[2Kx") == ""
+}
+
+test "DECAWM off keeps a line on one row when the width grows" {
+    let t = test_terminal(4, 2, "\x1b[?7labcdef")
+    t.resize(8, 2)
+    assert test_screen(t) == "abcf"
+}
+
+test "with DECAWM off a wide character that does not fit still ends the pending wrap" {
+    let t = test_terminal(3, 2, "\x1b[?7labc")
+    assert t.cursor().pending_wrap
+    test_feed(mut t, "世")
+    assert !t.cursor().pending_wrap && t.cursor().x == 2
+    test_feed(mut t, "\x1b[?7hd")
+    assert test_screen(t) == "abd"
+}
+
+test "with DECAWM off a combining mark joins the character in the last column" {
+    let t = test_terminal(3, 2, "\x1b[?7labe\u{301}")
+    assert test_screen(t) == "abe\u{301}"
+}
+
+test "reverse index at the top margin scrolls only the rows of the region" {
+    let t = test_terminal(5, 4, "1\r\n2\r\n3\r\n4\x1b[2;3r\x1b[2;1H\x1bM")
+    assert test_screen(t) == "1\n\n2\n4"
+    assert t.cursor().x == 0 && t.cursor().y == 1
+}
+
+test "DECIC inserts a blank column between the margins in every row of the region" {
+    let t = test_terminal(5, 3, "abcde\r\nfghij\r\nklmno\x1b[?69h\x1b[2;4s\x1b[2;3H\x1b[1'}")
+    assert test_screen(t) == "ab ce\nfg hj\nkl mo"
+}
+
+test "DECDC deletes a column between the margins and shifts the rest left" {
+    let t = test_terminal(5, 3, "abcde\r\nfghij\r\nklmno\x1b[?69h\x1b[2;4s\x1b[2;3H\x1b[1'~")
+    assert test_screen(t) == "abd e\nfgi j\nkln o"
+}
+
+test "DECST8C restores a stop every eight columns after the stops were cleared" {
+    let t = test_terminal(20, 1, "\x1b[3g\x1b[?5W\t")
+    assert t.cursor().x == 8
+}
+
+test "a tab after the screen grows uses the stops of the wider screen" {
+    let t = test_terminal(8, 1, "x\t")
+    assert t.cursor().x == 7
+    t.resize(20, 1)
+    test_feed(mut t, "\t\t")
+    assert t.cursor().x == 16
+}
+
+test "DECSC saves the character set and DECRC restores it" {
+    let t = test_terminal(4, 1, "\x1b(0\x1b7\x1b(B\x1b8q")
+    assert test_screen(t) == "\u{2500}"
+}
+
+test "DECSC saves the origin mode and DECRC restores it" {
+    let t = test_terminal(5, 5, "\x1b[2;4r\x1b[?6h\x1b7\x1b[?6l\x1b8\x1b[1;1H")
+    assert t.cursor().y == 1
+}
+
+test "mode 1048 saves the cursor and restores it when reset" {
+    let t = test_terminal(5, 5, "\x1b[3;4H\x1b[?1048h\x1b[1;1H\x1b[?1048l")
+    assert t.cursor().x == 3 && t.cursor().y == 2
+}
+
+test "CSI s and CSI u save and restore the cursor while the side margins are off" {
+    let t = test_terminal(5, 5, "\x1b[2;3H\x1b[s\x1b[4;4H\x1b[u")
+    assert t.cursor().x == 2 && t.cursor().y == 1
+}
+
+test "CSI ? r restores the private mode saved by CSI ? s" {
+    let t = test_terminal(4, 2, "\x1b[?7s\x1b[?7l\x1b[?7r\x1b[?7$$p")
+    assert test_replies(mut t) == "\x1b[?7;1$$y"
+}
+
+test "CSI ? r leaves a mode that was never saved as it is after a reset" {
+    let t = test_terminal(8, 2, "\x1b[?25;7;2004r")
+    assert t.cursor().visible && t.has_mode(MODE_WRAPAROUND) && !t.has_mode(MODE_BRACKETED_PASTE)
+    test_feed(mut t, "\x1b[?25l\x1b[?25s\x1bc\x1b[?25r")
+    assert t.cursor().visible
+}
+
+test "overwriting the left half of a wide character clears its right half" {
+    let t = test_terminal(4, 1, "界\x1b[1;1Ha")
+    assert t.cell(1, 0) & CELL_WIDTH == 0
+    assert test_screen(t) == "a"
+}
+
+test "overwriting the right half of a wide character clears its left half" {
+    let t = test_terminal(4, 1, "界\x1b[1;2Ha")
+    assert t.cell(0, 0) & CELL_WIDTH == 0
+    assert test_screen(t) == " a"
+}
+
+test "DSR 6 with origin mode reports the row relative to the top margin" {
+    let t = test_terminal(5, 5, "\x1b[2;4r\x1b[?6h\x1b[1;1H\x1b[6n")
+    assert test_replies(mut t) == "\x1b[1;1R"
+}
+
+test "DECALN fills the screen with E and moves the cursor home" {
+    let t = test_terminal(3, 2, "ab\x1b[2;2H\x1b#8")
+    assert test_screen(t) == "EEE\nEEE"
+    assert t.cursor().x == 0 && t.cursor().y == 0
+}
+
+/// Takes all events and returns the sizes that programs asked for, and the resets.
+priv fn sizes_asked(mut t: Terminal) -> str {
+    let out = ""
+    while t.next_event() is .Some(event) {
+        match event {
+            .ResizeRequest { cols, rows } => out.push("${cols}x$rows ")
+            .Reset => out.push("reset ")
+            _ => {}
+        }
+    }
+    out
+}
+
+test "DECCOLM asks the embedder for 132 or 80 columns, and only when mode 40 allows it" {
+    let t = test_terminal(20, 4, "\x1b[?3habc")
+    assert sizes_asked(mut t) == "" && !t.has_mode(MODE_132_COLUMNS)
+    assert test_screen(t) == "abc"
+    test_feed(mut t, "\x1b[?40h")
+    t.write(std.bytes.of_str("\x1b[?3h"))
+    assert sizes_asked(mut t) == "132x0 " && t.has_mode(MODE_132_COLUMNS)
+    t.write(std.bytes.of_str("\x1b[?3l"))
+    assert sizes_asked(mut t) == "80x0 " && !t.has_mode(MODE_132_COLUMNS)
+    assert t.cols() == 20
+}
+
+test "DECCOLM clears the screen, protected characters too, and resets the margins and the cursor" {
+    let t = test_terminal(10, 4, "\x1b[?40h\x1b[?69h\x1b[2;3r\x1b[3;5s\x1b[?6h\x1bVab\x1b[?3h")
+    assert test_screen(t) == ""
+    assert t.cursor().x == 0 && t.cursor().y == 0
+    assert t.top == 0 && t.bottom == 3 && t.left == 0 && t.right == 9
+}
+
+test "RIS asks for 80 columns again after DECCOLM asked for 132" {
+    let t = test_terminal(20, 4, "\x1b[?40h")
+    for (input, asked) in [("\x1bc", "reset "), ("\x1b[?40h", ""), ("\x1b[?3h", "132x0 "), ("\x1bc", "80x0 reset "), ("\x1bc", "reset "), ("\x1b[?40h\x1b[?3h", "132x0 "), ("\x1b[?40l", ""), ("\x1bc", "reset ")] {
+        t.write(std.bytes.of_str(input))
+        assert "$input ${sizes_asked(mut t)}" == "$input $asked"
+    }
+}
+
+test "a request for another size ends the write, so that the rest can use the new one" {
+    let requests = [("\x1b[?40h\x1b[?3h", "132x0 "), ("\x1b[8;30;100t", "100x30 "), ("\x1b[8;30t", "0x30 "), ("\x1b[30t", "0x30 "), ("\x1b[30*|", "0x30 ")]
+    for (request, asked) in requests {
+        for before in ["", "text \x1b[31mred "] {
+            let head = "$before$request"
+            let input = std.bytes.of_str("${head}and what comes after it")
+            for cut in 0..head.len() {
+                let t = test_terminal(20, 4, "")
+                assert t.write(input[0..cut]) == cut
+                assert t.write(input[cut..input.len()]) == head.len() - cut
+                assert sizes_asked(mut t) == asked
+                assert t.write(input[head.len()..input.len()]) == input.len() - head.len()
+            }
+        }
+    }
+    let quiet = Terminal.new(Config { cols: 20, rows: 4, events: false })
+    let input = std.bytes.of_str("\x1b[8;30;100tx")
+    assert quiet.write(input) == input.len()
+}
+
+test "DECSCUSR 3 gives a blinking underline cursor" {
+    let t = test_terminal(5, 2, "\x1b[3 q")
+    assert t.cursor().shape is .Underline
+    assert t.cursor().blinking
+}
+
+test "a hyperlink keeps its number on the row after a soft wrap" {
+    let t = test_terminal(2, 2, "\x1b]8;;https://a.b\x07abc")
+    let first = Row.new()
+    let second = Row.new()
+    assert t.read_row(0, mut first) && t.read_row(1, mut second)
+    let link = t.row_style(second, 0).link
+    assert link != 0
+    assert link == t.row_style(first, 1).link
+}
+
+test "CSI 23 t restores the title pushed by CSI 22 t" {
+    let t = test_terminal(5, 1, "\x1b]2;first\x07\x1b[22;0t\x1b]2;second\x07\x1b[23;0t")
+    assert std.text.from_utf8_lossy(t.title()) == "first"
+}
+
+test "CSI 23 t without a pushed title leaves the title alone" {
+    let t = test_terminal(5, 1, "\x1b]2;first\x07\x1b[23;0t")
+    assert std.text.from_utf8_lossy(t.title()) == "first"
+}

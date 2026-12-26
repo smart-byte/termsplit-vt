@@ -1,0 +1,788 @@
+/// Translated from Ghostty terminal/c/terminal.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "c/terminal: scroll_viewport" {
+    let t = terminal_with(5, 2, 10)
+    feed(mut t, "hello")
+    feed(mut t, "\x1bD\x1bD\x1bD")
+    assert plain_string(t) == ""
+    assert capi_viewport(t, 0) == "hello"
+    assert capi_viewport(t, t.scrollback_rows()) == ""
+    assert capi_viewport(t, 0) == "hello"
+}
+
+test "c/terminal: scroll_viewport row" {
+    let t = terminal_with(5, 2, 10)
+    feed(mut t, "1\r\n2\r\n3\r\n4")
+    assert t.scrollback_rows() + t.rows() == 4
+    assert capi_viewport(t, 0) == "1\n2"
+    assert capi_viewport(t, 1) == "2\n3"
+    assert capi_viewport(t, t.scrollback_rows()) == "3\n4"
+    assert t.scrollback_rows() == 2 && t.rows() == 2
+}
+
+test "c/terminal: scroll_viewport row alt screen" {
+    let t = terminal_with(5, 2, 10)
+    feed(mut t, "\x1b[?1049h")
+    assert t.is_alternate()
+    assert t.scrollback_rows() == 0 && t.rows() == 2
+}
+
+test "c/terminal: reset" {
+    let t = terminal(80, 24)
+    feed(mut t, "Hello")
+    t.reset()
+    assert plain_string(t) == ""
+}
+
+test "c/terminal: resize" {
+    let t = terminal(80, 24)
+    t.resize(40, 12)
+    assert t.cols() == 40 && t.rows() == 12
+}
+
+test "c/terminal: resize shrinks both axes with cursor at bottom" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[24;1H")
+    t.resize(79, 23)
+    assert t.cols() == 79 && t.rows() == 23
+}
+
+test "c/terminal: set and get mode" {
+    let t = terminal(80, 24)
+    assert t.has_mode(tsvt.mode_from_number(25, false))
+    feed(mut t, "\x1b[?25l")
+    assert !t.has_mode(tsvt.mode_from_number(25, false))
+    assert !t.has_mode(tsvt.mode_from_number(4, true))
+    feed(mut t, "\x1b[4h")
+    assert t.has_mode(tsvt.mode_from_number(4, true))
+}
+
+test "c/terminal: vt_write" {
+    let t = terminal(80, 24)
+    feed(mut t, "Hello")
+    assert plain_string(t) == "Hello"
+}
+
+test "c/terminal: vt_write split escape sequence" {
+    let t = terminal(80, 24)
+    feed(mut t, "Hello \x1b")
+    feed(mut t, "[1mBold\x1b[0m")
+    assert plain_string(t) == "Hello Bold"
+}
+
+test "c/terminal: vt_write split combining mark after base at right edge" {
+    let t = terminal(2, 2)
+    feed(mut t, "xå")
+    feed(mut t, "\u{332}")
+    assert plain_string(t) == "xå\u{332}"
+}
+
+test "c/terminal: get cols and rows" {
+    let t = terminal(80, 24)
+    assert t.cols() == 80 && t.rows() == 24
+}
+
+test "c/terminal: get cursor position" {
+    let t = terminal(80, 24)
+    feed(mut t, "Hello")
+    assert t.cursor().x == 5 && t.cursor().y == 0
+}
+
+test "c/terminal: get cursor_visible" {
+    let t = terminal(80, 24)
+    assert t.cursor().visible
+    feed(mut t, "\x1b[?25l")
+    assert !t.cursor().visible
+}
+
+test "c/terminal: get cursor_at_prompt" {
+    let t = terminal(80, 24)
+    assert !t.cursor_at_prompt()
+    feed(mut t, "\x1b]133;A\x07")
+    assert t.cursor_at_prompt()
+    feed(mut t, "\x1b[?1049h")
+    assert !t.cursor_at_prompt()
+}
+
+test "c/terminal: get active_screen" {
+    let t = terminal(80, 24)
+    assert !t.is_alternate()
+}
+
+test "c/terminal: get kitty_keyboard_flags" {
+    let t = terminal(80, 24)
+    assert tsvt.KeyFlags.bits(t.key_options().flags) == 0
+    feed(mut t, "\x1b[>3u")
+    assert tsvt.KeyFlags.bits(t.key_options().flags) == 3
+}
+
+test "c/terminal: get modify_other_keys_state_2" {
+    let t = terminal(80, 24)
+    assert !t.key_options().modify_other_keys_state_2
+    let offs = ["\x1b[>4;1m", "\x1b[>4;0m", "\x1b[>4m", "\x1b[>m", "\x1b[>1m", "\x1b[>4n", "\x1b[!p", "\x1bc"]
+    for off in offs {
+        feed(mut t, "\x1b[>4;2m")
+        assert t.key_options().modify_other_keys_state_2
+        feed(mut t, off)
+        assert !t.key_options().modify_other_keys_state_2
+    }
+    feed(mut t, "\x1b[>4;2m")
+    feed(mut t, "\x1b[>3m")
+    feed(mut t, "\x1b[>4;2;1m")
+    assert t.key_options().modify_other_keys_state_2
+    t.reset()
+    assert !t.key_options().modify_other_keys_state_2
+}
+
+test "c/terminal: get mouse_tracking" {
+    let t = terminal(80, 24)
+    assert t.mouse_events() == tsvt.MouseEventMode.None
+    feed(mut t, "\x1b[?9h")
+    assert t.mouse_events() != tsvt.MouseEventMode.None
+    feed(mut t, "\x1b[?9l\x1b[?1000h")
+    assert t.mouse_events() != tsvt.MouseEventMode.None
+    feed(mut t, "\x1b[?1000l\x1b[?1002h")
+    assert t.mouse_events() != tsvt.MouseEventMode.None
+    feed(mut t, "\x1b[?1002l\x1b[?1003h")
+    assert t.mouse_events() != tsvt.MouseEventMode.None
+    feed(mut t, "\x1b[?1003l")
+    assert t.mouse_events() == tsvt.MouseEventMode.None
+}
+
+test "c/terminal: get total_rows" {
+    let t = terminal(80, 24)
+    assert t.scrollback_rows() + t.rows() >= 24
+}
+
+test "c/terminal: get scrollback_rows" {
+    let t = terminal(80, 3)
+    assert t.scrollback_rows() == 0
+    feed(mut t, "line1\r\nline2\r\nline3\r\nline4\r\nline5\r")
+    assert t.scrollback_rows() == 2
+}
+
+test "c/terminal: set default cursor style and blink" {
+    let t = tsvt.Terminal.new(tsvt.Config { cols: 80, rows: 24, cursor_shape: .Underline, cursor_blink: true })
+    assert t.cursor().shape == tsvt.CursorShape.Underline && t.cursor().blinking
+    feed(mut t, "\x1b[2 q")
+    assert t.cursor().shape == tsvt.CursorShape.Block && !t.cursor().blinking
+    feed(mut t, "\x1b[0 q")
+    assert t.cursor().shape == tsvt.CursorShape.Underline && t.cursor().blinking
+    feed(mut t, "\x1b[2 q")
+    feed(mut t, "\x1bc")
+    assert t.cursor().shape == tsvt.CursorShape.Underline && t.cursor().blinking
+}
+
+test "c/terminal: selection derivation helpers" {
+    let t = terminal(80, 24)
+    feed(mut t, "  Hello  \r\nWorld")
+    assert t.select_word(active_at(t, 3, 0), [0, ' ']) == selected(active_at(t, 2, 0), active_at(t, 6, 0))
+    assert t.select_word(active_at(t, 20, 0), [0, ' ']).is_none()
+    assert t.select_word_between(active_at(t, 20, 1), active_at(t, 0, 1), [0, ' ']) == selected(active_at(t, 0, 1), active_at(t, 4, 1))
+    assert t.select_line(active_at(t, 0, 0), true) == selected(active_at(t, 2, 0), active_at(t, 6, 0))
+    assert t.select_all() == selected(active_at(t, 2, 0), active_at(t, 4, 1))
+    assert t.select_output(active_at(t, 0, 0)).is_none()
+}
+
+test "c/terminal: selection_adjust mutates snapshot end" {
+    let t = terminal(80, 24)
+    feed(mut t, "Hello")
+    let sel = tsvt.Selection { start: active_at(t, 0, 0), end: active_at(t, 1, 0), rectangle: false }
+    let right = t.selection_adjust(sel, .Right)
+    assert right.start == active_at(t, 0, 0) && right.end == active_at(t, 2, 0)
+    let left = t.selection_adjust(right, .Left)
+    assert left.start == active_at(t, 0, 0) && left.end == active_at(t, 1, 0)
+    let back = tsvt.Selection { start: active_at(t, 1, 0), end: active_at(t, 0, 0), rectangle: false }
+    let moved = t.selection_adjust(back, .Right)
+    assert moved.start == active_at(t, 1, 0) && moved.end == active_at(t, 1, 0)
+}
+
+test "c/terminal: selection_order and selection_ordered" {
+    let t = terminal(80, 24)
+    feed(mut t, "Hello\r\nWorld")
+    let s = tsvt.Selection { start: active_at(t, 3, 0), end: active_at(t, 1, 1), rectangle: true }
+    assert s.order() == tsvt.SelectionOrder.MirroredForward
+    let n = s.normal(t.cols())
+    assert n.start == active_at(t, 1, 0) && n.end == active_at(t, 3, 1) && n.rectangle
+}
+
+test "c/terminal: selection_contains" {
+    let t = terminal(80, 24)
+    feed(mut t, "Hello\r\nWorld")
+    let linear = tsvt.Selection { start: active_at(t, 3, 0), end: active_at(t, 1, 1), rectangle: false }
+    assert tsvt.Selection.contains(linear, active_at(t, 4, 0), t.cols())
+    assert !tsvt.Selection.contains(linear, active_at(t, 2, 0), t.cols())
+    let rectangle = tsvt.Selection { start: active_at(t, 3, 0), end: active_at(t, 1, 1), rectangle: true }
+    assert tsvt.Selection.contains(rectangle, active_at(t, 2, 0), t.cols())
+}
+
+test "c/terminal: selection_equal" {
+    let t = terminal(80, 24)
+    feed(mut t, "Hello")
+    let sel = tsvt.Selection { start: active_at(t, 0, 0), end: active_at(t, 1, 0), rectangle: false }
+    let equal = tsvt.Selection { start: active_at(t, 0, 0), end: active_at(t, 1, 0), rectangle: false }
+    let different_endpoint = tsvt.Selection { start: active_at(t, 0, 0), end: active_at(t, 2, 0), rectangle: false }
+    let different_rectangle = tsvt.Selection { start: active_at(t, 0, 0), end: active_at(t, 1, 0), rectangle: true }
+    assert sel == equal
+    assert sel != different_endpoint
+    assert sel != different_rectangle
+}
+
+test "c/terminal: grid_ref" {
+    let t = terminal(80, 24)
+    feed(mut t, "Hello")
+    assert codepoints(t, active_at(t, 0, 0)) == [72]
+}
+
+test "c/terminal: set write_pty callback DECRQM" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B[?7$$p")
+    assert replies(mut t) == "\x1B[?7;1$$y"
+    feed(mut t, "\x1B[4h\x1B[4$$p")
+    assert replies(mut t) == "\x1B[4;1$$y"
+}
+
+test "c/terminal: write_pty receives DECRQSS response" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B[1m\x1BP$$qm\x1B\\")
+    assert replies(mut t) == "\x1BP1$$r0;1m\x1B\\"
+}
+
+test "c/terminal: write_pty receives OSC color query response" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B]10;rgb:01/02/03\x1B\\")
+    assert replies(mut t) == ""
+    feed(mut t, "\x1B]10;?\x1B\\")
+    assert replies(mut t) == "\x1B]10;rgb:0101/0202/0303\x1B\\"
+}
+
+test "c/terminal: set bell callback" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x07")
+    let bells: u64 = 0
+    for e in events(mut t) { if e is .Bell { bells += 1 } }
+    assert bells == 1
+    feed(mut t, "\x07\x07")
+    for e in events(mut t) { if e is .Bell { bells += 1 } }
+    assert bells == 3
+}
+
+test "c/terminal: set enquiry callback" {
+    let t = terminal(80, 24)
+    t.host.answerback.push_str("OK")
+    feed(mut t, "\x05")
+    assert replies(mut t) == "OK"
+}
+
+test "c/terminal: enquiry without callback is silent" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x05")
+    assert replies(mut t) == ""
+}
+
+test "c/terminal: set xtversion callback" {
+    let t = terminal(80, 24)
+    t.host.version.push_str("myterm 1.0")
+    feed(mut t, "\x1B[>q")
+    assert replies(mut t) == "\x1BP>|myterm 1.0\x1B\\"
+}
+
+test "c/terminal: xtversion without callback reports default" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B[>q")
+    assert replies(mut t) == "\x1BP>|tsvt\x1B\\"
+}
+
+test "c/terminal: set terminfo_name option" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1BP+q544E\x1B\\")
+    assert replies(mut t) == ""
+    feed(mut t, "\x1BP+q436F\x1B\\")
+    assert replies(mut t) == "\x1BP1+r436F=323536\x1B\\"
+    t.host.terminal_name.push_str("xterm-256color")
+    feed(mut t, "\x1BP+q544E\x1B\\")
+    assert replies(mut t) == "\x1BP1+r544E=787465726D2D323536636F6C6F72\x1B\\"
+    t.host.terminal_name.clear()
+    feed(mut t, "\x1BP+q544E\x1B\\")
+    assert replies(mut t) == ""
+}
+
+test "c/terminal: set title_changed callback" {
+    let t = terminal(80, 24)
+    let titles: u64 = 0
+    feed(mut t, "\x1B]2;Hello\x1B\\")
+    for e in events(mut t) { if e is .TitleChanged(_) { titles += 1 } }
+    assert titles == 1
+    feed(mut t, "\x1B]2;World\x1B\\")
+    for e in events(mut t) { if e is .TitleChanged(_) { titles += 1 } }
+    assert titles == 2
+}
+
+test "c/terminal: set render_hold callback" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[?2026h\x1b[?2026hA\x1b[?2026l\x1b[?2026l")
+    assert !t.has_mode(tsvt.mode_from_number(2026, false))
+    feed(mut t, "\x1b[?2026h")
+    assert t.has_mode(tsvt.mode_from_number(2026, false))
+    t.resize(80, 24)
+    assert !t.has_mode(tsvt.mode_from_number(2026, false))
+    feed(mut t, "\x1b[?2026h")
+    t.reset()
+    assert !t.has_mode(tsvt.mode_from_number(2026, false))
+}
+
+test "c/terminal: set desktop_notification callback" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B]777;notify;Codex;")
+    assert events(mut t).len() == 0
+    feed(mut t, "Needs attention\x1B\\")
+    let got = events(mut t)
+    assert got.len() == 1
+    let fields = match got[0] {
+        .Notification { title, body } => title.view_of() == b"Codex" && body.view_of() == b"Needs attention",
+        _ => false,
+    }
+    assert fields
+    feed(mut t, "\x1B]9;Build complete\x07")
+    let got2 = events(mut t)
+    assert got2.len() == 1
+    let fields2 = match got2[0] {
+        .Notification { title, body } => title.view_of().len() == 0 && body.view_of() == b"Build complete",
+        _ => false,
+    }
+    assert fields2
+}
+
+test "c/terminal: set resize_window callback" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B[8;30;100t")
+    let got = events(mut t)
+    assert got.len() == 1
+    assert got[0] is .ResizeRequest { cols: 100, rows: 30 }
+    feed(mut t, "\x1B[?40h\x1B[?3h")
+    let got2 = events(mut t)
+    assert got2.len() == 1
+    assert got2[0] is .ResizeRequest { cols: 132, rows: 0 }
+}
+
+test "c/terminal: set progress_report callback" {
+    let t = terminal(80, 24)
+    check_capi_progress_case(mut t, "\x1B]9;4;0;\x1B\\", 0, .None)
+    check_capi_progress_case(mut t, "\x1B]9;4;1;42\x07", 1, .Some(42))
+    check_capi_progress_case(mut t, "\x1B]9;4;2;7\x1B\\", 2, .Some(7))
+    check_capi_progress_case(mut t, "\x1B]9;4;3\x1B\\", 3, .None)
+    check_capi_progress_case(mut t, "\x1B]9;4;4;75\x1B\\", 4, .Some(75))
+}
+
+test "c/terminal: set program_status callback" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B]7501;?\x1B\\")
+    assert replies(mut t) == ""
+    t.host.program_status = true
+    feed(mut t, "\x1B]7501;?\x1B\\")
+    assert replies(mut t) == "\x1B]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1B\\"
+    assert events(mut t).len() == 0
+    feed(mut t, "\x1B]7501;state=blocked:kind=permission:progress=40:id=a/b:app=terraform:title=UGxhbg==:msg=QXBwbHk/\x07")
+    let got = events(mut t)
+    assert got.len() == 1
+    let ok = match got[0] {
+        .Program(r) => r.state == tsvt.ProgramState.Blocked && r.kind == .Some(tsvt.ProgramBlockedKind.Permission) && r.progress == .Some(40) && r.id == .Some("a/b") && r.app == .Some("terraform") && r.title == .Some("Plan") && r.msg == .Some("Apply?"),
+        _ => false,
+    }
+    assert ok
+    feed(mut t, "\x1B]7501;state=done\x1B\\")
+    let minimal = events(mut t)
+    let minimal_ok = minimal.len() == 1 && match minimal[0] {
+        .Program(r) => r.state == tsvt.ProgramState.Done && r.kind == .None && r.progress == .None && r.id == .None && r.app == .None && r.title == .None && r.msg == .None,
+        _ => false,
+    }
+    assert minimal_ok
+    t.host.program_status = false
+    feed(mut t, "\x1B]7501;?\x1B\\")
+    feed(mut t, "\x1B]7501;state=done\x1B\\")
+    assert replies(mut t) == ""
+    assert events(mut t).len() == 0
+}
+
+test "c/terminal: set semantic_prompt callback" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B]133;P;k=r\x07")
+    let got = events(mut t)
+    assert got.len() == 1
+    let ok = match got[0] {
+        .Prompt(e) => e.mark == tsvt.PromptMark.PromptStart && e.kind == .Some(tsvt.PromptKind.Right),
+        _ => false,
+    }
+    assert ok
+    feed(mut t, "\x1B]133;B\x07")
+    let input = events(mut t)
+    assert input.len() == 1
+    let input_ok = match input[0] {
+        .Prompt(e) => e.mark == tsvt.PromptMark.InputStart && e.kind == .None,
+        _ => false,
+    }
+    assert input_ok
+    feed(mut t, "\x1B]133;C;cmdline_url=ls%20-la\x07")
+    let output = events(mut t)
+    let output_ok = output.len() == 1 && match output[0] {
+        .Prompt(e) => e.mark == tsvt.PromptMark.OutputStart && capi_command_is(e.command, b"ls -la"),
+        _ => false,
+    }
+    assert output_ok
+    feed(mut t, "\x1B]133;D;-1;err=boom\x07")
+    let end = events(mut t)
+    let end_ok = end.len() == 1 && match end[0] {
+        .Prompt(e) => e.mark == tsvt.PromptMark.CommandEnd && e.exit_code == .Some(-1),
+        _ => false,
+    }
+    assert end_ok
+    feed(mut t, "\x1B]133;D\x07")
+    let bare = events(mut t)
+    let bare_ok = bare.len() == 1 && match bare[0] {
+        .Prompt(e) => e.mark == tsvt.PromptMark.CommandEnd && e.exit_code == .None,
+        _ => false,
+    }
+    assert bare_ok
+}
+
+test "c/terminal: set reset callback" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B[!p")
+    assert events(mut t).len() == 0
+    feed(mut t, "\x1Bc")
+    let got = events(mut t)
+    assert got.len() == 1 && got[0] is .Reset
+}
+
+test "c/terminal: set pwd_changed callback" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B]7;file:///tmp\x1B\\")
+    assert events(mut t).len() == 1
+    assert t.working_directory() == b"file:///tmp"
+    feed(mut t, "\x1B]7;file:///home/user\x1B\\")
+    assert events(mut t).len() == 1
+    assert t.working_directory() == b"file:///home/user"
+}
+
+test "c/terminal: set clipboard_write callback" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B]52;c;aGVs")
+    feed(mut t, "bG8Ad29ybGQ=\x1B\\")
+    let got = events(mut t)
+    let ok = got.len() == 1 && match got[0] {
+        .ClipboardText { kind, text } => kind == 99 && text.view_of() == b"hello\x00world",
+        _ => false,
+    }
+    assert ok
+    feed(mut t, "\x1B]52;s;eA==\x1B\\\x1B]52;p;eA==\x1B\\\x1B]52;q;eA==\x1B\\")
+    let kinds = events(mut t)
+    assert kinds.len() == 3
+    assert capi_clipboard_kind(kinds[0]) == 115 && capi_clipboard_kind(kinds[1]) == 112 && capi_clipboard_kind(kinds[2]) == 113
+    feed(mut t, "\x1B]52;s;\x1B\\")
+    let cleared = events(mut t)
+    let clear_ok = cleared.len() == 1 && match cleared[0] {
+        .ClipboardText { kind, text } => kind == 115 && text.len() == 0,
+        _ => false,
+    }
+    assert clear_ok
+    feed(mut t, "\x1B]52;c;%%%\x1B\\\x1B]52;c;?\x1B\\")
+    assert events(mut t).len() == 0
+    feed(mut t, "\x1B]1337;Copy=:aVRlcm0=\x1B\\")
+    let iterm = events(mut t)
+    let iterm_ok = iterm.len() == 1 && match iterm[0] {
+        .ClipboardText { kind, text } => kind == 99 && text.view_of() == b"iTerm",
+        _ => false,
+    }
+    assert iterm_ok
+}
+
+test "c/terminal: kitty clipboard write via C effects" {
+    let t = terminal(80, 24)
+    t.host.clipboard_write = true
+    feed(mut t, "\x1B]5522;type=write:id=c1\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata:mime=dGV4dC9wbGFpbg==;R2hvc3Q=\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata:mime=dGV4dC9wbGFpbg==;dHk=\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata:mime=dGV4dC9odG1s;PGI+aGk8L2I+\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata\x1B\\")
+    let got = events(mut t)
+    assert got.len() == 1
+    if got[0] is .ClipboardWrite(w) {
+        assert w.location == tsvt.ClipboardLocation.Standard
+        assert w.contents.len() == 2
+        assert w.contents[0].mime == "text/plain" && w.contents[0].data.view_of() == b"Ghostty"
+        assert w.contents[1].mime == "text/html" && w.contents[1].data.view_of() == b"<b>hi</b>"
+        assert !w.granted && !w.can_remember
+        t.finish_clipboard_write(w, tsvt.ClipboardWriteResult.Success(false))
+    }
+    assert replies(mut t) == "\x1B]5522;type=write:status=DONE:id=c1\x1B\\"
+    feed(mut t, "\x1B]5522;type=write:id=g1:pw=c2VjcmV0:name=YXBw\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata\x1B\\")
+    let first = events(mut t)
+    if first.len() == 1 && first[0] is .ClipboardWrite(w) {
+        assert !w.granted && w.can_remember
+        t.finish_clipboard_write(w, tsvt.ClipboardWriteResult.Success(true))
+    }
+    assert replies(mut t) == "\x1B]5522;type=write:status=DONE:id=g1\x1B\\"
+    feed(mut t, "\x1B]5522;type=write:id=g2:pw=c2VjcmV0:name=YXBw\x1B\\")
+    feed(mut t, "\x1B]5522;type=wdata\x1B\\")
+    let second = events(mut t)
+    assert second.len() == 1
+    if second[0] is .ClipboardWrite(w) {
+        assert w.granted && w.can_remember
+        t.finish_clipboard_write(w, tsvt.ClipboardWriteResult.Success(false))
+    }
+    assert replies(mut t) == "\x1B]5522;type=write:status=DONE:id=g2\x1B\\"
+    feed(mut t, "\x1B]5522;type=read:id=r1;dGV4dC9wbGFpbg==\x1B\\")
+    assert replies(mut t) == "\x1B]5522;type=read:status=EPERM:id=r1\x1B\\"
+    t.host.clipboard_read = true
+    feed(mut t, "\x1B]5522;type=read:id=r2:name=YXBw;dGV4dC9wbGFpbg==\x1B\\")
+    if t.next_event() is .Some(.ClipboardRead(r)) {
+        assert r.mimes.len() == 1 && r.mimes[0] == "text/plain"
+        assert !r.list && r.name == "app" && !r.granted && !r.can_remember
+        let hello = std.bytes.Bytes.new()
+        hello.push_byte('h')
+        hello.push_byte('e')
+        hello.push_byte('l')
+        hello.push_byte('l')
+        hello.push_byte('o')
+        t.finish_clipboard_read(r, tsvt.ClipboardReadResult.Success(tsvt.ClipboardReadReply {
+            remember: false,
+            available: [],
+            contents: [tsvt.ClipboardContent { mime: "text/plain", data: hello }],
+        }))
+    }
+    assert replies(mut t) == "\x1B]5522;type=read:status=OK:id=r2\x1B\\\x1B]5522;type=read:status=DATA:id=r2:mime=dGV4dC9wbGFpbg==;aGVsbG8=\x1B\\\x1B]5522;type=read:status=DONE:id=r2\x1B\\"
+    t.host.clipboard_write = false
+    feed(mut t, "\x1B]5522;type=write:id=c2\x1B\\")
+    assert replies(mut t) == "\x1B]5522;type=write:status=ENOSYS:id=c2\x1B\\"
+}
+
+test "c/terminal: set clipboard_read callback" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B]52;c;?\x1B\\")
+    assert replies(mut t) == ""
+    assert events(mut t).len() == 0
+    t.host.clipboard_read = true
+    feed(mut t, "\x1B]52;p;?\x07")
+    let got = events(mut t)
+    let ok = got.len() == 1 && match got[0] {
+        .ClipboardQuery { kind, end } => kind == 112 && end == .Bel,
+        _ => false,
+    }
+    assert ok
+    t.answer_clipboard(112, .Bel, b"hello")
+    assert replies(mut t) == "\x1B]52;p;aGVsbG8=\x07"
+    feed(mut t, "\x1B]52;c;?\x1B\\")
+    let got2 = events(mut t)
+    let ok2 = got2.len() == 1 && match got2[0] {
+        .ClipboardQuery { kind, end } => kind == 99 && end == .St,
+        _ => false,
+    }
+    assert ok2
+    t.answer_clipboard(99, .St, b"")
+    assert replies(mut t) == "\x1B]52;c;\x1B\\"
+}
+
+test "c/terminal: set size callback" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B[18t")
+    assert replies(mut t) == "\x1b[8;24;80t"
+}
+
+test "c/terminal: mode 2048 enable and disable use C callbacks" {
+    let t = terminal(80, 24)
+    t.host.cell_width = 8
+    t.host.cell_height = 16
+    feed(mut t, "\x1B[?2048h")
+    feed(mut t, "\x1B[?2048h")
+    assert replies(mut t) == "\x1B[48;24;80;384;640t\x1B[48;24;80;384;640t"
+    feed(mut t, "\x1B[?2048l")
+    assert replies(mut t) == ""
+    assert !t.has_mode(tsvt.mode_from_number(2048, false))
+}
+
+test "c/terminal: set device_attributes callback primary" {
+    let t = terminal(80, 24)
+    t.host.conformance_level = 64
+    t.host.features.clear()
+    t.host.features.push(22)
+    t.host.features.push(52)
+    feed(mut t, "\x1B[c")
+    assert replies(mut t) == "\x1b[?64;22;52c"
+}
+
+test "c/terminal: set device_attributes callback secondary" {
+    let t = terminal(80, 24)
+    t.host.firmware_version = 10
+    feed(mut t, "\x1B[>c")
+    assert replies(mut t) == "\x1b[>1;10;0c"
+}
+
+test "c/terminal: set device_attributes callback tertiary" {
+    let t = terminal(80, 24)
+    t.host.unit_id = 2864434397
+    feed(mut t, "\x1B[=c")
+    assert replies(mut t) == "\x1bP!|AABBCCDD\x1b\\"
+}
+
+test "c/terminal: device_attributes without callback uses default" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B[c")
+    assert replies(mut t) == "\x1b[?62;22c"
+    feed(mut t, "\x1B[>c")
+    assert replies(mut t) == "\x1b[>1;0;0c"
+    feed(mut t, "\x1B[=c")
+    assert replies(mut t) == "\x1bP!|00000000\x1b\\"
+}
+
+test "c/terminal: set and get title" {
+    let t = terminal(80, 24)
+    assert t.title().len() == 0
+    feed(mut t, "\x1B]2;Hello\x1B\\")
+    assert t.title() == b"Hello"
+    feed(mut t, "\x1B]2;World\x1B\\")
+    assert t.title() == b"World"
+    feed(mut t, "\x1B]2;\x1B\\")
+    assert t.title().len() == 0
+}
+
+test "c/terminal: set and get pwd" {
+    let t = terminal(80, 24)
+    assert t.working_directory().len() == 0
+    feed(mut t, "\x1B]7;/home/user\x1B\\")
+    assert t.working_directory() == b"/home/user"
+    feed(mut t, "\x1B]7;\x1B\\")
+    assert t.working_directory().len() == 0
+}
+
+test "c/terminal: get title set via vt_write" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1B]2;VT Title\x1B\\")
+    assert t.title() == b"VT Title"
+}
+
+test "c/terminal: resize updates pixel dimensions" {
+    let t = terminal(80, 24)
+    t.host.cell_width = 9
+    t.host.cell_height = 18
+    t.resize(80, 24)
+    feed(mut t, "\x1b[14t")
+    assert replies(mut t) == "\x1b[4;432;720t"
+}
+
+test "c/terminal: resize disables synchronized output" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[?2026h")
+    assert t.has_mode(tsvt.mode_from_number(2026, false))
+    t.resize(80, 24)
+    assert !t.has_mode(tsvt.mode_from_number(2026, false))
+}
+
+test "c/terminal: resize sends in-band size report" {
+    let t = terminal(80, 24)
+    t.host.cell_width = 9
+    t.host.cell_height = 18
+    feed(mut t, "\x1B[?2048h")
+    let _ = replies(mut t)
+    t.resize(100, 40)
+    assert replies(mut t) == "\x1B[48;40;100;720;900t"
+}
+
+test "c/terminal: resize no size report without mode 2048" {
+    let t = terminal(80, 24)
+    t.resize(100, 40)
+    assert replies(mut t) == ""
+}
+
+test "c/terminal: set and get color_foreground" {
+    let t = terminal(80, 24)
+    assert t.color(.Foreground) == .None
+    t.set_default_color(.Foreground, tsvt.Rgb { r: 0xAA, g: 0xBB, b: 0xCC })
+    assert t.color(.Foreground) == .Some(tsvt.Rgb { r: 0xAA, g: 0xBB, b: 0xCC })
+}
+
+test "c/terminal: set and get color_background" {
+    let t = terminal(80, 24)
+    assert t.color(.Background) == .None
+    t.set_default_color(.Background, tsvt.Rgb { r: 0xAA, g: 0xBB, b: 0xCC })
+    assert t.color(.Background) == .Some(tsvt.Rgb { r: 0xAA, g: 0xBB, b: 0xCC })
+}
+
+test "c/terminal: set and get color_cursor" {
+    let t = terminal(80, 24)
+    assert t.color(.Cursor) == .None
+    t.set_default_color(.Cursor, tsvt.Rgb { r: 0xAA, g: 0xBB, b: 0xCC })
+    assert t.color(.Cursor) == .Some(tsvt.Rgb { r: 0xAA, g: 0xBB, b: 0xCC })
+}
+
+test "c/terminal: set and get color_palette" {
+    let t = terminal(80, 24)
+    let default_palette = tsvt.color_default_palette()
+    assert t.palette(0) == default_palette[0]
+    feed(mut t, "\x1B]4;0;rgb:12/34/56\x1B\\")
+    assert t.palette(0) == tsvt.Rgb { r: 0x12, g: 0x34, b: 0x56 }
+    feed(mut t, "\x1B]104;0\x1B\\")
+    assert t.palette(0) == default_palette[0]
+}
+
+test "c/terminal: get color default vs effective with override" {
+    let t = terminal(80, 24)
+    t.set_default_color(.Foreground, tsvt.Rgb { r: 0xAA, g: 0xBB, b: 0xCC })
+    t.set_default_color(.Background, tsvt.Rgb { r: 0x11, g: 0x22, b: 0x33 })
+    t.set_default_color(.Cursor, tsvt.Rgb { r: 0xFF, g: 0x00, b: 0x88 })
+    feed(mut t, "\x1b]10;rgb:00/00/00\x1b\\\x1b]11;rgb:00/00/00\x1b\\\x1b]12;rgb:00/00/00\x1b\\")
+    let black = tsvt.Rgb { r: 0, g: 0, b: 0 }
+    assert t.color(.Foreground) == .Some(black)
+    assert t.color(.Background) == .Some(black)
+    assert t.color(.Cursor) == .Some(black)
+    assert t.replaced_color(.Foreground) == .Some(black)
+    assert t.replaced_color(.Background) == .Some(black)
+    assert t.replaced_color(.Cursor) == .Some(black)
+    feed(mut t, "\x1b]110\x1b\\\x1b]111\x1b\\\x1b]112\x1b\\")
+    assert t.replaced_color(.Foreground) == .None
+    assert t.replaced_color(.Background) == .None
+    assert t.replaced_color(.Cursor) == .None
+    assert t.color(.Foreground) == .Some(tsvt.Rgb { r: 0xAA, g: 0xBB, b: 0xCC })
+    assert t.color(.Background) == .Some(tsvt.Rgb { r: 0x11, g: 0x22, b: 0x33 })
+    assert t.color(.Cursor) == .Some(tsvt.Rgb { r: 0xFF, g: 0x00, b: 0x88 })
+}
+
+test "c/terminal: get color default returns no_value when unset" {
+    let t = terminal(80, 24)
+    assert t.color(.Foreground) == .None
+    assert t.color(.Background) == .None
+    assert t.color(.Cursor) == .None
+}
+
+test "c/terminal: get color_palette_default vs current" {
+    let t = terminal(80, 24)
+    t.set_default_color(.Palette(0), tsvt.Rgb { r: 0x12, g: 0x34, b: 0x56 })
+    feed(mut t, "\x1b]4;0;rgb:ff/ff/ff\x1b\\")
+    assert t.palette(0) == tsvt.Rgb { r: 0xFF, g: 0xFF, b: 0xFF }
+    feed(mut t, "\x1b]104;0\x1b\\")
+    assert t.palette(0) == tsvt.Rgb { r: 0x12, g: 0x34, b: 0x56 }
+}
+
+test "c/terminal: get mouse_shape" {
+    let t = terminal(80, 24)
+    assert t.mouse_shape() == tsvt.MouseShape.Text
+    let cases = [("\x1b]22;pointer\x07", tsvt.MouseShape.Pointer), ("\x1b]22;crosshair\x1b\\", tsvt.MouseShape.Crosshair), ("\x1b]22;not-a-pointer-shape\x07", tsvt.MouseShape.Crosshair), ("\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\", tsvt.MouseShape.Crosshair), ("\x1b]22;\x1b\\", tsvt.MouseShape.Text), ("\x1b]22;default\x07", tsvt.MouseShape.Default), ("\x1b]22;text\x07", tsvt.MouseShape.Text)]
+    for (seq, shape) in cases {
+        feed(mut t, seq)
+        assert t.mouse_shape() == shape
+    }
+    feed(mut t, "\x1b]22;wait")
+    assert t.mouse_shape() == tsvt.MouseShape.Text
+    feed(mut t, "\x07")
+    assert t.mouse_shape() == tsvt.MouseShape.Wait
+}
+
+test "c/terminal: get mouse_shift_capture" {
+    let t = terminal(80, 24)
+    assert t.mouse_shift_capture() == .None
+    feed(mut t, "\x1b[>1s")
+    assert t.mouse_shift_capture() == .Some(true)
+    feed(mut t, "\x1b[>0s")
+    assert t.mouse_shift_capture() == .Some(false)
+}

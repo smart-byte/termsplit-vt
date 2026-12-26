@@ -1,0 +1,55 @@
+/// Translated from Ghostty terminal/osc/parsers/change_window_title.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "osc/parsers/change_window_title: OSC 0: change_window_title" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]0;ab\x07")
+    assert std.text.from_utf8_lossy(t.title()) == "ab"
+    assert events(mut t).len() == 1
+}
+
+test "osc/parsers/change_window_title: OSC 0: longer than buffer" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]0;")
+    feed(mut t, times("a", 2050))
+    feed(mut t, "\x07")
+    assert t.title().len() == 0
+    assert events(mut t).len() == 0
+}
+
+test "osc/parsers/change_window_title: OSC 0: one shorter than buffer length" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]0;")
+    feed(mut t, times("a", 2047))
+    feed(mut t, "\x07")
+    assert t.title().len() == 1024
+    assert events(mut t).len() == 1
+}
+
+test "osc/parsers/change_window_title: OSC 0: exactly at buffer length" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]0;")
+    feed(mut t, times("a", 2048))
+    feed(mut t, "\x07")
+    assert t.title().len() == 0
+    assert events(mut t).len() == 0
+}
+
+test "osc/parsers/change_window_title: OSC 2: change_window_title with 2" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]2;ab\x07")
+    assert std.text.from_utf8_lossy(t.title()) == "ab"
+}
+
+test "osc/parsers/change_window_title: OSC 2: change_window_title with utf8" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]2;\u{2014} \u{2010}\x07")
+    assert std.text.from_utf8_lossy(t.title()) == "\u{2014} \u{2010}"
+}
+
+test "osc/parsers/change_window_title: OSC 2: change_window_title empty" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]2;\x07")
+    assert t.title().len() == 0
+    assert events(mut t).len() == 1
+}

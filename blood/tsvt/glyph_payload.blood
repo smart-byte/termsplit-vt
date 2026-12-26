@@ -1,0 +1,211 @@
+/// Standard base64 and simple OpenType `glyf` decoding for registration payloads.
+///
+/// Decoding is strict: padding must be canonical, the decoded size is capped before any
+/// decoding happens, and every read is bounds-checked. Composite glyphs and glyphs with
+/// hinting instructions are rejected.
+namespace tsvt
+
+/// Largest decoded registration payload.
+priv const GLYPH_MAX_DECODED_PAYLOAD_BYTES: u64 = 65_536
+
+priv const GLYPH_ON_CURVE: u8 = 0x01
+priv const GLYPH_X_SHORT: u8 = 0x02
+priv const GLYPH_Y_SHORT: u8 = 0x04
+priv const GLYPH_REPEAT: u8 = 0x08
+priv const GLYPH_X_SAME_OR_POSITIVE: u8 = 0x10
+priv const GLYPH_Y_SAME_OR_POSITIVE: u8 = 0x20
+
+/// Why a payload could not be decoded into an outline.
+@derive(Copy, Eq, Show)
+priv enum GlyphPayloadError {
+    /// Decoded bytes exceed `GLYPH_MAX_DECODED_PAYLOAD_BYTES`.
+    TooLarge
+    /// Base64, header, endpoint or coordinate data is malformed.
+    Malformed
+    /// The glyph is composite (negative contour count).
+    Composite
+    /// The glyph carries TrueType hinting instructions.
+    Hinting
+}
+
+/// One decoded outline point in design units.
+@derive(Copy, Eq, Show)
+pub struct GlyphPoint {
+    /// Absolute x coordinate after delta accumulation.
+    pub x: i32 = 0
+    /// Absolute y coordinate after delta accumulation.
+    pub y: i32 = 0
+    pub on_curve: bool = false
+}
+
+/// Owned simple-glyph outline.
+pub struct GlyphOutline {
+    /// Inclusive final point index of each contour, strictly increasing.
+    pub contours: Vec<u16>
+    /// All points in contour order.
+    pub points: Vec<GlyphPoint>
+}
+
+/// The outline with no contours and no points.
+fn GlyphOutline.empty() -> GlyphOutline {
+    GlyphOutline { contours: [], points: [] }
+}
+
+/// Point range `(start, end)` of one contour, end exclusive, or `None` for an invalid index.
+pub fn GlyphOutline.contour_range(o: GlyphOutline, index: u64) -> Option<(u64, u64)> {
+    if index >= o.contours.len() { return .None }
+    let end: u64 = o.contours[index].to_u64() + 1
+    let start: u64 = if index == 0 { 0 } else { o.contours[index - 1].to_u64() + 1 }
+    if end > o.points.len() { return .None }
+    .Some((start, end))
+}
+
+/// Decodes one standard-base64 simple-glyph payload into an owned outline.
+///
+/// The decoded length is checked before decoding, so an oversized payload allocates nothing.
+priv fn glyph_decode_payload(encoded: [u8]) -> Result<GlyphOutline, GlyphPayloadError> {
+    let decoded_len = glyph_base64_decoded_len(encoded)?
+    if decoded_len > GLYPH_MAX_DECODED_PAYLOAD_BYTES { return .Err(.TooLarge) }
+    let decoded = glyph_base64_decode(encoded, decoded_len)?
+    glyph_decode_glyf(decoded)
+}
+
+priv fn glyph_base64_decoded_len(encoded: [u8]) -> Result<u64, GlyphPayloadError> {
+    if encoded.len() % 4 != 0 { return .Err(.Malformed) }
+    let len: u64 = encoded.len() / 4 * 3
+    if encoded.len() > 0 && encoded[encoded.len() - 1] == '=' { len -= 1 }
+    if encoded.len() >= 2 && encoded[encoded.len() - 2] == '=' { len -= 1 }
+    .Ok(len)
+}
+
+priv fn glyph_base64_value(c: u8) -> Result<u8, GlyphPayloadError> {
+    if c >= 'A' && c <= 'Z' { return .Ok(c - 'A') }
+    if c >= 'a' && c <= 'z' { return .Ok(c - 'a' + 26) }
+    if c >= '0' && c <= '9' { return .Ok(c - '0' + 52) }
+    if c == '+' { return .Ok(62) }
+    if c == '/' { return .Ok(63) }
+    .Err(.Malformed)
+}
+
+priv fn glyph_base64_decode(encoded: [u8], decoded_len: u64) -> Result<Vec<u8>, GlyphPayloadError> {
+    let out: Vec<u8> = Vec.with_capacity(decoded_len)
+    let groups: u64 = encoded.len() / 4
+    let g: u64 = 0
+    while g < groups {
+        glyph_base64_group(encoded, g * 4, g + 1 == groups, mut out)?
+        g += 1
+    }
+    if out.len() != decoded_len { return .Err(.Malformed) }
+    .Ok(out)
+}
+
+/// Decodes the four characters at `base`, appending the bytes they encode.
+///
+/// Padding is only legal in the final group, and the bits it discards must be zero.
+priv fn glyph_base64_group(enc: [u8], base: u64, last: bool, mut out: Vec<u8>) -> Result<(), GlyphPayloadError> {
+    let first = glyph_base64_value(enc[base])?
+    let second = glyph_base64_value(enc[base + 1])?
+    out.push((first << 2) | (second >> 4))
+    if enc[base + 2] == '=' {
+        if !last || enc[base + 3] != '=' || (second & 0x0f) != 0 { return .Err(.Malformed) }
+        return .Ok(())
+    }
+    let third = glyph_base64_value(enc[base + 2])?
+    out.push((second << 4) | (third >> 2))
+    if enc[base + 3] == '=' {
+        if !last || (third & 0x03) != 0 { return .Err(.Malformed) }
+        return .Ok(())
+    }
+    let fourth = glyph_base64_value(enc[base + 3])?
+    out.push((third << 6) | fourth)
+    .Ok(())
+}
+
+/// Big-endian `u16` at `pos`, advancing `pos` by two.
+priv fn glyph_read_u16(d: [u8], mut pos: u64) -> Result<u16, GlyphPayloadError> {
+    if pos + 2 > d.len() { return .Err(.Malformed) }
+    let value = (d[pos].to_u16() << 8) | d[pos + 1].to_u16()
+    pos += 2
+    .Ok(value)
+}
+
+/// One byte at `pos`, advancing `pos` by one.
+priv fn glyph_read_u8(d: [u8], mut pos: u64) -> Result<u8, GlyphPayloadError> {
+    if pos >= d.len() { return .Err(.Malformed) }
+    let value = d[pos]
+    pos += 1
+    .Ok(value)
+}
+
+/// Decodes an OpenType simple `glyf` entry (header included) into an owned outline.
+///
+/// Endpoints must increase. The coordinate stream is decoded after the flag stream, with all
+/// x deltas before all y deltas. Accumulated coordinates must stay within `i32`.
+priv fn glyph_decode_glyf(data: [u8]) -> Result<GlyphOutline, GlyphPayloadError> {
+    if data.len() < 10 { return .Err(.Malformed) }
+    let head: u64 = 0
+    let count_signed = glyph_read_u16(data, mut head)?.to_i16()
+    if count_signed < 0 { return .Err(.Composite) }
+    let count: u64 = count_signed.to_u64()
+    let rest = data[10..]
+    if count == 0 && rest.len() < 2 { return .Ok(GlyphOutline.empty()) }
+
+    let pos: u64 = 0
+    let contours: Vec<u16> = Vec.with_capacity(count)
+    while contours.len() < count {
+        let endpoint = glyph_read_u16(rest, mut pos)?
+        if contours.len() > 0 && endpoint <= contours[contours.len() - 1] { return .Err(.Malformed) }
+        contours.push(endpoint)
+    }
+    if glyph_read_u16(rest, mut pos)? != 0 { return .Err(.Hinting) }
+    if count == 0 { return .Ok(GlyphOutline { contours: contours, points: [] }) }
+
+    let point_count: u64 = contours[count - 1].to_u64() + 1
+    let flags: Vec<u8> = Vec.with_capacity(point_count)
+    while flags.len() < point_count {
+        let flag = glyph_read_u8(rest, mut pos)?
+        let run: u64 = 1
+        if flag & GLYPH_REPEAT != 0 { run = glyph_read_u8(rest, mut pos)?.to_u64() + 1 }
+        if flags.len() + run > point_count { return .Err(.Malformed) }
+        let r: u64 = 0
+        while r < run {
+            flags.push(flag)
+            r += 1
+        }
+    }
+
+    let xs: Vec<i32> = Vec.with_capacity(point_count)
+    let x: i64 = 0
+    let i: u64 = 0
+    while i < point_count {
+        x += glyph_coordinate(rest, flags[i], GLYPH_X_SHORT, GLYPH_X_SAME_OR_POSITIVE, mut pos)?
+        if x < std.i32.MIN.to_i64() || x > std.i32.MAX.to_i64() { return .Err(.Malformed) }
+        xs.push(x.to_i32())
+        i += 1
+    }
+
+    let points: Vec<GlyphPoint> = Vec.with_capacity(point_count)
+    let y: i64 = 0
+    i = 0
+    while i < point_count {
+        let flag = flags[i]
+        y += glyph_coordinate(rest, flag, GLYPH_Y_SHORT, GLYPH_Y_SAME_OR_POSITIVE, mut pos)?
+        if y < std.i32.MIN.to_i64() || y > std.i32.MAX.to_i64() { return .Err(.Malformed) }
+        points.push(GlyphPoint { x: xs[i], y: y.to_i32(), on_curve: flag & GLYPH_ON_CURVE != 0 })
+        i += 1
+    }
+    .Ok(GlyphOutline { contours: contours, points: points })
+}
+
+/// One coordinate delta. A short form is one byte whose sign comes from the same-or-positive
+/// bit. Otherwise the same-or-positive bit alone means a zero delta, and the default form
+/// is a signed 16-bit value.
+priv fn glyph_coordinate(d: [u8], flag: u8, short_bit: u8, same_bit: u8, mut pos: u64) -> Result<i64, GlyphPayloadError> {
+    if flag & short_bit != 0 {
+        let magnitude = glyph_read_u8(d, mut pos)?.to_i64()
+        if flag & same_bit != 0 { return .Ok(magnitude) }
+        return .Ok(-magnitude)
+    }
+    if flag & same_bit != 0 { return .Ok(0) }
+    .Ok(glyph_read_u16(d, mut pos)?.to_i16().to_i64())
+}

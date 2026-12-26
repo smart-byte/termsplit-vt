@@ -1,0 +1,174 @@
+/// A run: the terminal it starts with and the calls made on it, one per line in text form.
+namespace tsvt_fuzz
+
+/// Largest time limit per byte that a plan can set, in nanoseconds.
+pub const MAX_BUDGET: u64 = 1_000_000
+
+/// How the terminal of a run is made.
+@derive(Copy)
+pub struct Setup {
+    pub cols: u64 = 80
+    pub rows: u64 = 24
+    pub scrollback: u64 = 100
+    pub graphics: u64 = 1_048_576
+    pub events: bool = true
+}
+
+/// One call. Payloads that come from a program are bytes; the numbers are taken modulo the range
+/// they select (`Select` kind and position, `Format` flags, `Encode` kind).
+pub enum Step {
+    Write(Vec<u8>)
+    Resize(u64, u64)
+    Reset
+    Clear
+    Update
+    Take
+    Search(Vec<u8>)
+    Select(u64, u64, u64)
+    Format(u64)
+    Tick(u64)
+    Encode(u64, u64, u64)
+    Snapshot
+    Damage(u64, u64)
+    Clipboard(u64, Vec<u8>)
+    /// Sets the time limit of the writes that follow: nanoseconds per byte, zero for the default.
+    Budget(u64)
+    /// One embedder call of the kind (see `call_step`), with two numbers and bytes.
+    Call(u64, u64, u64, Vec<u8>)
+}
+
+pub struct Plan {
+    pub setup: Setup
+    pub steps: Vec<Step>
+}
+
+/// The text form of a plan. The first line is the setup, each other line one step.
+pub fn plan_text(p: Plan) -> str {
+    let out = std.bytes.Bytes.new()
+    let events: u64 = if p.setup.events { 1 } else { 0 }
+    let cols = p.setup.cols
+    let rows = p.setup.rows
+    let scrollback = p.setup.scrollback
+    let graphics = p.setup.graphics
+    out.push_str("setup $cols $rows $scrollback $graphics $events\n")
+    for s in p.steps {
+        match s {
+            Step.Write(b) => hex_line(mut out, "write", b.view_of()),
+            Step.Resize(c, r) => out.push_str("resize $c $r\n"),
+            Step.Reset => out.push_str("reset\n"),
+            Step.Clear => out.push_str("clear\n"),
+            Step.Update => out.push_str("update\n"),
+            Step.Take => out.push_str("take\n"),
+            Step.Search(b) => hex_line(mut out, "search", b.view_of()),
+            Step.Select(k, x, y) => out.push_str("select $k $x $y\n"),
+            Step.Format(bits) => out.push_str("format $bits\n"),
+            Step.Tick(ms) => out.push_str("tick $ms\n"),
+            Step.Encode(k, a, b) => out.push_str("encode $k $a $b\n"),
+            Step.Snapshot => out.push_str("snapshot\n"),
+            Step.Damage(how, at) => out.push_str("damage $how $at\n"),
+            Step.Budget(ns) => out.push_str("budget $ns\n"),
+            Step.Call(k, a, b, data) => {
+                out.push_str("call $k $a $b ")
+                hex_put(mut out, data.view_of())
+                out.push_byte('\n')
+            },
+            Step.Clipboard(k, b) => {
+                out.push_str("clipboard $k ")
+                hex_put(mut out, b.view_of())
+                out.push_byte('\n')
+            },
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Writes `label` and the hex form of `data`, then a line end.
+priv fn hex_line(mut out: std.bytes.Bytes, label: str, data: [u8]) {
+    out.push_str(label)
+    out.push_byte(' ')
+    hex_put(mut out, data)
+    out.push_byte('\n')
+}
+
+priv fn hex_put(mut out: std.bytes.Bytes, data: [u8]) {
+    let digits: str = "0123456789abcdef"
+    for c in data {
+        out.push_byte(digits.byte((c >> 4).to_u64()))
+        out.push_byte(digits.byte((c & 0x0F).to_u64()))
+    }
+}
+
+/// The byte of one hex digit, or none for any other byte.
+priv fn hex_digit(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10) }
+    if c >= 'A' && c <= 'F' { return .Some(c - 'A' + 10) }
+    .None
+}
+
+/// The bytes of a hex string with an even number of digits, or none.
+pub fn hex_bytes(s: str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 { return .None }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let hi = hex_digit(s.byte(i)) ?? return .None
+        let lo = hex_digit(s.byte(i + 1)) ?? return .None
+        out.push(hi * 16 + lo)
+        i += 2
+    }
+    .Some(out)
+}
+
+/// The number at `index` of a line's words, or zero when it is missing or not a number.
+priv fn word_num(words: Vec<str>, index: u64) -> u64 {
+    if index >= words.len() { return 0 }
+    std.num.parse_u64(words[index]) ?? 0
+}
+
+/// Reads a plan from its text form. None when a line does not parse.
+pub fn plan_parse(text: str) -> Option<Plan> {
+    let lines = std.text.split(text, "\n")
+    if lines.len() == 0 { return .None }
+    let head = std.text.split(lines[0], " ")
+    if head.len() != 6 || head[0] != "setup" { return .None }
+    let p = Plan { setup: Setup {
+        cols: word_num(head, 1),
+        rows: word_num(head, 2),
+        scrollback: word_num(head, 3),
+        graphics: word_num(head, 4),
+        events: word_num(head, 5) != 0,
+    }, steps: [] }
+    for i in 1..lines.len() {
+        if lines[i] == "" { continue }
+        let w = std.text.split(lines[i], " ")
+        let step = plan_step(w) ?? return .None
+        p.steps.push(step)
+    }
+    .Some(p)
+}
+
+priv fn plan_step(w: Vec<str>) -> Option<Step> {
+    match w[0] {
+        "write" => .Some(Step.Write(hex_bytes(w[1]) ?? return .None)),
+        "search" => .Some(Step.Search(hex_bytes(w[1]) ?? return .None)),
+        "clipboard" => .Some(Step.Clipboard(word_num(w, 1), hex_bytes(w[2]) ?? return .None)),
+        "resize" => .Some(Step.Resize(word_num(w, 1), word_num(w, 2))),
+        "reset" => .Some(Step.Reset),
+        "clear" => .Some(Step.Clear),
+        "update" => .Some(Step.Update),
+        "take" => .Some(Step.Take),
+        "select" => .Some(Step.Select(word_num(w, 1), word_num(w, 2), word_num(w, 3))),
+        "format" => .Some(Step.Format(word_num(w, 1))),
+        "tick" => .Some(Step.Tick(word_num(w, 1))),
+        "encode" => .Some(Step.Encode(word_num(w, 1), word_num(w, 2), word_num(w, 3))),
+        "snapshot" => .Some(Step.Snapshot),
+        "damage" => .Some(Step.Damage(word_num(w, 1), word_num(w, 2))),
+        "budget" => .Some(Step.Budget(std.num.min(word_num(w, 1), MAX_BUDGET))),
+        "call" => {
+            let hex = if w.len() > 4 { w[4] } else { "" }
+            .Some(Step.Call(word_num(w, 1), word_num(w, 2), word_num(w, 3), hex_bytes(hex) ?? return .None))
+        },
+        _ => .None,
+    }
+}

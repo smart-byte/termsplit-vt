@@ -1,0 +1,118 @@
+/// Unit tests for `osc_prompt.blood`.
+namespace tsvt
+
+/// The mark of a `SemanticPrompt` command. Other commands yield an empty mark, which the
+/// callers' expectations reject.
+priv fn osc_pt_of(move cmd: OscCommand) -> OscPrompt {
+    match move cmd {
+        .SemanticPrompt(p) => p
+        _ => OscPrompt { action: OscPromptAction.FreshLine, options: std.bytes.Bytes.new() }
+    }
+}
+
+priv fn osc_pt_is_mark(move cmd: OscCommand) -> bool {
+    match move cmd {
+        .SemanticPrompt(_) => true
+        _ => false
+    }
+}
+
+priv fn osc_pt_bytes_is(v: Option<std.bytes.Bytes>, want: [u8]) -> bool {
+    if v is .Some(b) { b.view_of().eq(want) } else { false }
+}
+
+test "osc 133 maps each action letter" {
+    assert OscPrompt.action(osc_pt_of(osc_parse(b"133;A", .Bel))) == OscPromptAction.FreshLineNewPrompt
+    assert OscPrompt.action(osc_pt_of(osc_parse(b"133;B;x=y", .Bel))) == OscPromptAction.EndPromptStartInput
+    assert OscPrompt.action(osc_pt_of(osc_parse(b"133;I;", .Bel))) == OscPromptAction.EndPromptStartInputTerminateEol
+    assert OscPrompt.action(osc_pt_of(osc_parse(b"133;C", .Bel))) == OscPromptAction.EndInputStartOutput
+    assert OscPrompt.action(osc_pt_of(osc_parse(b"133;D;42;aid=x", .Bel))) == OscPromptAction.EndCommand
+    assert OscPrompt.action(osc_pt_of(osc_parse(b"133;L", .Bel))) == OscPromptAction.FreshLine
+    assert OscPrompt.action(osc_pt_of(osc_parse(b"133;N;aid=n", .Bel))) == OscPromptAction.NewCommand
+    assert OscPrompt.action(osc_pt_of(osc_parse(b"133;P;k=i", .Bel))) == OscPromptAction.PromptStart
+}
+
+test "osc 133 malformed shapes are ignored" {
+    assert osc_parse(b"133", .Bel) is .None
+    assert osc_parse(b"133;", .Bel) is .None
+    assert osc_parse(b"133;X", .Bel) is .None
+    assert osc_parse(b"133;Ax", .Bel) is .None
+    assert osc_parse(b"133;L;", .Bel) is .None
+    assert osc_parse(b"133;LL", .Bel) is .None
+}
+
+test "osc 9;12 is a fresh line that starts a new prompt, whatever follows" {
+    assert OscPrompt.action(osc_pt_of(osc_parse(b"9;12", .Bel))) == OscPromptAction.FreshLineNewPrompt
+    assert OscPrompt.action(osc_pt_of(osc_parse(b"9;12anything", .Bel))) == OscPromptAction.FreshLineNewPrompt
+    assert osc_pt_is_mark(osc_parse(b"9;12anything", .Bel))
+}
+
+test "osc 133 kind, redraw, click, click events and special key take the first known value" {
+    assert OscPrompt.kind(osc_pt_of(osc_parse(b"133;A;k=s", .Bel))) == .Some(PromptKind.Secondary)
+    assert OscPrompt.kind(osc_pt_of(osc_parse(b"133;A;k=ii", .Bel))) == .None
+    assert OscPrompt.redraw(osc_pt_of(osc_parse(b"133;P;redraw=last", .Bel))) == .Some(OscPromptRedraw.Last)
+    assert OscPrompt.redraw(osc_pt_of(osc_parse(b"133;P;redraw=true", .Bel))) == .None
+    assert OscPrompt.click(osc_pt_of(osc_parse(b"133;A;cl=w", .Bel))) == .Some(PromptClickKeys.SmartVertical)
+    assert OscPrompt.click(osc_pt_of(osc_parse(b"133;A;cl=line", .Bel))) == .Some(PromptClickKeys.Line)
+    assert OscPrompt.click(osc_pt_of(osc_parse(b"133;A;cl=m", .Bel))) == .Some(PromptClickKeys.Multiple)
+    assert OscPrompt.click(osc_pt_of(osc_parse(b"133;A;cl=v", .Bel))) == .Some(PromptClickKeys.ConservativeVertical)
+    assert OscPrompt.click(osc_pt_of(osc_parse(b"133;A;cl=x", .Bel))) == .None
+    assert OscPrompt.click_events(osc_pt_of(osc_parse(b"133;A;click_events=2", .Bel))) == .Some(PromptClickEvents.Relative)
+    assert OscPrompt.click_events(osc_pt_of(osc_parse(b"133;A;click_events=0", .Bel))) == .None
+    assert OscPrompt.special_key(osc_pt_of(osc_parse(b"133;A;special_key=1", .Bel))) == .Some(true)
+    assert OscPrompt.special_key(osc_pt_of(osc_parse(b"133;A;special_key=0", .Bel))) == .Some(false)
+    assert OscPrompt.special_key(osc_pt_of(osc_parse(b"133;A;special_key=2", .Bel))) == .None
+}
+
+test "osc 133 aid and err keep the first matching field, empty values included" {
+    let p = osc_pt_of(osc_parse(b"133;A;bare;aid=a=b;aid=second;err=", .Bel))
+    assert osc_pt_bytes_is(OscPrompt.aid(p), b"a=b")
+    assert osc_pt_bytes_is(OscPrompt.err(p), b"")
+    assert OscPrompt.aid(osc_pt_of(osc_parse(b"133;A;k=s", .Bel))).is_none()
+    assert osc_pt_bytes_is(OscPrompt.aid(osc_pt_of(osc_parse(b"133;A;aid=", .Bel))), b"")
+}
+
+test "osc 133 exit codes follow the signed i32 grammar on the first field" {
+    assert OscPrompt.exit_code(osc_pt_of(osc_parse(b"133;D;0", .Bel))) == .Some(0)
+    assert OscPrompt.exit_code(osc_pt_of(osc_parse(b"133;D;+1", .Bel))) == .Some(1)
+    assert OscPrompt.exit_code(osc_pt_of(osc_parse(b"133;D;-1", .Bel))) == .Some(-1)
+    assert OscPrompt.exit_code(osc_pt_of(osc_parse(b"133;D;2147483647", .Bel))) == .Some(2147483647)
+    assert OscPrompt.exit_code(osc_pt_of(osc_parse(b"133;D;-2147483648", .Bel))) == .Some(-2147483648)
+    for text in ["4_2", "-4_2", "+", "-", "", "--1", "99999999999999999999"] {
+        assert OscPrompt.exit_code(osc_pt_of(osc_parse(std.bytes.of_str("133;D;$text"), .Bel))) == .None
+    }
+    assert OscPrompt.exit_code(osc_pt_of(osc_parse(b"133;D;2147483648", .Bel))) == .None
+    assert OscPrompt.exit_code(osc_pt_of(osc_parse(b"133;D;-2147483649", .Bel))) == .None
+    assert OscPrompt.exit_code(osc_pt_of(osc_parse(b"133;D; 1", .Bel))) == .None
+    assert OscPrompt.exit_code(osc_pt_of(osc_parse(b"133;D;1;aid=x", .Bel))) == .Some(1)
+    assert OscPrompt.exit_code(osc_pt_of(osc_parse(b"133;D;aid=x;1", .Bel))) == .None
+}
+
+test "osc 133 command lines decode with the first of cmdline and cmdline_url" {
+    assert osc_pt_bytes_is(OscPrompt.command_line(osc_pt_of(osc_parse(b"133;C;cmdline=bobr\\ kurwa", .Bel))), b"bobr kurwa")
+    assert osc_pt_bytes_is(OscPrompt.command_line(osc_pt_of(osc_parse(b"133;C;cmdline=$'a\\nb'", .Bel))), b"a\nb")
+    assert osc_pt_bytes_is(OscPrompt.command_line(osc_pt_of(osc_parse(b"133;C;cmdline='quoted value'", .Bel))), b"quoted value")
+    assert osc_pt_bytes_is(OscPrompt.command_line(osc_pt_of(osc_parse(b"133;C;cmdline_url=a%20b%00", .Bel))), b"a b\x00")
+    assert osc_pt_bytes_is(OscPrompt.command_line(osc_pt_of(osc_parse(b"133;C;cmdline=x;cmdline_url=ignored", .Bel))), b"x")
+    assert OscPrompt.command_line(osc_pt_of(osc_parse(b"133;C;aid=x", .Bel))).is_none()
+}
+
+test "osc 133 command lines that do not decode give no value" {
+    assert OscPrompt.command_line(osc_pt_of(osc_parse(b"133;C;cmdline=a\\d", .Bel))).is_none()
+    assert OscPrompt.command_line(osc_pt_of(osc_parse(b"133;C;cmdline=a\\", .Bel))).is_none()
+    assert OscPrompt.command_line(osc_pt_of(osc_parse(b"133;C;cmdline_url=a%2z", .Bel))).is_none()
+    assert OscPrompt.command_line(osc_pt_of(osc_parse(b"133;C;cmdline_url=a%", .Bel))).is_none()
+}
+
+test "osc 133 option length fence: the full capture is kept, one byte more is ignored" {
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    body.push_str("133;A;")
+    let i: u64 = 0
+    while i < 2046 {
+        body.push_byte('x')
+        i += 1
+    }
+    assert osc_pt_is_mark(osc_parse(body.view_of(), .Bel))
+    body.push_byte('x')
+    assert osc_parse(body.view_of(), .Bel) is .None
+}

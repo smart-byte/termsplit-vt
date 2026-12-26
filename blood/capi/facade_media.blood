@@ -1,0 +1,437 @@
+/// The C entry points of the terminal engine, part three: images, clipboard requests, drag and drop
+/// and snapshots.
+namespace tsvt_c
+
+/// Changes whenever the images, their places or their pixels do.
+@export("tsvtb_images_revision")
+pub fn tsvtb_images_revision(handle: u64) -> u64 {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let revision = s[0].t.images_revision()
+            cterm_give(move lease, move b)
+            revision
+        }
+        .None => 0
+    }
+}
+
+/// Writes placements as 16 words each: image id, placement id, column, row, columns, rows, x offset,
+/// y offset, width, height, source x, source y, source width, source height, z and whether the
+/// placement uses placeholders. Returns the count; writes nothing when `out` holds fewer.
+priv fn placements_write(list: Vec<tsvt.ImagePlacement>, mut out: [i64]) -> u64 {
+    if list.len() * 16 <= out.len() {
+        for i in 0..list.len() {
+            let p = list[i]
+            let words: [i64; 16] = [
+                p.image_id.to_i64(), p.placement_id.to_i64(), p.column, p.row, p.columns.to_i64(), p.rows.to_i64()
+                p.x_offset.to_i64(), p.y_offset.to_i64(), p.width.to_i64(), p.height.to_i64()
+                p.source.x.to_i64(), p.source.y.to_i64(), p.source.width.to_i64(), p.source.height.to_i64()
+                p.z.to_i64(), if p.virtual_placement { 1 } else { 0 }
+            ]
+            for k in 0..16 { out[i * 16 + k] = words[k] }
+        }
+    }
+    list.len()
+}
+
+/// Writes the visible placements, lowest z first (see `placements_write`).
+@export("tsvtb_images")
+pub fn tsvtb_images(handle: u64, mut out: [i64]) -> u64 {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let list: Vec<tsvt.ImagePlacement> = Vec.new<tsvt.ImagePlacement>()
+            s[0].t.images(mut list)
+            cterm_give(move lease, move b)
+            placements_write(list, mut out)
+        }
+        .None => INVALID
+    }
+}
+
+/// Writes what the placeholder cells of screen row `row` show (see `placements_write`).
+@export("tsvtb_placeholder_images")
+pub fn tsvtb_placeholder_images(handle: u64, row: u64, mut out: [i64]) -> u64 {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let list: Vec<tsvt.ImagePlacement> = Vec.new<tsvt.ImagePlacement>()
+            s[0].t.placeholder_images(row, mut list)
+            cterm_give(move lease, move b)
+            placements_write(list, mut out)
+        }
+        .None => INVALID
+    }
+}
+
+/// Writes the size, the channels (3 for RGB, 4 for RGBA and PNG) and the revision of an image as
+/// `[width, height, channels, revision]`. False when the image is not stored.
+@export("tsvtb_image_info")
+pub fn tsvtb_image_info(handle: u64, image_id: u32, mut out: [u64]) -> bool {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let found = match s[0].t.image(image_id) {
+                .Some(info) => {
+                    out[0] = info.width.to_u64()
+                    out[1] = info.height.to_u64()
+                    out[2] = match info.format {
+                        .Rgb => 3
+                        .Rgba => 4
+                        .Png => 4
+                    }
+                    out[3] = info.revision
+                    true
+                }
+                .None => false
+            }
+            cterm_give(move lease, move b)
+            found
+        }
+        .None => false
+    }
+}
+
+/// Copies the pixels that an image shows now, row by row. Returns their length; zero when the image is
+/// not stored.
+@export("tsvtb_image_pixels")
+pub fn tsvtb_image_pixels(handle: u64, image_id: u32, mut out: [u8]) -> u64 {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let n = match s[0].t.image_pixels(image_id) {
+                .Some(pixels) => copy_out(pixels, mut out)
+                .None => 0
+            }
+            cterm_give(move lease, move b)
+            n
+        }
+        .None => INVALID
+    }
+}
+
+/// Moves animations on to `now_ms`. Returns whether an image changed and writes the delay until the
+/// next call into `out[0]`, or `INVALID` when nothing moves.
+@export("tsvtb_tick_images")
+pub fn tsvtb_tick_images(handle: u64, now_ms: u64, mut out: [u64]) -> bool {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let tick = s[0].t.tick_images(now_ms)
+            out[0] = tick.next_delay_ms ?? INVALID
+            cterm_give(move lease, move b)
+            tick.changed
+        }
+        .None => false
+    }
+}
+
+/// Answers an OSC 52 query: `clipboard` is the clipboard number, `end` 0 for BEL and 1 for ST. An
+/// empty `text` refuses.
+@export("tsvtb_answer_clipboard")
+pub fn tsvtb_answer_clipboard(handle: u64, clipboard: u32, end: u32, text: [u8]) -> bool {
+    let terminator: tsvt.StringEnd = match end {
+        0 => .Bel
+        1 => .St
+        _ => return false
+    }
+    // The clipboard byte goes into the OSC between two ';': printable ASCII only.
+    if clipboard < 0x21 || clipboard > 0x7E || clipboard == 0x3B { return false }
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            s[0].t.answer_clipboard(clipboard.to_u8(), terminator, text)
+            cterm_give(move lease, move b)
+            true
+        }
+        .None => false
+    }
+}
+
+/// Answers an open clipboard write with `result` (a `TSVT_CLIPBOARD_*`). `remember` lets the program
+/// do the same again without a question.
+@export("tsvtb_finish_write")
+pub fn tsvtb_finish_write(handle: u64, request: u32, result: u32, remember: bool) -> bool {
+    let answer: tsvt.ClipboardWriteResult = match result {
+        0 => .Success(remember)
+        1 => .Denied
+        2 => .Unsupported
+        3 => .Busy
+        4 => .Io
+        _ => return false
+    }
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let found = match s[0].writes.shift_remove(request) {
+                .Some(open) => {
+                    s[0].t.finish_clipboard_write(open.write, answer)
+                    true
+                }
+                .None => false
+            }
+            cterm_give(move lease, move b)
+            found
+        }
+        .None => false
+    }
+}
+
+/// Adds one type to the answer of an open read request. `has_data` false only lists the type; the
+/// type must be valid UTF-8.
+@export("tsvtb_add_clipboard_data")
+pub fn tsvtb_add_clipboard_data(handle: u64, request: u32, mime: [u8], data: [u8], has_data: bool) -> bool {
+    let decoded = try std.text.from_utf8_slice(mime)
+    let kind: str = match decoded {
+        .Ok(v) => v
+        .Err(_) => return false
+    }
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let found = match s[0].reads.shift_remove(request) {
+                .Some(open) => {
+                    let o = open
+                    o.available.push(kind.clone())
+                    if has_data {
+                        let body = std.bytes.Bytes.new()
+                        body.push_bytes(data)
+                        o.contents.push(tsvt.ClipboardContent { mime: kind.clone(), data: move body })
+                    }
+                    s[0].reads.insert(request, move o)
+                    true
+                }
+                .None => false
+            }
+            cterm_give(move lease, move b)
+            found
+        }
+        .None => false
+    }
+}
+
+/// Answers an open clipboard read with the collected types, or with why there is nothing.
+@export("tsvtb_finish_read")
+pub fn tsvtb_finish_read(handle: u64, request: u32, result: u32, remember: bool) -> bool {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let found = match s[0].reads.shift_remove(request) {
+                .Some(open) => {
+                    let answer: Option<tsvt.ClipboardReadResult> = match result {
+                        0 => .Some(.Success(tsvt.ClipboardReadReply { remember: remember, available: open.available, contents: open.contents }))
+                        1 => .Some(.Denied)
+                        2 => .Some(.Unsupported)
+                        3 => .Some(.Busy)
+                        4 => .Some(.Io)
+                        _ => .None
+                    }
+                    match answer {
+                        .Some(a) => {
+                            s[0].t.finish_clipboard_read(move open.read, a)
+                            true
+                        }
+                        .None => false
+                    }
+                }
+                .None => false
+            }
+            cterm_give(move lease, move b)
+            found
+        }
+        .None => false
+    }
+}
+
+/// Splits the mime types of a drag, one per line, and keeps the lines of visible ASCII.
+priv fn drag_mimes(text: [u8]) -> Vec<str> {
+    let out = Vec.new<str>()
+    let start: u64 = 0
+    let i: u64 = 0
+    while i <= text.len() {
+        if i == text.len() || text[i] == 10 {
+            let ok = i > start
+            for j in start..i {
+                if text[j] < 0x21 || text[j] > 0x7E { ok = false }
+            }
+            if ok {
+                let decoded = try std.text.from_utf8_slice(text[start..i])
+                if decoded is .Ok(s) { out.push(s) }
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    out
+}
+
+/// Whether the positions of a drag fit their fields: cell_x and cell_y in u32, pixel_x and pixel_y in i32.
+priv fn drag_fits(params: [i64]) -> bool {
+    params[0] >= 0 && params[0] <= 0xFFFF_FFFF && params[1] >= 0 && params[1] <= 0xFFFF_FFFF
+        && params[2] >= -0x8000_0000 && params[2] <= 0x7FFF_FFFF && params[3] >= -0x8000_0000 && params[3] <= 0x7FFF_FFFF
+}
+
+/// Something is dragged over the terminal. `params` is `[cell_x, cell_y, pixel_x, pixel_y,
+/// allow_copy, allow_move]`; `mimes` lists the types, one per line. False when the program does not
+/// take drops.
+@export("tsvtb_drag_move")
+pub fn tsvtb_drag_move(handle: u64, params: [i64], mimes: [u8]) -> bool {
+    if !drag_fits(params) { return false }
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let event = tsvt.DragMove {
+                cell_x: params[0].to_u32()
+                cell_y: params[1].to_u32()
+                pixel_x: params[2].to_i32()
+                pixel_y: params[3].to_i32()
+                allow_copy: params[4] != 0
+                allow_move: params[5] != 0
+            }
+            let list = drag_mimes(mimes)
+            let accepted = s[0].t.drag_move(event, list.view_of())
+            cterm_give(move lease, move b)
+            accepted
+        }
+        .None => false
+    }
+}
+
+/// The drag left the terminal.
+@export("tsvtb_drag_leave")
+pub fn tsvtb_drag_leave(handle: u64) -> bool {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            s[0].drag_items.clear()
+            let left = s[0].t.drag_leave()
+            cterm_give(move lease, move b)
+            left
+        }
+        .None => false
+    }
+}
+
+/// What the program would do with a drop here: 0 nothing, 1 copy, 2 move. `INVALID` for an invalid
+/// handle.
+@export("tsvtb_drag_accepted")
+pub fn tsvtb_drag_accepted(handle: u64) -> u64 {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let n: u64 = match s[0].t.drag_accepted() {
+                .None => 0
+                .Some(.Cancel) => 0
+                .Some(.Copy) => 1
+                .Some(.Move) => 2
+            }
+            cterm_give(move lease, move b)
+            n
+        }
+        .None => INVALID
+    }
+}
+
+/// Adds one type of the dropped data. The type must be valid UTF-8.
+@export("tsvtb_drag_add")
+pub fn tsvtb_drag_add(handle: u64, mime: [u8], data: [u8]) -> bool {
+    let kind = match try std.text.from_utf8_slice(mime) {
+        .Ok(v) => v
+        .Err(_) => return false
+    }
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let room = s[0].drag_items.len() < DRAG_ITEMS
+            if room {
+                let body = std.bytes.Bytes.new()
+                body.push_bytes(data)
+                s[0].drag_items.push(tsvt.DropItem { mime: kind, data: move body })
+            }
+            cterm_give(move lease, move b)
+            room
+        }
+        .None => false
+    }
+}
+
+/// Drops the data added with `tsvtb_drag_add`. `params` as in `tsvtb_drag_move`.
+@export("tsvtb_drag_drop")
+pub fn tsvtb_drag_drop(handle: u64, params: [i64]) -> bool {
+    if !drag_fits(params) { return false }
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let event = tsvt.DragMove {
+                cell_x: params[0].to_u32()
+                cell_y: params[1].to_u32()
+                pixel_x: params[2].to_i32()
+                pixel_y: params[3].to_i32()
+                allow_copy: params[4] != 0
+                allow_move: params[5] != 0
+            }
+            let items = std.mem.replace(mut s[0].drag_items, Vec.new<tsvt.DropItem>())
+            let dropped = s[0].t.drag_drop(event, move items)
+            cterm_give(move lease, move b)
+            dropped
+        }
+        .None => false
+    }
+}
+
+/// Writes a snapshot of the terminal and returns its length; copies nothing when the buffer is small.
+@export("tsvtb_snapshot")
+pub fn tsvtb_snapshot(handle: u64, mut out: [u8]) -> u64 {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let body = std.bytes.Bytes.new()
+            s[0].t.snapshot(mut body)
+            let n = copy_out(body.view_of(), mut out)
+            cterm_give(move lease, move b)
+            n
+        }
+        .None => INVALID
+    }
+}
+
+/// Replaces the terminal with a snapshot. The gesture, the search and the open clipboard requests end.
+/// False for data that is not a snapshot or has a side over `MAX_SIDE`; the terminal is then unchanged.
+@export("tsvtb_restore")
+pub fn tsvtb_restore(handle: u64, data: [u8]) -> bool {
+    let .Some((cols, rows)) = tsvt.snapshot_size(data) else { return false }
+    if cols > MAX_SIDE || rows > MAX_SIDE { return false }
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let restored = match s[0].t.restore(data) {
+                .Ok(_) => {
+                    cterm_end_requests(mut s[0])
+                    true
+                }
+                .Err(_) => false
+            }
+            cterm_give(move lease, move b)
+            restored
+        }
+        .None => false
+    }
+}

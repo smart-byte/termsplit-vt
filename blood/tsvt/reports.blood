@@ -1,0 +1,195 @@
+/// Replies to queries.
+namespace tsvt
+
+/// DSR. `id` is the second parameter, which only the checksum of the macros has.
+priv fn report_status(mut t: Terminal, value: u16, private: bool, id: u16) {
+    if !private {
+        match value {
+            5 => t.replies.push_str("\x1b[0n")
+            6 => {
+                t.replies.push_str("\x1b[")
+                reply_pair(mut t, cursor_row(t), cursor_col(t))
+                t.replies.push_byte('R')
+            }
+            _ => {}
+        }
+        return
+    }
+    match value {
+        6 => {
+            t.replies.push_str("\x1b[?")
+            reply_pair(mut t, cursor_row(t), cursor_col(t))
+            t.replies.push_str(";1R")
+        }
+        // There is no printer, no locator, no memory for macros and no second session, and the
+        // keys that a program can define are locked.
+        15 => t.replies.push_str("\x1b[?13n")
+        25 => t.replies.push_str("\x1b[?21n")
+        55 => t.replies.push_str("\x1b[?50n")
+        56 => t.replies.push_str("\x1b[?57;0n")
+        62 => t.replies.push_str("\x1b[0*{")
+        75 => t.replies.push_str("\x1b[?70n")
+        85 => t.replies.push_str("\x1b[?83n")
+        // The language of the keyboard is unknown. Later levels also tell its state and its type.
+        26 => {
+            t.replies.push_str("\x1b[?27;0")
+            if t.host.conformance_level >= 63 { t.replies.push_str(";0") }
+            if t.host.conformance_level >= 64 { t.replies.push_str(";0") }
+            t.replies.push_byte('n')
+        }
+        63 => {
+            t.replies.push_str("\x1bP")
+            t.replies.push_u64(id.to_u64())
+            t.replies.push_str("!~0000\x1b\\")
+        }
+        996 => if t.host.color_scheme is .Some(scheme) { t.replies.push_str(if scheme is .Dark { "\x1b[?997;1n" } else { "\x1b[?997;2n" }) }
+        998 => t.replies.push_str(if t.host.visible { "\x1b[?999;1n" } else { "\x1b[?999;2n" })
+        _ => {}
+    }
+}
+
+/// Changes `host.color_scheme` and tells a program that asked to hear of changes (mode 2031).
+pub fn Terminal.set_color_scheme(mut t: Terminal, scheme: Option<ColorScheme>) {
+    if t.host.color_scheme == scheme { return }
+    t.host.color_scheme = scheme
+    if t.modes & MODE_REPORT_COLOR_SCHEME != 0 { report_status(mut t, 996, true, 0) }
+    replies_check(mut t)
+}
+
+/// Changes `host.visible` and tells a program that asked to hear of changes (mode 2033).
+pub fn Terminal.set_visible(mut t: Terminal, visible: bool) {
+    if t.host.visible == visible { return }
+    t.host.visible = visible
+    if t.modes & MODE_REPORT_VISIBILITY != 0 { report_status(mut t, 998, true, 0) }
+    replies_check(mut t)
+}
+
+/// Width and height of a cell in pixels as the host set them, at most 65,535 each.
+priv fn cell_size(t: Terminal) -> (u64, u64) {
+    (std.num.min(t.host.cell_width, 0xFFFF), std.num.min(t.host.cell_height, 0xFFFF))
+}
+
+/// XTWINOPS size queries. `kind` is 14, 16 or 18.
+priv fn report_size(mut t: Terminal, kind: u64) {
+    let (width, height) = cell_size(t)
+    if kind != 18 && (width == 0 || height == 0) { return }
+    t.replies.push_str("\x1b[")
+    t.replies.push_u64(kind - 10)
+    t.replies.push_byte(';')
+    reply_pair(mut t, if kind == 14 { t.rows * height } else if kind == 16 { height } else { t.rows }, if kind == 14 { t.cols * width } else if kind == 16 { width } else { t.cols })
+    t.replies.push_byte('t')
+}
+
+priv fn reply_pair(mut t: Terminal, a: u64, b: u64) {
+    t.replies.push_u64(a)
+    t.replies.push_byte(';')
+    t.replies.push_u64(b)
+}
+
+/// The in-band size report of mode 2048. A program that relies on it learns the rows and columns from
+/// nowhere else, so an unknown size of a cell only makes the pixels zero.
+/// https://gist.github.com/rockorager/e695fb2924d36b2bcf1fff4a3704bd83
+priv fn report_size_change(mut t: Terminal) {
+    let (width, height) = cell_size(t)
+    if width == 0 || height == 0 {
+        width = 0
+        height = 0
+    }
+    t.replies.push_str("\x1b[48;")
+    reply_pair(mut t, t.rows, t.cols)
+    t.replies.push_byte(';')
+    reply_pair(mut t, t.rows * height, t.cols * width)
+    t.replies.push_byte('t')
+}
+
+/// Whether a mode is known but cannot be switched on: the ANSI modes that no terminal implements,
+/// and DECECM.
+priv fn mode_is_fixed(number: u16, ansi: bool) -> bool {
+    if !ansi { return number == 117 }
+    number == 1 || number == 5 || number == 7 || number == 10 || number == 11 || (number >= 13 && number <= 19)
+}
+
+/// DECRQM.
+priv fn report_mode(mut t: Terminal, number: u16, ansi: bool) {
+    let mode = mode_from_number(number, ansi)
+    let state: u8 = if mode_is_fixed(number, ansi) {
+        '4'
+    } else if mode == 0 || (mode == MODE_PASTE_EVENTS && !t.host.clipboard_read) {
+        '0'
+    } else if t.modes & mode != 0 {
+        '1'
+    } else {
+        '2'
+    }
+    t.replies.push_str(if ansi { "\x1b[" } else { "\x1b[?" })
+    t.replies.push_u64(number.to_u64())
+    t.replies.push_byte(';')
+    t.replies.push_byte(state)
+    t.replies.push_str("$$y")
+}
+
+/// XTVERSION.
+priv fn report_version(mut t: Terminal) {
+    t.replies.push_str("\x1bP>|")
+    if t.host.version.len() == 0 { t.replies.push_str("tsvt") } else { t.replies.push_bytes(t.host.version.view_of()) }
+    t.replies.push_str("\x1b\\")
+}
+
+/// DECRQSS.
+priv fn report_setting(mut t: Terminal, payload: [u8]) {
+    let .Some(request) = dcs_decrqss_request(payload) else { return }
+    let pen = pen_style(t.screen.pen)
+    let state = DcsQueryState {
+        sgr: DcsSgrState {
+            bold: pen.attrs & ATTR_BOLD != 0
+            faint: pen.attrs & ATTR_FAINT != 0
+            italic: pen.attrs & ATTR_ITALIC != 0
+            underline: report_underline((pen.attrs & ATTR_UNDERLINE) >> ATTR_UNDERLINE_SHIFT)
+            overline: pen.attrs & ATTR_OVERLINE != 0
+            blink: pen.attrs & ATTR_BLINK != 0
+            inverse: pen.attrs & ATTR_INVERSE != 0
+            invisible: pen.attrs & ATTR_INVISIBLE != 0
+            strikethrough: pen.attrs & ATTR_STRIKETHROUGH != 0
+            foreground: report_color(pen.fg)
+            background: report_color(pen.bg)
+        }
+        cursor_blinking: t.modes & MODE_CURSOR_BLINK != 0
+        cursor_style: match t.screen.cursor_shape {
+            .Bar => .Bar
+            .Underline => .Underline
+            .Block => .Block
+            .HollowBlock => .BlockHollow
+        }
+        margin_top: t.top.to_u16()
+        margin_bottom: t.bottom.to_u16()
+        margin_left: t.left.to_u16()
+        margin_right: t.right.to_u16()
+        left_right_margin_enabled: t.modes & MODE_SIDE_MARGINS != 0
+        protection_dec: t.screen.protection == PROTECT_DEC && t.screen.marks & CELL_PROTECTED != 0
+        rectangle_extent: t.rectangle_extent
+        status_line_active: t.print_flags & PRINT_STATUS_LINE != 0
+        modify_other_keys: t.modify_other_keys
+        rows: t.rows.to_u16()
+    }
+    dcs_decrqss_response(request, state, mut t.replies)
+}
+
+priv fn report_underline(style: u32) -> DcsUnderline {
+    match style {
+        0 => .Off
+        1 => .Single
+        2 => .Double
+        3 => .Curly
+        4 => .Dotted
+        _ => .Dashed
+    }
+}
+
+priv fn report_color(c: u32) -> DcsSgrColor {
+    if c == COLOR_NONE { return .Unset }
+    if c & COLOR_RGB != 0 {
+        let rgb = rgb_from_word(c)
+        return .Rgb(rgb.r, rgb.g, rgb.b)
+    }
+    .Palette((c & 0xFF).to_u8())
+}

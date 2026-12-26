@@ -1,0 +1,30 @@
+/// The first text on a screen: a terminal takes bytes, and its rows are read back as text.
+namespace tsvt_examples.hello
+
+/// Text of row `index`, counted from the oldest row kept. Blank cells become spaces.
+fn row_text(t: tsvt.Terminal, index: u64) -> str {
+    let row = tsvt.Row.new()
+    let out = std.bytes.Bytes.new()
+    if !t.read_row(index, mut row) { return "" }
+    for x in 0..row.used {
+        if row.cells.get(x) & tsvt.CELL_WIDTH >= tsvt.WIDTH_TAIL { continue }
+        let scalars = std.buf.new<u32>()
+        t.row_scalars(row, x, mut scalars)
+        if scalars.len() == 0 { out.push_byte(' ') }
+        for i in 0..scalars.len() { out.push_scalar(scalars.get(i)) }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The first two rows of a 20 by 3 terminal after a bold word and a second line, and the cursor.
+pub fn hello_screen() -> str {
+    let t = tsvt.Terminal.new(tsvt.Config { cols: 20, rows: 3 })
+    let _ = t.write(std.bytes.of_str("\x1b[1mhello\x1b[0m\r\nworld"))
+    let c = t.cursor()
+    "${row_text(t, 0)}|${row_text(t, 1)}|${c.x},${c.y}"
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(std.bytes.of_str(hello_screen()))?
+    0
+}

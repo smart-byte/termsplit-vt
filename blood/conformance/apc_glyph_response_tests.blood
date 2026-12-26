@@ -1,0 +1,22 @@
+/// Translated from Ghostty terminal/apc/glyph/response.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "apc/glyph/response: response query formatWire with no coverage" {
+    let t = terminal(80, 24)
+    assert kitty_glyph(mut t, "q;cp=e0a0") == "\x1b_25a1;q;cp=e0a0;status=\x1b\\"
+}
+
+test "apc/glyph/response: response register success formatWire" {
+    let t = terminal(80, 24)
+    assert kitty_glyph(mut t, "r;cp=e0a0;AAAAAAAAAAAAAA==") == "\x1b_25a1;r;cp=e0a0;status=0\x1b\\"
+}
+
+test "apc/glyph/response: response clear formatWire" {
+    let t = terminal(80, 24)
+    assert kitty_glyph(mut t, "c") == "\x1b_25a1;c;status=0\x1b\\"
+}
+
+test "apc/glyph/response: response clear error formatWire" {
+    let t = terminal(80, 24)
+    assert kitty_glyph(mut t, "c;cp=41") == "\x1b_25a1;c;status=1;reason=out_of_namespace\x1b\\"
+}

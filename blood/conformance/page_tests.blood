@@ -1,0 +1,23 @@
+/// Translated from Ghostty terminal/page.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "page: Page appendGrapheme small" {
+    let t = terminal_with(10, 1, 0)
+    feed(mut t, "a\u{301}\u{302}")
+    assert codepoints(t, active_at(t, 0, 0)) == [97, 769, 770]
+    feed(mut t, "\rb")
+    assert codepoints(t, active_at(t, 0, 0)) == [98]
+    assert codepoints(t, active_at(t, 1, 0)).len() == 0
+}
+
+test "page: Page appendGrapheme larger than chunk" {
+    let t = terminal_with(10, 1, 0)
+    feed(mut t, "A\u{300}\u{301}\u{302}\u{303}\u{304}\u{305}\u{306}\u{307}\u{308}\u{309}\u{30a}\u{30b}\u{30c}\u{30d}\u{30e}\u{30f}\u{310}\u{311}\u{312}\u{313}\u{314}\u{315}\u{316}\u{317}\u{318}\u{319}\u{31a}\u{31b}\u{31c}\u{31d}\u{31e}\u{31f}\u{320}\u{321}\u{322}\u{323}\u{324}\u{325}\u{326}\u{327}")
+    assert codepoints(t, active_at(t, 0, 0)) == [65, 768, 769, 770, 771, 772, 773, 774, 775, 776, 777, 778, 779, 780, 781, 782, 783, 784, 785, 786, 787, 788, 789, 790, 791, 792, 793, 794, 795, 796, 797, 798, 799, 800, 801, 802, 803, 804, 805, 806, 807]
+}
+
+test "page: Page appendGrapheme caps codepoints per cell" {
+    let t = terminal_with(10, 1, 0)
+    feed(mut t, "A\u{300}\u{301}\u{302}\u{303}\u{304}\u{305}\u{306}\u{307}\u{308}\u{309}\u{30a}\u{30b}\u{30c}\u{30d}\u{30e}\u{30f}\u{310}\u{311}\u{312}\u{313}\u{314}\u{315}\u{316}\u{317}\u{318}\u{319}\u{31a}\u{31b}\u{31c}\u{31d}\u{31e}\u{31f}\u{320}\u{321}\u{322}\u{323}\u{324}\u{325}\u{326}\u{327}\u{328}\u{329}\u{32a}\u{32b}\u{32c}\u{32d}\u{32e}\u{32f}\u{330}\u{331}\u{332}\u{333}\u{334}\u{335}\u{336}\u{337}\u{338}\u{339}\u{33a}\u{33b}\u{33c}\u{33d}\u{33e}\u{33f}\u{340}\u{341}\u{342}\u{343}\u{344}\u{345}\u{346}\u{347}\u{348}\u{349}\u{34a}\u{34b}\u{34c}\u{34d}\u{34e}\u{34f}")
+    assert codepoints(t, active_at(t, 0, 0)).len() == 65
+}

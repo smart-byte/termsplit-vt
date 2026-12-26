@@ -1,0 +1,59 @@
+namespace tsvt
+
+priv fn shape_expect_name(name: str, shape: MouseShape) {
+    assert shape_from_name(std.bytes.of_str(name)) == .Some(shape)
+}
+
+test "canonical cursor names map to their ordinal" {
+    shape_expect_name("default", MouseShape.Default)
+    shape_expect_name("context-menu", MouseShape.ContextMenu)
+    shape_expect_name("pointer", MouseShape.Pointer)
+    shape_expect_name("vertical-text", MouseShape.VerticalText)
+    shape_expect_name("nwse-resize", MouseShape.NwseResize)
+    shape_expect_name("zoom-out", MouseShape.ZoomOut)
+    assert MouseShape.Default.ordinal() == 0
+    assert MouseShape.ZoomOut.ordinal() == 33
+    assert MouseShape.SeResize.ordinal() == 26
+}
+
+test "every alias maps to its canonical shape" {
+    shape_expect_name("left_ptr", MouseShape.Default)
+    shape_expect_name("question_arrow", MouseShape.Help)
+    shape_expect_name("hand", MouseShape.Pointer)
+    shape_expect_name("left_ptr_watch", MouseShape.Progress)
+    shape_expect_name("watch", MouseShape.Wait)
+    shape_expect_name("cross", MouseShape.Crosshair)
+    shape_expect_name("xterm", MouseShape.Text)
+    shape_expect_name("dnd-link", MouseShape.Alias)
+    shape_expect_name("dnd-copy", MouseShape.Copy)
+    shape_expect_name("dnd-move", MouseShape.Move)
+    shape_expect_name("dnd-no-drop", MouseShape.NoDrop)
+    shape_expect_name("crossed_circle", MouseShape.NotAllowed)
+    shape_expect_name("hand1", MouseShape.Grab)
+    shape_expect_name("right_side", MouseShape.EResize)
+    shape_expect_name("top_side", MouseShape.NResize)
+    shape_expect_name("top_right_corner", MouseShape.NeResize)
+    shape_expect_name("top_left_corner", MouseShape.NwResize)
+    shape_expect_name("bottom_side", MouseShape.SResize)
+    shape_expect_name("bottom_right_corner", MouseShape.SeResize)
+    shape_expect_name("bottom_left_corner", MouseShape.SwResize)
+    shape_expect_name("left_side", MouseShape.WResize)
+    shape_expect_name("fleur", MouseShape.AllScroll)
+}
+
+test "unknown, prefixed, case-changed and non-ASCII names are rejected" {
+    for name in ["", "Default", "defaultx", "defaul", "default\x00", "\x1bdefault"] {
+        assert shape_from_name(std.bytes.of_str(name)) == .None
+    }
+    assert shape_from_name(b"d\xc3\xa9faut") == .None
+    assert shape_from_name(b"\xff\xfe") == .None
+}
+
+test "a pointer shape without a name brings back the text shape" {
+    let t = test_terminal(5, 1, "\x1b]22;crosshair\x1b\\")
+    assert t.mouse_shape() == .Crosshair
+    test_feed(mut t, "\x1b]22;no-such-shape\x1b\\")
+    assert t.mouse_shape() == .Crosshair
+    test_feed(mut t, "\x1b]22;\x1b\\")
+    assert t.mouse_shape() == .Text
+}

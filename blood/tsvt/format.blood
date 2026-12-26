@@ -1,0 +1,906 @@
+/// Writing the terminal's content as plain text, as VT sequences or as HTML.
+///
+/// Rows are read in absolute numbering, see `Terminal.first_row`. Without a selection the whole
+/// active screen is written, its scrollback first, except on the alternate screen.
+namespace tsvt
+
+/// What `Terminal.format` writes.
+@derive(Copy)
+pub enum FormatKind {
+    Plain
+    Vt
+    Html
+}
+
+/// `FORMAT_*` bits of `FormatOptions.extra`. They take effect in the VT form, and `FORMAT_PALETTE`
+/// also writes the palette block of the HTML form.
+pub const FORMAT_PALETTE: u32 = 1
+/// The style of the next character.
+pub const FORMAT_STYLE: u32 = 2
+/// DECSTBM and DECSLRM.
+pub const FORMAT_SCROLLING_REGION: u32 = 4
+/// Every tab stop.
+pub const FORMAT_TABSTOPS: u32 = 8
+/// The working directory (OSC 7).
+pub const FORMAT_PWD: u32 = 16
+/// The state of modifyOtherKeys.
+pub const FORMAT_KEYBOARD: u32 = 32
+/// Every mode that differs from a new terminal.
+pub const FORMAT_MODES: u32 = 64
+/// The position of the cursor, and its shape when a program chose one.
+pub const FORMAT_CURSOR: u32 = 128
+/// The hyperlink that is still open.
+pub const FORMAT_HYPERLINK: u32 = 256
+/// DECSCA for the next character.
+pub const FORMAT_PROTECTION: u32 = 512
+/// The Kitty keyboard flags.
+pub const FORMAT_KITTY_KEYBOARD: u32 = 1024
+/// The selected character sets.
+pub const FORMAT_CHARSETS: u32 = 2048
+/// The title.
+pub const FORMAT_TITLE: u32 = 4096
+/// Every `FORMAT_*` bit.
+pub const FORMAT_ALL: u32 = 8191
+
+/// Options of `Terminal.format`.
+@derive(Copy)
+pub struct FormatOptions {
+    pub kind: FormatKind = .Plain
+    /// Joins the rows of a wrapped line instead of ending each row. A terminal that reads the VT form
+    /// wraps the line again: at the same places when it has the same width.
+    pub unwrap: bool = false
+    /// Drops spaces at the ends of rows in the plain form, and in the VT form the blank rows at the
+    /// end. Cells that nothing was written to are never written at the end of a row.
+    pub trim: bool = true
+    /// Writes only the cells of this range. Its rows are absolute numbers; a bound outside the
+    /// rows that exist is moved to the nearest one.
+    pub selection: Option<Selection> = .None
+    /// `FORMAT_*` bits, see above.
+    pub extra: u32 = 0
+    /// Default foreground that the VT form sets with OSC 10 and the HTML form puts on its wrapper.
+    pub foreground: Option<Rgb> = .None
+    /// Default background, as `foreground` for OSC 11.
+    pub background: Option<Rgb> = .None
+}
+
+/// The rows and columns that one format writes. `left` and `right` apply to the first and last row
+/// only, unless `rect` is set, which applies them to every row.
+@derive(Copy)
+priv struct FormatSpan {
+    top: u64
+    bottom: u64
+    left: u64
+    right: u64
+    rect: bool
+}
+
+/// Span of the whole active screen, scrollback included.
+priv fn format_whole(t: Terminal) -> FormatSpan {
+    let total = t.scrollback_rows() + t.rows
+    FormatSpan { top: 0, bottom: total - 1, left: 0, right: t.cols - 1, rect: false }
+}
+
+/// Span of a selection, with its bounds clamped to the rows and columns that exist.
+priv fn format_selection(t: Terminal, sel: Selection) -> FormatSpan {
+    let total = t.scrollback_rows() + t.rows
+    let first = t.first_row()
+    let a = format_point(t, sel.start, first, total)
+    let b = format_point(t, sel.end, first, total)
+    if sel.rectangle {
+        return FormatSpan {
+            top: std.num.min(a.row, b.row)
+            bottom: std.num.max(a.row, b.row)
+            left: std.num.min(a.x, b.x)
+            right: std.num.max(a.x, b.x)
+            rect: true
+        }
+    }
+    let ordered = a.row < b.row || (a.row == b.row && a.x <= b.x)
+    let start = if ordered { a } else { b }
+    let end = if ordered { b } else { a }
+    FormatSpan { top: start.row, bottom: end.row, left: start.x, right: end.x, rect: false }
+}
+
+/// A point with its row as an index into `read_row`.
+@derive(Copy)
+priv struct FormatIndex {
+    row: u64
+    x: u64
+}
+
+priv fn format_point(t: Terminal, p: Point, first: u64, total: u64) -> FormatIndex {
+    let row = if p.row < first { 0 } else { std.num.min(p.row - first, total - 1) }
+    let x = std.num.min(p.x, t.cols - 1)
+    FormatIndex { row, x }
+}
+
+/// Writes the terminal's content to `out` in the form that `options.kind` names.
+pub fn Terminal.format(t: Terminal, options: FormatOptions, mut out: std.bytes.Bytes) {
+    let span = if options.selection is .Some(sel) { format_selection(t, sel) } else { format_whole(t) }
+    if options.unwrap && !span.rect && row_spacer_head(t, span.bottom, span.right) {
+        span.bottom += 1
+        span.right = 0
+    }
+    match options.kind {
+        .Plain => { let _ = format_rows(t, span, options, mut out) }
+        .Vt => {
+            format_vt_before(t, options.extra, mut out)
+            format_osc_color(mut out, 10, options.foreground)
+            format_osc_color(mut out, 11, options.background)
+            // Joined rows wrap again only while autowrap is on.
+            let no_wrap = options.unwrap && options.extra & FORMAT_MODES != 0 && t.modes & MODE_WRAPAROUND == 0
+            if no_wrap { out.push_str("\x1b[?7h") }
+            let waiting = format_rows(t, span, options, mut out)
+            if no_wrap { out.push_str("\x1b[?7l") }
+            // The position of the cursor counts from the top of the screen, so all rows have to exist.
+            if !options.trim || (options.extra & FORMAT_CURSOR != 0 && options.selection is .None) {
+                for _ in 1..waiting { out.push_str("\r\n") }
+            }
+            format_vt_after(t, options.extra, mut out)
+            format_vt_screen(t, options, mut out)
+        }
+        .Html => {
+            if options.extra & FORMAT_PALETTE != 0 { format_html_palette(t, mut out) }
+            format_html_open(mut out, options.foreground, options.background)
+            let _ = format_rows(t, span, options, mut out)
+            out.push_str("</div>")
+        }
+    }
+}
+
+/// The state that the VT form writes before the content: palette, modes and tab stops.
+priv fn format_vt_before(t: Terminal, extra: u32, mut out: std.bytes.Bytes) {
+    if extra & FORMAT_PALETTE != 0 { format_vt_palette(t, mut out) }
+    if extra & FORMAT_MODES != 0 { format_vt_modes(t, mut out) }
+    if extra & FORMAT_TABSTOPS != 0 { format_vt_tabstops(t, mut out) }
+}
+
+/// The state that the VT form writes after the content: margins, keyboard, working directory and
+/// window title.
+priv fn format_vt_after(t: Terminal, extra: u32, mut out: std.bytes.Bytes) {
+    if extra & FORMAT_SCROLLING_REGION != 0 { format_vt_margins(t, mut out) }
+    if extra & FORMAT_KEYBOARD != 0 && t.modify_other_keys { out.push_str("\x1b[>4;2m") }
+    if extra & FORMAT_PWD != 0 && t.pwd.len() > 0 {
+        out.push_str("\x1b]7;")
+        format_osc_text(mut out, t.pwd.view_of())
+        out.push_str("\x1b\\")
+    }
+    if extra & FORMAT_TITLE != 0 && t.title.len() > 0 {
+        out.push_str("\x1b]2;")
+        format_osc_text(mut out, t.title.view_of())
+        out.push_str("\x1b\\")
+    }
+}
+
+/// DECSTBM and DECSLRM, for margins that are not the edges of the screen.
+priv fn format_vt_margins(t: Terminal, mut out: std.bytes.Bytes) {
+    if t.top != 0 || t.bottom + 1 != t.rows {
+        out.push_str("\x1b[")
+        out.push_u64(t.top + 1)
+        out.push_byte(';')
+        out.push_u64(t.bottom + 1)
+        out.push_byte('r')
+    }
+    if t.left != 0 || t.right + 1 != t.cols {
+        out.push_str("\x1b[")
+        out.push_u64(t.left + 1)
+        out.push_byte(';')
+        out.push_u64(t.right + 1)
+        out.push_byte('s')
+    }
+}
+
+/// Writes the bytes of an OSC payload without the C0 controls and DEL, which would end the sequence.
+priv fn format_osc_text(mut out: std.bytes.Bytes, text: [u8]) {
+    for b in text {
+        if b >= 0x20 && b != 0x7f { out.push_byte(b) }
+    }
+}
+
+/// The screen state that the VT form writes last, so that it applies to the content's end: the
+/// cursor, the pen, the open hyperlink, protection, Kitty keyboard flags and character sets.
+priv fn format_vt_screen(t: Terminal, options: FormatOptions, mut out: std.bytes.Bytes) {
+    let extra = options.extra
+    if extra & FORMAT_CURSOR != 0 {
+        let (x, y) = (t.screen.x, t.screen.y)
+        let inside = x >= t.left && x <= t.right && y >= t.top && y <= t.bottom
+        if inside || t.modes & MODE_ORIGIN == 0 || extra & FORMAT_MODES == 0 || extra & FORMAT_SCROLLING_REGION == 0 {
+            format_vt_cursor(t, extra, options.unwrap, mut out)
+        } else {
+            // In origin mode only a restored cursor gets out of the margins.
+            out.push_str("\x1b[r")
+            if has_side_margins(t) { out.push_str("\x1b[s") }
+            format_vt_cursor(t, extra & ~FORMAT_SCROLLING_REGION, options.unwrap, mut out)
+            out.push_str("\x1b7")
+            format_vt_margins(t, mut out)
+            out.push_str("\x1b8")
+        }
+        format_vt_cursor_style(t, mut out)
+    }
+    if extra & FORMAT_STYLE != 0 { format_vt_style(mut out, pen_style(t.screen.pen)) }
+    if extra & FORMAT_HYPERLINK != 0 && t.screen.pen.link != 0 { format_vt_link(t, t.screen.pen.link, mut out) }
+    if extra & FORMAT_PROTECTION != 0 && t.screen.marks & CELL_PROTECTED != 0 { out.push_str("\x1b[1\"q") }
+    if extra & FORMAT_KITTY_KEYBOARD != 0 && keyboard_flags(t) != 0 {
+        out.push_str("\x1b[=")
+        out.push_u64(keyboard_flags(t))
+        out.push_str(";1u")
+    }
+    if extra & FORMAT_CHARSETS != 0 { format_vt_charsets(t, mut out) }
+}
+
+/// The cursor as CUP. When a wrap is pending, the cell under it is written once more after that, so
+/// that the next character wraps from there. Backward tabs then lead to a cursor further left, where a
+/// tab stop is set for the last of them if there is none.
+priv fn format_vt_cursor(t: Terminal, extra: u32, unwrap: bool, mut out: std.bytes.Bytes) {
+    let x = t.screen.x
+    let y = t.screen.y
+    let tabs: u64 = 0
+    // In origin mode the position counts from the margins.
+    let margins = extra & FORMAT_MODES != 0 && extra & FORMAT_SCROLLING_REGION != 0
+    let origin = margins && t.modes & MODE_ORIGIN != 0
+    let left = if origin { t.left } else { 0 }
+    let top = if origin { t.top } else { 0 }
+    let edge = if margins && x <= t.right { t.right } else { t.cols - 1 }
+    let lent = false
+    if t.screen.pending_wrap && x < edge && (t.tabs.len() == 0 || extra & FORMAT_TABSTOPS != 0) {
+        tabs = 1
+        for column in x + 1..edge {
+            if tab_stop_at(t, column) { tabs += 1 }
+        }
+        lent = x != left && !tab_stop_at(t, x)
+        if lent {
+            format_cup(mut out, x - left, y - top)
+            out.push_str("\x1bH")
+        }
+        x = edge
+    }
+    if !t.screen.pending_wrap || x != edge {
+        format_cup(mut out, x - left, y - top)
+        return
+    }
+    let cell = cell_at(t.screen, x, y)
+    let tail = cell & CELL_WIDTH == WIDTH_TAIL
+    format_cup(mut out, if tail && x > left { x - left - 1 } else { x - left }, y - top)
+    let head = cell & CELL_WIDTH == WIDTH_HEAD
+    if head || !tail && !cell_has_text(cell) && style_shows_nothing(t.style(cell)) {
+        // A space with the wrap pending is saved, erased again and restored.
+        format_vt_style(mut out, Style { bg: if head { t.style(cell).bg } else { cell_background(cell) } })
+        out.push_str(" \x1b7")
+        if unwrap && head && row_spacer_head(t, t.scrollback_rows() + y, x) && y != t.bottom && !has_side_margins(t) {
+            // Erasing ends the line; the wide character of the next row wraps once more instead.
+            out.push_str("\x1b[0m")
+            format_cup(mut out, x - left, y - top)
+            let next = t.scrollback_rows() + y + 1
+            let _ = format_rows(t, FormatSpan { top: next, bottom: next, left: 0, right: 1, rect: false }, FormatOptions { kind: .Vt }, mut out)
+        } else {
+            out.push_str("\x1b[X")
+        }
+        out.push_str("\x1b8\x1b[0m")
+    } else {
+        let row = t.scrollback_rows() + y
+        let _ = format_rows(t, FormatSpan { top: row, bottom: row, left: x, right: x, rect: false }, FormatOptions { kind: .Vt }, mut out)
+    }
+    if tabs != 0 { format_csi(mut out, tabs, 'Z') }
+    if lent { out.push_str("\x1b[g") }
+}
+
+/// DECSCUSR, when a program chose the shape of the cursor.
+priv fn format_vt_cursor_style(t: Terminal, mut out: std.bytes.Bytes) {
+    if t.cursor_default { return }
+    let blinking: u64 = match t.screen.cursor_shape {
+        .Block => 1
+        .Underline => 3
+        .Bar => 5
+        .HollowBlock => return
+    }
+    out.push_str("\x1b[")
+    out.push_u64(if t.modes & MODE_CURSOR_BLINK != 0 { blinking } else { blinking + 1 })
+    out.push_str(" q")
+}
+
+priv fn format_cup(mut out: std.bytes.Bytes, x: u64, y: u64) {
+    out.push_str("\x1b[")
+    out.push_u64(y + 1)
+    out.push_byte(';')
+    out.push_u64(x + 1)
+    out.push_byte('H')
+}
+
+/// The start of hyperlink `number` as OSC 8, with its id when the program gave one.
+priv fn format_vt_link(t: Terminal, number: u32, mut out: std.bytes.Bytes) {
+    if t.link(number) is .Some(link) {
+        out.push_str("\x1b]8;")
+        if link.id.len() > 0 {
+            out.push_str("id=")
+            format_osc_text(mut out, link.id.view_of())
+        }
+        out.push_byte(';')
+        format_osc_text(mut out, link.uri.view_of())
+        out.push_str("\x1b\\")
+    }
+}
+
+/// The designations of G0 to G3 that are not UTF-8, then the invocations of GL and GR, and a single shift
+/// that waits for its character.
+priv fn format_vt_charsets(t: Terminal, mut out: std.bytes.Bytes) {
+    let state = t.screen.charset
+    for slot in 0..4 {
+        let set = charset_in(state, slot.to_u32())
+        if set != SET_UTF8 {
+            let intermediate: u8 = match slot {
+                0 => '('
+                1 => ')'
+                2 => '*'
+                _ => '+'
+            }
+            let final_byte: u8 = if set == SET_ASCII { 'B' } else if set == SET_BRITISH { 'A' } else { '0' }
+            out.push_byte(0x1b)
+            out.push_byte(intermediate)
+            out.push_byte(final_byte)
+        }
+    }
+    match (state >> 8) & 3 {
+        1 => out.push_byte(0x0e)
+        2 => out.push_str("\x1bn")
+        3 => out.push_str("\x1bo")
+        _ => {}
+    }
+    let right = ((state >> 10) & 3) ^ 2
+    if right == 1 {
+        out.push_str("\x1b~")
+    } else if right == 3 {
+        out.push_str("\x1b|")
+    }
+    match state >> 12 {
+        3 => out.push_str("\x1bN")
+        4 => out.push_str("\x1bO")
+        _ => {}
+    }
+}
+
+/// The palette as OSC 4 for all 256 entries.
+priv fn format_vt_palette(t: Terminal, mut out: std.bytes.Bytes) {
+    for i in 0..256 {
+        let c = t.palette(i.to_u8())
+        out.push_str("\x1b]4;")
+        out.push_u64(i)
+        out.push_byte(';')
+        color_encode_rgb8(c, mut out)
+        out.push_str("\x1b\\")
+    }
+}
+
+/// The modes that `FORMAT_MODES` writes, in this order: first the ANSI modes, then the DEC private ones.
+/// Mode 3 is left out, because the reader would ask for another size.
+priv const FORMAT_MODE_NUMBERS: [u16; 42] = [
+    2, 4, 12, 20,
+    1, 4, 5, 6, 7, 8, 9, 12, 25, 40, 45, 47, 66, 67, 69,
+    1000, 1002, 1003, 1004, 1005, 1006, 1007, 1015, 1016, 1035, 1036, 1039, 1045, 1047, 1048, 1049,
+    2004, 2026, 2027, 2031, 2033, 2048, 5522,
+]
+
+/// `CSI Pm h` or `CSI ? Pm l` for each mode that differs from its value after a reset.
+priv fn format_vt_modes(t: Terminal, mut out: std.bytes.Bytes) {
+    let reset = t.config.modes | if t.config.cursor_blink { MODE_CURSOR_BLINK } else { 0 }
+    // A screen mode can stay set when another one led back to the primary screen.
+    let left_over = if t.alternate { 0 } else { MODE_ALT_SCREEN | MODE_ALT_CLEAR | MODE_ALT_SAVE }
+    for i in 0..42 {
+        let ansi = i < 4
+        let mode = mode_from_number(FORMAT_MODE_NUMBERS[i], ansi)
+        if (t.modes ^ reset) & ~left_over & mode == 0 { continue }
+        out.push_str("\x1b[")
+        if !ansi { out.push_byte('?') }
+        out.push_u64(FORMAT_MODE_NUMBERS[i].to_u64())
+        out.push_byte(if t.modes & mode != 0 { 'h' } else { 'l' })
+    }
+    format_vt_mouse(t.modes & MODES_MOUSE_EVENTS, mouse_events_number(t.mouse_events), [9, 1000, 1002, 1003], mut out)
+    format_vt_mouse(t.modes & MODES_MOUSE_FORMAT, mouse_format_number(t.mouse_format), [1005, 1006, 1015, 1016], mut out)
+}
+
+/// Of several mouse modes the one switched last counts, so that one is switched again. `counts` is its
+/// number, or zero when none counts because another one went off after them.
+priv fn format_vt_mouse(on: u64, counts: u16, numbers: [u16; 4], mut out: std.bytes.Bytes) {
+    if on == mode_from_number(counts, false) { return }
+    let last = counts
+    for n in numbers {
+        if last == 0 && on & mode_from_number(n, false) == 0 { last = n }
+    }
+    if last == 0 { return }
+    out.push_str("\x1b[?")
+    out.push_u64(last.to_u64())
+    out.push_byte(if counts != 0 { 'h' } else { 'l' })
+}
+
+/// Clears every tab stop, then sets the configured ones, and returns to the home position.
+priv fn format_vt_tabstops(t: Terminal, mut out: std.bytes.Bytes) {
+    out.push_str("\x1b[3g")
+    for x in 0..t.cols {
+        if tab_stop_at(t, x) {
+            out.push_str("\x1b[")
+            out.push_u64(x + 1)
+            out.push_str("G\x1bH")
+        }
+    }
+    out.push_str("\x1b[H")
+}
+
+/// OSC 10 or OSC 11 with a color, when there is one.
+priv fn format_osc_color(mut out: std.bytes.Bytes, target: u64, c: Option<Rgb>) {
+    if c is .Some(color) {
+        out.push_str("\x1b]")
+        out.push_u64(target)
+        out.push_byte(';')
+        color_encode_rgb8(color, mut out)
+        out.push_str("\x1b\\")
+    }
+}
+
+/// The palette as CSS custom properties, for the HTML form.
+priv fn format_html_palette(t: Terminal, mut out: std.bytes.Bytes) {
+    out.push_str("<style>:root{")
+    for i in 0..256 {
+        let c = t.palette(i.to_u8())
+        out.push_str("--vt-palette-")
+        out.push_u64(i)
+        out.push_str(": #")
+        color_push_hex_pair(mut out, c.r)
+        color_push_hex_pair(mut out, c.g)
+        color_push_hex_pair(mut out, c.b)
+        out.push_byte(';')
+    }
+    out.push_str("}</style>")
+}
+
+/// The wrapper of the HTML form, with the default colors that were given.
+priv fn format_html_open(mut out: std.bytes.Bytes, foreground: Option<Rgb>, background: Option<Rgb>) {
+    out.push_str("<div style=\"font-family: monospace; white-space: pre;")
+    if background is .Some(c) { format_html_property(mut out, "background-color: #", c) }
+    if foreground is .Some(c) { format_html_property(mut out, "color: #", c) }
+    out.push_str("\">")
+}
+
+priv fn format_html_property(mut out: std.bytes.Bytes, prefix: str, c: Rgb) {
+    out.push_str(prefix)
+    color_push_hex_pair(mut out, c.r)
+    color_push_hex_pair(mut out, c.g)
+    color_push_hex_pair(mut out, c.b)
+    out.push_byte(';')
+}
+
+/// Whether the cell at `x` of row `y` is the unused column before a wide character that wrapped. In the
+/// scrollback that cell keeps its width when the character is overwritten, so the next row decides.
+priv fn row_spacer_head(t: Terminal, y: u64, x: u64) -> bool {
+    let row = Row.new()
+    if !t.read_row(y, mut row) || format_cell(row, x) & CELL_WIDTH != WIDTH_HEAD { return false }
+    t.read_row(y + 1, mut row) && format_cell(row, 0) & CELL_WIDTH == WIDTH_WIDE
+}
+
+/// Cell `x` of a copied row. Cells past `row.used` are empty.
+priv fn format_cell(row: Row, x: u64) -> u64 {
+    if x < row.used { row.cells.get(x) } else { 0 }
+}
+
+/// Whether a cell holds a character.
+priv fn cell_has_text(cell: u64) -> bool {
+    cell & CELL_TAG == TAG_CLUSTER || (cell & CELL_TAG == 0 && cell & CELL_PAYLOAD != 0)
+}
+
+/// Whether a style has no color and no attribute. A hyperlink is not part of the style.
+priv fn style_plain(s: Style) -> bool { s.fg | s.bg | s.underline | s.attrs == 0 }
+
+/// Whether a blank cell with the style `s` shows nothing: it has no look and no hyperlink.
+priv fn style_shows_nothing(s: Style) -> bool { style_plain(s) && s.link == 0 }
+
+/// What carries over from one row to the next, with the settings that hold for the whole write.
+@derive(Copy)
+priv struct FormatState {
+    /// Line breaks that wait for the next row with something in it.
+    rows: u64 = 0
+    /// Blank cells that wait for the next cell with something in it.
+    cells: u64 = 0
+    /// The style and the hyperlink that are open in the output.
+    style: Style = Style {}
+    link: u32 = 0
+    vt: bool
+    html: bool
+    unwrap: bool
+    rect: bool
+    /// Whether spaces count as blank cells.
+    trim: bool
+    /// The answer of `format_goes_on` for the rows before `asked`.
+    goes_on: bool = false
+    asked: u64 = 0
+}
+
+/// Writes the rows of the span and returns how many line breaks wait after them.
+priv fn format_rows(t: Terminal, span: FormatSpan, options: FormatOptions, mut out: std.bytes.Bytes) -> u64 {
+    let plain = options.kind is .Plain
+    let st = FormatState { vt: options.kind is .Vt, html: options.kind is .Html, unwrap: options.unwrap, rect: span.rect, trim: plain && options.trim }
+    let row = Row.new()
+    let scalars = std.buf.new<u32>()
+    for y in span.top..span.bottom + 1 {
+        let first = if span.rect || y == span.top { span.left } else { 0 }
+        let last = if span.rect || y == span.bottom { span.right } else { t.cols - 1 }
+        let line = history_line(t.screen.history, y)
+        // The terminal that reads the VT form begins the next row only when a character is written to it.
+        let flags = if st.vt && st.unwrap && !st.rect && !format_goes_on(t, y, mut st, mut row) { line & ~ROW_WRAP } else { line }
+        if line & ROW_TEXT != 0 {
+            format_text_row(t, y, flags, first, last, mut st, mut out)
+        } else {
+            format_cell_row(t, y, flags, first, last, mut st, mut row, mut scalars, mut out)
+        }
+    }
+    format_look(t, mut st, Style {}, 0, mut out)
+    st.rows
+}
+
+/// Whether the line of row `y` goes on below it and shows something there. The rows are asked for in
+/// order, and the answer for a row holds for the blank ones after it. `row` is only a place to copy
+/// rows to.
+priv fn format_goes_on(t: Terminal, y: u64, mut st: FormatState, mut row: Row) -> bool {
+    if y < st.asked { return st.goes_on }
+    let at = y
+    st.goes_on = false
+    while !st.goes_on && history_line(t.screen.history, at) & ROW_WRAP != 0 {
+        if !t.read_row(at + 1, mut row) || row.flags & ROW_CONTINUED == 0 { break }
+        at += 1
+        st.goes_on = format_row_shows(t, row, 0, row.used, true)
+    }
+    st.asked = if st.goes_on { at } else { at + 1 }
+    st.goes_on
+}
+
+/// Writes the cells `from..=last` of a row that is not plain text.
+priv fn format_cell_row(t: Terminal, y: u64, flags: u64, from: u64, last: u64, mut st: FormatState, mut row: Row, mut scalars: buf<u32>, mut out: std.bytes.Bytes) {
+    t.read_row(y, mut row)
+    let x = from
+    if x > 0 {
+        match format_cell(row, x) & CELL_WIDTH {
+            WIDTH_TAIL => x -= 1
+            WIDTH_HEAD => if row_spacer_head(t, y, x) {
+                // The character stands in the next row.
+                if st.rect { format_empty_row(mut st, flags, 0) }
+                return
+            }
+            _ => {}
+        }
+    }
+    let end = std.num.min(last + 1, row.used)
+    if !format_row_shows(t, row, x, end, st.vt) {
+        let head = last < row.used && row.cells.get(last) & CELL_WIDTH == WIDTH_HEAD && row_spacer_head(t, y, last)
+        format_empty_row(mut st, flags, last + 1 - x - (if head { 1 } else { 0 }))
+        return
+    }
+    format_row_start(t, mut st, flags, mut out)
+    let joined = format_joins(st, flags)
+    let colored = false
+    let start = x
+    for run in std.buf.view_of(row.runs) {
+        if run.end <= x { continue }
+        let style = t.run_style(row, run)
+        let link = style.link
+        let blank_is_empty = if st.vt { style_shows_nothing(style) } else { !st.html || style_plain(style) }
+        let stop = std.num.min(run.end, end)
+        while x < stop {
+            let cell = row.cells.get(x)
+            x += 1
+            let width = cell & CELL_WIDTH
+            if width == WIDTH_TAIL || (width == WIDTH_HEAD && row_spacer_head(t, y, x - 1)) { continue }
+            let text = cell_has_text(cell)
+            if !text && blank_is_empty || st.trim && cell & (CELL_TAG | CELL_PAYLOAD) == ' ' {
+                st.cells += 1
+                continue
+            }
+            format_blanks(t, mut st, if joined { 0 } else { x - 1 - start }, mut out)
+            format_look(t, mut st, style, link, mut out)
+            if x == 1 { colored = joined && flags & ROW_CONTINUED != 0 && style.bg != COLOR_NONE }
+            if text {
+                scalars.clear()
+                t.row_scalars(row, x - 1, mut scalars)
+                for c in std.buf.view_of(scalars) { format_text_char(mut out, c, st.html) }
+            } else if st.vt && cell & CELL_TAG != 0 && !joined {
+                // Erasing leaves a cell that has the background and no character.
+                let count = stop - (x - 1)
+                format_csi(mut out, count, 'X')
+                format_csi(mut out, count, 'C')
+                x = stop
+            } else {
+                out.push_byte(' ')
+            }
+        }
+        if x >= end { break }
+    }
+    let blanks = last + 1 - std.num.max(x, start)
+    if colored && st.cells + blanks > 0 {
+        // A row that scrolls in when a line wraps gets the background of the character that wraps.
+        format_look(t, mut st, Style {}, 0, mut out)
+        out.push_str("\x1b[K")
+    }
+    format_row_end(mut st, blanks)
+}
+
+/// Whether the VT form joins a row with the one before or after it. The cursor cannot be moved from one
+/// row to the next, and erasing stops at the end of a row, so such a row is written as characters only.
+priv fn format_joins(st: FormatState, flags: u64) -> bool {
+    st.vt && st.unwrap && !st.rect && flags & (ROW_WRAP | ROW_CONTINUED) != 0
+}
+
+/// Whether a row has something to write in the cells `from..end`: a character, or in the VT form a
+/// background or an empty cell with a look or a hyperlink.
+priv fn format_row_shows(t: Terminal, row: Row, from: u64, end: u64, vt: bool) -> bool {
+    let x = from
+    for run in std.buf.view_of(row.runs) {
+        let look = vt && !style_shows_nothing(t.run_style(row, run))
+        while x < std.num.min(run.end, end) {
+            let cell = row.cells.get(x)
+            if cell_has_text(cell) || (vt && cell & CELL_TAG != 0) || (look && cell & CELL_WIDTH == 0) { return true }
+            x += 1
+        }
+    }
+    false
+}
+
+/// Writes the cells `first..=last` of a row that is stored as text, one character up to U+00FF per
+/// byte.
+priv fn format_text_row(t: Terminal, y: u64, flags: u64, first: u64, last: u64, mut st: FormatState, mut out: std.bytes.Bytes) {
+    let line = history_line(t.screen.history, y)
+    let end = std.num.min(last + 1, row_used(line))
+    let from = std.num.min(first, end)
+    let at = line & ROW_OFFSET
+    let text = std.buf.slice(history_page(t.screen.history, y).text, at + from, at + end)
+    if !text.any(|b| b != 0) {
+        format_empty_row(mut st, flags, last + 1 - first)
+        return
+    }
+    format_row_start(t, mut st, flags, mut out)
+    let joined = format_joins(st, flags)
+    let x: u64 = 0
+    while x < text.len() {
+        if text[x] == 0 || (st.trim && text[x] == ' ') {
+            st.cells += 1
+            x += 1
+            continue
+        }
+        format_blanks(t, mut st, if joined { 0 } else { x }, mut out)
+        format_look(t, mut st, Style {}, 0, mut out)
+        let word = x
+        if !st.html { while x < text.len() && text[x] >= 0x20 && text[x] < 0x80 && !(st.trim && text[x] == ' ') { x += 1 } }
+        if x != word {
+            out.push_bytes(text[word..x])
+        } else {
+            format_text_char(mut out, text[x].to_u32(), st.html)
+            x += 1
+        }
+    }
+    format_row_end(mut st, last + 1 - std.num.max(end, first))
+}
+
+/// A row with nothing to write in its `count` cells. It waits like the blanks and line breaks of the
+/// other rows: the line it belongs to may go on. In a rectangle it stays a row of its own.
+priv fn format_empty_row(mut st: FormatState, flags: u64, count: u64) {
+    if flags & ROW_WRAP == 0 || !st.unwrap || st.rect {
+        st.rows += 1
+        st.cells = 0
+        return
+    }
+    if flags & ROW_CONTINUED == 0 { st.cells = 0 }
+    st.cells += count
+}
+
+/// Writes the line breaks before a row with something in it, unless the row continues a wrapped line
+/// that is joined.
+priv fn format_row_start(t: Terminal, mut st: FormatState, flags: u64, mut out: std.bytes.Bytes) {
+    if st.rows > 0 {
+        // The hyperlink goes on over the break, so that its rows stay one link. HTML has it inside of the style, which ends here.
+        let link = if st.html && !style_plain(st.style) { 0 } else { st.link }
+        format_look(t, mut st, Style {}, link, mut out)
+    }
+    for _ in 0..st.rows { out.push_str(if st.vt { "\r\n" } else { "\n" }) }
+    if flags & ROW_CONTINUED == 0 { st.cells = 0 }
+    st.rows = if flags & ROW_WRAP == 0 || !st.unwrap { 1 } else { 0 }
+}
+
+/// Counts the blank cells at the end of a row, unless the line ends there.
+priv fn format_row_end(mut st: FormatState, blanks: u64) {
+    st.cells = if st.rows == 0 { st.cells + blanks } else { 0 }
+}
+
+/// Writes the blank cells before a cell with something in it, of which `on_row` belong to its row.
+/// The VT form steps over them, so that they stay blank, but it cannot step from one row to the next.
+priv fn format_blanks(t: Terminal, mut st: FormatState, on_row: u64, mut out: std.bytes.Bytes) {
+    if st.cells == 0 { return }
+    if st.vt && st.cells <= on_row {
+        format_csi(mut out, st.cells, 'C')
+    } else {
+        format_look(t, mut st, Style {}, 0, mut out)
+        for _ in 0..st.cells { out.push_byte(' ') }
+    }
+    st.cells = 0
+}
+
+/// Changes the open style and hyperlink. In HTML the hyperlink is always inside of the style.
+priv fn format_look(t: Terminal, mut st: FormatState, style: Style, link: u32, mut out: std.bytes.Bytes) {
+    let next = Style { fg: style.fg, bg: style.bg, underline: style.underline, attrs: style.attrs }
+    let restyled = next != st.style
+    if !restyled && link == st.link { return }
+    if st.html {
+        if st.link != 0 { out.push_str("</a>") }
+        if restyled {
+            if !style_plain(st.style) { out.push_str("</div>") }
+            if !style_plain(next) { format_html_style(mut out, next) }
+        }
+        if link != 0 { format_html_link(t, mut out, link) }
+    } else if st.vt {
+        if restyled {
+            if style_plain(next) { out.push_str("\x1b[0m") } else { format_vt_style(mut out, next) }
+        }
+        if link != st.link {
+            if link != 0 { format_vt_link(t, link, mut out) } else { out.push_str("\x1b]8;;\x1b\\") }
+        }
+    }
+    st.style = next
+    st.link = link
+}
+
+/// A control sequence with one number.
+priv fn format_csi(mut out: std.bytes.Bytes, number: u64, final_byte: u8) {
+    out.push_str("\x1b[")
+    out.push_u64(number)
+    out.push_byte(final_byte)
+}
+
+/// One scalar of cell text. HTML escapes the markup characters and writes everything past ASCII as a
+/// character reference, so that the result does not depend on an encoding.
+priv fn format_text_char(mut out: std.bytes.Bytes, c: u32, html: bool) {
+    if !html {
+        out.push_scalar(c)
+        return
+    }
+    match c {
+        '<' => out.push_str("&lt;")
+        '>' => out.push_str("&gt;")
+        '&' => out.push_str("&amp;")
+        '"' => out.push_str("&quot;")
+        '\'' => out.push_str("&#39;")
+        _ => {
+            if c < 0x80 {
+                out.push_byte(c.to_u8())
+                return
+            }
+            out.push_str("&#")
+            out.push_u64(c.to_u64())
+            out.push_byte(';')
+        }
+    }
+}
+
+priv const FORMAT_HEX_UPPER: [u8; 16] = b"0123456789ABCDEF"
+
+/// `<a href="URI">` for hyperlink `number`. Any program can print hyperlinks, so one that could run a
+/// script or start an application gets no target.
+priv fn format_html_link(t: Terminal, mut out: std.bytes.Bytes, number: u32) {
+    out.push_str("<a href=\"")
+    if t.link(number) is .Some(link) {
+        let uri = link.uri.view_of()
+        if format_link_allowed(uri) {
+            for b in uri {
+                if b > 0x20 && b < 0x7f {
+                    format_text_char(mut out, b.to_u32(), true)
+                } else {
+                    out.push_byte('%')
+                    out.push_byte(FORMAT_HEX_UPPER[(b >> 4).to_u64()])
+                    out.push_byte(FORMAT_HEX_UPPER[(b & 15).to_u64()])
+                }
+            }
+        } else {
+            out.push_byte('#')
+        }
+    }
+    out.push_str("\">")
+}
+
+priv fn format_link_allowed(uri: [u8]) -> bool {
+    for scheme in ["http://", "https://", "mailto:", "file://"] {
+        if uri.len() >= scheme.len() && color_eq_fold(uri[0..scheme.len()], scheme) { return true }
+    }
+    false
+}
+
+/// The SGR sequence that starts `s`: a reset, the attributes, then the colors.
+priv fn format_vt_style(mut out: std.bytes.Bytes, s: Style) {
+    out.push_str("\x1b[0m")
+    let a = s.attrs
+    if a & ATTR_BOLD != 0 { format_sgr(mut out, "1") }
+    if a & ATTR_FAINT != 0 { format_sgr(mut out, "2") }
+    if a & ATTR_ITALIC != 0 { format_sgr(mut out, "3") }
+    if a & ATTR_BLINK != 0 { format_sgr(mut out, "5") }
+    if a & ATTR_INVERSE != 0 { format_sgr(mut out, "7") }
+    if a & ATTR_INVISIBLE != 0 { format_sgr(mut out, "8") }
+    if a & ATTR_STRIKETHROUGH != 0 { format_sgr(mut out, "9") }
+    if a & ATTR_OVERLINE != 0 { format_sgr(mut out, "53") }
+    match (a & ATTR_UNDERLINE) >> ATTR_UNDERLINE_SHIFT {
+        1 => format_sgr(mut out, "4")
+        2 => format_sgr(mut out, "4:2")
+        3 => format_sgr(mut out, "4:3")
+        4 => format_sgr(mut out, "4:4")
+        5 => format_sgr(mut out, "4:5")
+        _ => {}
+    }
+    format_vt_color(mut out, 38, s.fg)
+    format_vt_color(mut out, 48, s.bg)
+    format_vt_color(mut out, 58, s.underline)
+}
+
+priv fn format_sgr(mut out: std.bytes.Bytes, params: str) {
+    out.push_str("\x1b[")
+    out.push_str(params)
+    out.push_byte('m')
+}
+
+priv fn format_vt_color(mut out: std.bytes.Bytes, prefix: u64, c: u32) {
+    if c == 0 { return }
+    out.push_str("\x1b[")
+    out.push_u64(prefix)
+    if c & COLOR_RGB != 0 {
+        out.push_str(";2;")
+        out.push_u64(((c >> 16) & 0xFF).to_u64())
+        out.push_byte(';')
+        out.push_u64(((c >> 8) & 0xFF).to_u64())
+        out.push_byte(';')
+        out.push_u64((c & 0xFF).to_u64())
+    } else {
+        out.push_str(";5;")
+        out.push_u64((c & 0xFF).to_u64())
+    }
+    out.push_byte('m')
+}
+
+/// The `<div>` that starts `s` in HTML. Colors are palette variables or RGB values.
+priv fn format_html_style(mut out: std.bytes.Bytes, s: Style) {
+    out.push_str("<div style=\"display: inline;")
+    format_html_color(mut out, "color", s.fg)
+    format_html_color(mut out, "background-color", s.bg)
+    format_html_color(mut out, "text-decoration-color", s.underline)
+    let a = s.attrs
+    let ul = (a & ATTR_UNDERLINE) >> ATTR_UNDERLINE_SHIFT
+    if ul != 0 || a & ATTR_STRIKETHROUGH != 0 || a & ATTR_OVERLINE != 0 || a & ATTR_BLINK != 0 {
+        out.push_str("text-decoration-line:")
+        if ul != 0 { out.push_str(" underline") }
+        if a & ATTR_STRIKETHROUGH != 0 { out.push_str(" line-through") }
+        if a & ATTR_OVERLINE != 0 { out.push_str(" overline") }
+        if a & ATTR_BLINK != 0 { out.push_str(" blink") }
+        out.push_byte(';')
+    }
+    match ul {
+        1 => out.push_str("text-decoration-style: solid;")
+        2 => out.push_str("text-decoration-style: double;")
+        3 => out.push_str("text-decoration-style: wavy;")
+        4 => out.push_str("text-decoration-style: dotted;")
+        5 => out.push_str("text-decoration-style: dashed;")
+        _ => {}
+    }
+    if a & ATTR_BOLD != 0 { out.push_str("font-weight: bold;") }
+    if a & ATTR_ITALIC != 0 { out.push_str("font-style: italic;") }
+    if a & ATTR_FAINT != 0 { out.push_str("opacity: 0.5;") }
+    if a & ATTR_INVISIBLE != 0 { out.push_str("visibility: hidden;") }
+    if a & ATTR_INVERSE != 0 { out.push_str("filter: invert(100%);") }
+    out.push_str("\">")
+}
+
+priv fn format_html_color(mut out: std.bytes.Bytes, property: str, c: u32) {
+    if c == 0 { return }
+    out.push_str(property)
+    if c & COLOR_RGB != 0 {
+        out.push_str(": rgb(")
+        out.push_u64(((c >> 16) & 0xFF).to_u64())
+        out.push_str(", ")
+        out.push_u64(((c >> 8) & 0xFF).to_u64())
+        out.push_str(", ")
+        out.push_u64((c & 0xFF).to_u64())
+        out.push_str(");")
+    } else {
+        out.push_str(": var(--vt-palette-")
+        out.push_u64((c & 0xFF).to_u64())
+        out.push_str(");")
+    }
+}

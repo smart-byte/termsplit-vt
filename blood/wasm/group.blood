@@ -1,0 +1,195 @@
+/// Groups: many terminals of one size that a single call writes to or reads, because for small ones
+/// the calls would cost more than the work.
+namespace tsvt_wasm
+
+/// What the calls that write into caller arrays return when the arguments do not describe terminals of
+/// the group, or the arrays have no room for every cell. Nothing is written then.
+priv const GROUP_REFUSED: u32 = 0xFFFF_FFFF
+
+/// Creates `count` equal terminals and returns the number of the first; the others follow it. See
+/// `tsvt_new` for the rest. The run takes the first `count` free numbers that stand in a row, so a
+/// group that is freed and made again reuses its numbers.
+@export("tsvt_group_new")
+pub fn tsvt_group_new(
+    low: u32, high: u32, count: u32, cols: u32, rows: u32, scrollback: u32, foreground: u32, background: u32, cursor: u32,
+    palette: [u32], version: [u8],
+) -> u32 {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    group_new(mut tables[0], count.to_u64(), cols, rows, scrollback, foreground, background, cursor, palette, version).to_u32()
+}
+
+priv fn group_new(mut table: Table, count: u64, cols: u32, rows: u32, scrollback: u32, foreground: u32, background: u32, cursor: u32, palette: [u32], version: [u8]) -> u64 {
+    let first = if free_run(table, count) is .Some(run) { run } else { table.slots.len() }
+    let end = first + count
+    table.free.retain(|index: u32| -> bool { index.to_u64() < first || index.to_u64() >= end })
+    for i in 0..count {
+        let slot: Vec<Browser> = std.Vec.with_capacity<Browser>(1)
+        slot.push(browser_new(cols, rows, scrollback, foreground, background, cursor, palette, version))
+        slot[0].serial = table_serial(mut table)
+        let at = first + i
+        if at < table.slots.len() { table.slots[at] = move slot } else { table.slots.push(move slot) }
+    }
+    first
+}
+
+/// The first of `count` numbers in a row that are free, if there are any. A free number holds an
+/// empty slot, see `tsvt_free`.
+priv fn free_run(table: Table, count: u64) -> std.Option<u64> {
+    let run: u64 = 0
+    for i in 0..table.slots.len() {
+        if table.slots[i].len() == 0 { run += 1 } else { run = 0 }
+        if run == count { return .Some(i + 1 - count) }
+    }
+    .None
+}
+
+@export("tsvt_group_free")
+pub fn tsvt_group_free(low: u32, high: u32, first: u32, count: u32) {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    group_free(mut tables[0], first.to_u64(), count.to_u64())
+}
+
+priv fn group_free(mut table: Table, first: u64, count: u64) {
+    for index in first..first + count {
+        table.slots[index] = []
+        table.free.push(index.to_u32())
+    }
+}
+
+/// Terminal `first + i` gets the bytes of `data` from `offsets[i]` to `offsets[i + 1]`. Returns
+/// false, with nothing written, when those are no ranges of `data`.
+@export("tsvt_group_write")
+pub fn tsvt_group_write(low: u32, high: u32, first: u32, offsets: [u32], data: [u8]) -> bool {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    group_write(mut tables[0], first.to_u64(), offsets, data)
+}
+
+priv fn group_write(mut table: Table, first: u64, offsets: [u32], data: [u8]) -> bool {
+    let end: u32 = 0
+    for offset in offsets {
+        if offset < end { return false }
+        end = offset
+    }
+    if end.to_u64() > data.len() { return false }
+    for i in 1..offsets.len() {
+        let from = offsets[i - 1].to_u64()
+        let to = offsets[i].to_u64()
+        if from != to { browser_write(mut table.slots[first + i - 1][0], data[from..to]) }
+    }
+    true
+}
+
+/// Reads the rows that changed since the last read of the terminals from `first` on, each `cols` by
+/// `rows`. `ids` gets a number for every cell: zero where the row is unchanged, otherwise `n` for one
+/// that looks like cell `n - 1` of `cells`, which holds six words each. Returns how many those are.
+@export("tsvt_group_read")
+pub fn tsvt_group_read(low: u32, high: u32, first: u32, cols: u32, rows: u32, mut ids: [u32], mut cells: [u32]) -> u32 {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    let total = ids.len()
+    let room = cells.len()
+    group_read(mut tables[0], first.to_u64(), cols.to_u64(), rows, mut ids[0..total], mut cells[0..room])
+}
+
+priv fn group_read(mut table: Table, first: u64, width: u64, rows: u32, mut ids: [u32], mut cells: [u32]) -> u32 {
+    let per = width * rows.to_u64()
+    if per == 0 { return GROUP_REFUSED }
+    if ids.len() % per != 0 { return GROUP_REFUSED }
+    if first + ids.len() / per > table.slots.len() { return GROUP_REFUSED }
+    if cells.len() < ids.len() * CELL_WORDS { return GROUP_REFUSED }
+    let looks = Looks { slots: std.buf.filled<u32>(1024, 0), seed: table.seed }
+    let line = std.buf.new<u32>()
+    let room = cells.len()
+    let index = first
+    let at: u64 = 0
+    while at < ids.len() {
+        let whole = browser_update(mut table.slots[index][0]) == 2
+        for y in 0..rows {
+            let changed = group_row(mut table, index, y, width, mut line, false, whole)
+            for x in 0..width {
+                ids[at + x] = if changed {
+                    look_number(mut looks, std.buf.slice(line, x * CELL_WORDS, (x + 1) * CELL_WORDS), mut cells[0..room])
+                } else {
+                    0
+                }
+            }
+            at += width
+        }
+        table.slots[index][0].frame.drawn()
+        index += 1
+    }
+    looks.count.to_u32()
+}
+
+/// Packs a row of a terminal into `line` if it changed. `whole` says that the frame was drawn again as a
+/// whole, which makes every row changed. Rows below the terminal's rows are blank and count as changed
+/// only in that case. Cells outside of the terminal are blank.
+priv fn group_row(mut table: Table, index: u64, y: u32, width: u64, mut line: buf<u32>, force: bool, whole: bool) -> bool {
+    let shown = y.to_u64() < table.slots[index][0].frame.rows()
+    if !force && !whole {
+        if !shown || !table.slots[index][0].frame.row_changed(y.to_u64()) { return false }
+    }
+    let cols = table.slots[index][0].t.cols()
+    let size = std.num.max(cols, width) * CELL_WORDS
+    if line.len() < size { line = std.buf.filled<u32>(size, 0) }
+    let packed: u64 = if shown { table_pack(mut table, index, y, false, mut std.buf.slice_mut(mut line, 0, size)).to_u64() } else { 0 }
+    if packed < width {
+        let blank = paint_of(mut table.slots[index][0], tsvt.Style {}, table.key)
+        for x in packed..width { cell_put(mut std.buf.slice_mut(mut line, x * CELL_WORDS, (x + 1) * CELL_WORDS), 0, 1, blank) }
+    }
+    true
+}
+
+/// The different cells found so far: an index of a list of packed cells.
+priv struct Looks {
+    /// Numbers by hash, zero for a free slot.
+    slots: buf<u32>
+    count: u64 = 0
+    /// Keeps programs from choosing cells that collide.
+    seed: u64
+}
+
+/// One more than the index in `cells` of a cell equal to `cell`, which is added if there is none.
+@overflow(wrap)
+priv fn look_number(mut set: Looks, cell: [u32], mut cells: [u32]) -> u32 {
+    let mask = set.slots.len() - 1
+    let at = look_hash(cell, set.seed) & mask
+    loop {
+        let number = set.slots.get(at)
+        if number == 0 { break }
+        let from = (number.to_u64() - 1) * CELL_WORDS
+        if cells[from..from + CELL_WORDS].eq(cell) { return number }
+        at = (at + 1) & mask
+    }
+    let from = set.count * CELL_WORDS
+    for i in 0..CELL_WORDS { cells[from + i] = cell[i] }
+    set.count += 1
+    set.slots.set(at, set.count.to_u32())
+    if set.count * 2 > mask { look_rehash(mut set, cells) }
+    set.count.to_u32()
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn look_hash(cell: [u32], seed: u64) -> u64 {
+    let a = cell[0].to_u64() | (cell[1].to_u64() << 32)
+    let b = cell[2].to_u64() | (cell[3].to_u64() << 32)
+    let c = cell[4].to_u64() | (cell[5].to_u64() << 32)
+    std.hash.wymix(std.hash.wymix(a ^ seed, b ^ 0xE703_7ED1_A0B4_28DB) ^ c, seed ^ 0x8EBC_6AF0_9C88_C6E3)
+}
+
+@cold
+@overflow(wrap)
+priv fn look_rehash(mut set: Looks, cells: [u32]) {
+    let slots = std.buf.filled<u32>(set.slots.len() * 4, 0)
+    let mask = slots.len() - 1
+    for n in 0..set.count {
+        let at = look_hash(cells[n * CELL_WORDS..(n + 1) * CELL_WORDS], set.seed) & mask
+        while slots.get(at) != 0 { at = (at + 1) & mask }
+        slots.set(at, (n + 1).to_u32())
+    }
+    set.slots = move slots
+}

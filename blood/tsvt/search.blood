@@ -1,0 +1,603 @@
+/// Finding text in the screen and the scrollback.
+///
+/// The text of the terminal is the rows, oldest first, joined the way the reference joins them: ASCII
+/// case is ignored, a row that wraps continues into the next one without a separator, and a line
+/// break is written only when text follows it. Blank cells become spaces only when text follows them
+/// in the same wrapped line. A row that scrolled off the screen never changes, so a `Search` keeps
+/// its matches and recomputes only the screen.
+namespace tsvt
+
+/// A match of the needle: its first and last cell, absolute rows, the last one included.
+@derive(Copy, Eq, Show)
+pub struct Match {
+    pub start: Point
+    pub end: Point
+}
+
+/// Matches of one needle in a terminal, kept between calls.
+///
+/// Matches are ordered oldest first. `update` follows the screen after the terminal changed, and
+/// `step` brings in older scrollback a few rows at a time, newest first. Everything else reads
+/// what the last of these calls found.
+pub struct Search {
+    needle: std.bytes.Bytes
+    /// Matches older than `settled` that `step` found, newest first.
+    far: Vec<Match>
+    /// Oldest row that `far` covers, as an absolute row.
+    far_lo: u64 = 0
+    /// Matches that end in rows from `settled` to the screen, oldest first; the first `near_head` are gone.
+    near: Vec<Match>
+    near_head: u64 = 0
+    /// First screen row. Rows above it are final, so the matches that end there never change.
+    settled: u64 = 0
+    /// Matches that end on the screen, recomputed by every `update`.
+    tail: Vec<Match>
+    selected: Option<Match> = .None
+    /// How many matches before the selected one are equal to it, as those of combining marks in one cell are.
+    repeat: u64 = 0
+    attached: bool = false
+    cols: u64 = 0
+    rows: u64 = 0
+    alternate: bool = false
+    resizes: u64 = 0
+}
+
+/// Starts a search for `needle` (UTF-8). An empty needle has no matches.
+pub fn Search.new(needle: [u8]) -> Search {
+    let folded = std.bytes.Bytes.new()
+    folded.push_bytes(needle)
+    for i in 0..folded.len() { folded.set(i, search_fold(folded.byte(i))) }
+    Search {
+        needle: move folded
+        far: []
+        near: []
+        tail: []
+    }
+}
+
+/// Number of matches, from `get(0)` to `get(count - 1)`.
+pub fn Search.count(s: Search) -> u64 { s.far.len() + (s.near.len() - s.near_head) + s.tail.len() }
+
+/// Match `i` counted from the oldest, or `None` when `i` is past the last match.
+pub fn Search.get(s: Search, i: u64) -> Option<Match> {
+    let far = s.far.len()
+    if i < far { return .Some(s.far[far - 1 - i]) }
+    let j = i - far + s.near_head
+    if j < s.near.len() { return .Some(s.near[j]) }
+    let k = j - s.near.len()
+    if k < s.tail.len() { .Some(s.tail[k]) } else { .None }
+}
+
+/// The selected match, or `None` when nothing is selected.
+pub fn Search.selected(s: Search) -> Option<Match> { s.selected }
+
+/// Selects the match after the selected one, toward older matches, and wraps from the oldest to the
+/// newest. With nothing selected it selects the newest match. Returns false when there is no match.
+pub fn Search.select_next(mut s: Search) -> bool {
+    let n = s.count()
+    if n == 0 {
+        s.selected = .None
+        return false
+    }
+    let at = match search_position(s) {
+        .Some(p) => if p == 0 { n - 1 } else { p - 1 }
+        .None => n - 1
+    }
+    search_select(mut s, at)
+    true
+}
+
+/// Selects the match before the selected one, toward newer matches, and wraps from the newest to the
+/// oldest. With nothing selected it selects the oldest match. Returns false when there is no match.
+pub fn Search.select_previous(mut s: Search) -> bool {
+    let n = s.count()
+    if n == 0 {
+        s.selected = .None
+        return false
+    }
+    let at = match search_position(s) {
+        .Some(p) => if p + 1 == n { 0 } else { p + 1 }
+        .None => 0
+    }
+    search_select(mut s, at)
+    true
+}
+
+/// Brings the matches up to date after the terminal changed. Rows that scrolled off are final and
+/// kept; the screen is searched again. Starts over after a resize or a switch between the primary
+/// and the alternate screen, which renumber or replace the rows.
+pub fn Search.update(mut s: Search, t: Terminal) {
+    search_attach(mut s, t)
+    let settled = t.first_row() + t.scrollback_rows()
+    if settled > s.settled {
+        let more = search_scan(t, s.needle.view_of(), s.settled, settled)
+        for m in more { s.near.push(m) }
+        s.settled = settled
+    }
+    s.tail = search_scan(t, s.needle.view_of(), settled, settled + t.rows() + 1)
+    if s.selected is .Some(_) && search_position(s) is .None { s.selected = .None }
+}
+
+/// Searches up to about `rows` more rows of older scrollback, newest first. Returns true when no
+/// older rows are left. Call it while idle; the matches it finds show up in `count` and `get`.
+pub fn Search.step(mut s: Search, t: Terminal, rows: u64) -> bool {
+    search_attach(mut s, t)
+    let first = t.first_row()
+    if s.far_lo <= first { return true }
+    let width = std.num.max(rows, 1)
+    let from = if s.far_lo - first <= width { first } else { s.far_lo - width }
+    let found = search_scan(t, s.needle.view_of(), from, s.far_lo)
+    let k = found.len()
+    for i in 0..k { s.far.push(found[k - 1 - i]) }
+    s.far_lo = from
+    s.far_lo <= first
+}
+
+priv fn search_fold(b: u8) -> u8 { if b >= 'A' && b <= 'Z' { b + 32 } else { b } }
+
+/// Whether match `i` is `m`.
+priv fn search_is(s: Search, i: u64, m: Match) -> bool { s.get(i) is .Some(c) && c == m }
+
+priv fn search_select(mut s: Search, at: u64) {
+    s.selected = s.get(at)
+    s.repeat = 0
+    let .Some(m) = s.selected else { return }
+    while s.repeat < at && search_is(s, at - 1 - s.repeat, m) { s.repeat += 1 }
+}
+
+/// Oldest-first index of the selected match, if it is still there.
+priv fn search_position(s: Search) -> Option<u64> {
+    let .Some(m) = s.selected else { return .None }
+    for i in 0..s.count() {
+        if search_is(s, i, m) { return if search_is(s, i + s.repeat, m) { .Some(i + s.repeat) } else { .None } }
+    }
+    .None
+}
+
+/// Drops what scrolled out of the kept rows, and starts over when the terminal was resized or
+/// switched screens.
+priv fn search_attach(mut s: Search, t: Terminal) {
+    let first = t.first_row()
+    let alternate = t.is_alternate()
+    if !s.attached || s.cols != t.cols() || s.rows != t.rows() || s.alternate != alternate || s.resizes != t.resizes {
+        let settled = first + t.scrollback_rows()
+        s.far = []
+        s.far_lo = settled
+        s.near = []
+        s.near_head = 0
+        s.settled = settled
+        s.tail = []
+        s.selected = .None
+        s.attached = true
+        s.cols = t.cols()
+        s.rows = t.rows()
+        s.alternate = alternate
+        s.resizes = t.resizes
+        return
+    }
+    let keep = s.far.len()
+    while keep > 0 && s.far[keep - 1].start.row < first { keep -= 1 }
+    s.far.truncate(keep)
+    while s.near_head < s.near.len() && s.near[s.near_head].start.row < first { s.near_head += 1 }
+    if s.near_head >= 1024 && s.near_head * 2 >= s.near.len() {
+        let kept: Vec<Match> = []
+        for i in s.near_head..s.near.len() { kept.push(s.near[i]) }
+        s.near = kept
+        s.near_head = 0
+    }
+    s.tail.retain({ m => m.start.row >= first })
+    if s.far_lo < first { s.far_lo = first }
+    if s.selected is .Some(m) && m.start.row < first { s.selected = .None }
+}
+
+/// Rows of text the generator reads, one at a time.
+priv struct Gen {
+    /// Folded text, one byte per entry of `pts`.
+    bytes: std.bytes.Bytes
+    /// Packed position of each byte: row in the high bits, column in the low 16.
+    pts: buf<u64>
+    /// Pairs of (text row, first byte it emits). Bytes between two pairs come from the first row.
+    segs: buf<u64>
+    /// Line breaks owed before the next text row.
+    pending_rows: u64
+    /// Blank cells owed before the next text cell.
+    pending_cells: u64
+    /// Scratch for the positions of pending spaces.
+    spaces: buf<u64>
+}
+
+priv fn search_pack(row: u64, x: u64) -> u64 { (row << 16) | x }
+
+priv fn search_cell(row: Row, x: u64) -> u64 { if x < row.used { row.cells.get(x) } else { 0 } }
+
+priv fn search_read(t: Terminal, r: u64, mut row: Row) {
+    let _ = t.read_row(r - t.first_row(), mut row)
+}
+
+/// Whether the row has a cell with text, as the reference counts it: a nonzero scalar or a cluster.
+priv fn search_has_text(row: Row) -> bool {
+    for x in 0..row.used {
+        let cell = row.cells.get(x)
+        let tag = cell & CELL_TAG
+        if tag == TAG_CLUSTER || (tag == 0 && cell & CELL_PAYLOAD != 0) { return true }
+    }
+    false
+}
+
+/// A row that starts text after the previous line ended: nothing before it carries into it.
+priv fn search_fresh(row: Row) -> bool { row.flags & ROW_CONTINUED == 0 && search_has_text(row) }
+
+/// Lower bound of the text bytes a row emits; counting a cluster as one byte is enough here.
+priv fn search_text_bytes(row: Row) -> u64 {
+    let total: u64 = 0
+    for x in 0..row.used {
+        let cell = row.cells.get(x)
+        let w = cell & CELL_WIDTH
+        if w == WIDTH_TAIL || w == WIDTH_HEAD { continue }
+        let tag = cell & CELL_TAG
+        let payload = cell & CELL_PAYLOAD
+        if tag == TAG_CLUSTER {
+            total += 1
+        } else if tag == 0 && payload > 0x20 {
+            total += if payload < 0x80 { 1 } else if payload < 0x800 { 2 } else if payload < 0x10000 { 3 } else { 4 }
+        }
+    }
+    total
+}
+
+/// The row where generation may start: its bytes start out of nothing, and at least `need` text bytes
+/// lie between it and `a`. Rows above `first` do not exist.
+priv fn search_start(t: Terminal, first: u64, a: u64, need: u64, mut row: Row) -> u64 {
+    let r = a
+    let got: u64 = 0
+    while r > first && got < need {
+        r -= 1
+        search_read(t, r, mut row)
+        got += search_text_bytes(row)
+    }
+    while r > first {
+        search_read(t, r, mut row)
+        if search_fresh(row) { break }
+        r -= 1
+    }
+    r
+}
+
+priv fn search_last(first: u64, g: Gen) -> u64 {
+    let n = g.pts.len()
+    if n == 0 { search_pack(first, 0) } else { g.pts.get(n - 1) }
+}
+
+priv fn search_push(mut g: Gen, b: u8, p: u64) {
+    g.bytes.push_byte(b)
+    g.pts.push(p)
+}
+
+priv fn search_push_scalar(mut g: Gen, cp: u32, p: u64) {
+    if cp < 0x80 {
+        search_push(mut g, search_fold(cp.to_u8()), p)
+        return
+    }
+    let n = g.bytes.push_scalar(cp)
+    for _k in 0..n { g.pts.push(p) }
+}
+
+/// Emits the blank cells that are owed before the text cell at (`x`, `r`). The reference walks back
+/// from that cell; the spaces are written in reading order, so the first one gets the farthest point.
+priv fn search_spaces(t: Terminal, cols: u64, first: u64, mut g: Gen, x: u64, r: u64) {
+    let count = g.pending_cells
+    if count == 0 { return }
+    g.spaces.clear()
+    let bx = x
+    let by = r
+    for _k in 0..count {
+        if bx > 0 {
+            bx -= 1
+        } else if by > first {
+            by -= 1
+            bx = cols - 1
+            // The unused column before a wide character is no blank.
+            if bx > 0 && row_spacer_head(t, by - first, bx) { bx -= 1 }
+        } else {
+            by = first
+        }
+        g.spaces.push(search_pack(by, bx))
+    }
+    for i in 0..count {
+        search_push(mut g, ' ', g.spaces.get(count - 1 - i))
+    }
+    g.pending_cells = 0
+}
+
+/// Emits the line breaks owed before a text row. The first one sits on the last byte, the others on
+/// the following rows, as the reference does.
+priv fn search_breaks(first: u64, mut g: Gen) {
+    let count = g.pending_rows
+    if count == 0 { return }
+    let start = search_last(first, g)
+    let row = start >> 16
+    for k in 0..count {
+        let p = if k == 0 { start } else { search_pack(row + k, 0) }
+        search_push(mut g, '\n', p)
+    }
+    g.pending_rows = 0
+}
+
+priv fn search_text_row(t: Terminal, first: u64, cols: u64, r: u64, mut g: Gen, row: Row, mut scal: buf<u32>) {
+    g.segs.push(r)
+    g.segs.push(g.bytes.len())
+    search_breaks(first, mut g)
+    g.pending_rows = if row.flags & ROW_WRAP != 0 { 0 } else { 1 }
+    if row.flags & ROW_CONTINUED == 0 { g.pending_cells = 0 }
+    for x in 0..cols {
+        let cell = search_cell(row, x)
+        let w = cell & CELL_WIDTH
+        if w == WIDTH_TAIL || (w == WIDTH_HEAD && row_spacer_head(t, r - first, x)) { continue }
+        let tag = cell & CELL_TAG
+        let blank = (tag == 0 && (cell & CELL_PAYLOAD == 0 || cell & CELL_PAYLOAD == 0x20)) || tag == TAG_BG_PALETTE || tag == TAG_BG_RGB
+        if blank {
+            g.pending_cells += 1
+            continue
+        }
+        search_spaces(t, cols, first, mut g, x, r)
+        if tag == 0 {
+            search_push_scalar(mut g, (cell & CELL_PAYLOAD).to_u32(), search_pack(r, x))
+        } else {
+            scal.clear()
+            t.row_scalars(row, x, mut scal)
+            for i in 0..scal.len() { search_push_scalar(mut g, scal.get(i), search_pack(r, x)) }
+        }
+    }
+}
+
+/// Whether `needle` is printable ASCII and does not end in a blank. Its matches lie inside one line,
+/// never hold a line break, and end on a text cell.
+priv fn search_windowable(needle: [u8]) -> bool {
+    if needle.len() == 0 { return false }
+    for i in 0..needle.len() {
+        if needle[i] < 0x20 || needle[i] >= 0x7F { return false }
+    }
+    needle[needle.len() - 1] != 0x20
+}
+
+/// A generator with no text read yet.
+priv fn search_gen_new() -> Gen {
+    Gen {
+        bytes: std.bytes.Bytes.new()
+        pts: std.buf.new<u64>()
+        segs: std.buf.new<u64>()
+        pending_rows: 0
+        pending_cells: 0
+        spaces: std.buf.new<u64>()
+    }
+}
+
+/// Appends the text of rows `lo` to `hi` (exclusive) to `g`, reading each row once.
+priv fn search_generate(t: Terminal, first: u64, cols: u64, lo: u64, hi: u64, mut g: Gen, mut row: Row, mut scal: buf<u32>) {
+    for r in lo..hi {
+        search_read(t, r, mut row)
+        if !search_has_text(row) {
+            if row.flags & ROW_WRAP == 0 {
+                g.pending_rows += 1
+                g.pending_cells = 0
+            } else {
+                // The line goes on in the next row, so these cells may stand before its text.
+                if row.flags & ROW_CONTINUED == 0 { g.pending_cells = 0 }
+                g.pending_cells += if row_spacer_head(t, r - first, cols - 1) { cols - 1 } else { cols }
+            }
+            continue
+        }
+        search_text_row(t, first, cols, r, mut g, row, mut scal)
+    }
+}
+
+/// Appends the matches of `needle` in the text of `g` whose last byte is emitted by a row from `a` to
+/// `to` (exclusive), oldest first.
+priv fn search_match(g: Gen, needle: [u8], a: u64, to: u64, mut out: Vec<Match>) {
+    let m = g.bytes.len()
+    let n = needle.len()
+    let segs = g.segs.len() / 2
+    let si: u64 = 0
+    let j: u64 = 0
+    while j + n <= m {
+        let hit = g.bytes.byte(j) == needle[0]
+        let k: u64 = 1
+        while hit && k < n {
+            if g.bytes.byte(j + k) != needle[k] { hit = false }
+            k += 1
+        }
+        if hit {
+            let e = j + n - 1
+            while si + 1 < segs && g.segs.get(2 * (si + 1) + 1) <= e { si += 1 }
+            let er = g.segs.get(2 * si)
+            if er >= a && er < to {
+                let p = g.pts.get(j)
+                let q2 = g.pts.get(e)
+                out.push(Match {
+                    start: Point { row: p >> 16, x: p & 0xFFFF }
+                    end: Point { row: q2 >> 16, x: q2 & 0xFFFF }
+                })
+            }
+        }
+        j += 1
+    }
+}
+
+/// Every match whose last byte is emitted by a row in `from` to `to` (exclusive), oldest first. The
+/// text is generated from the first row where a match can start. The screen's last row also emits a
+/// line break unless it wraps; that break belongs to the row after the screen, so it is included when
+/// `to` is past the screen.
+priv fn search_scan_all(t: Terminal, needle: [u8], from: u64, to: u64) -> Vec<Match> {
+    let out: Vec<Match> = []
+    let n = needle.len()
+    if n == 0 { return out }
+    let first = t.first_row()
+    let end = first + t.scrollback_rows() + t.rows()
+    let a = if from < first { first } else { from }
+    let with_break = to > end
+    let hi = if with_break { end } else { to }
+    if a >= hi && !with_break { return out }
+    let row = Row.new()
+    let cols = t.cols()
+    let q = search_start(t, first, a, n, mut row)
+    let g = search_gen_new()
+    let scal = std.buf.new<u32>()
+    search_generate(t, first, cols, q, hi, mut g, mut row, mut scal)
+    if with_break {
+        search_read(t, end - 1, mut row)
+        if row.flags & ROW_WRAP == 0 {
+            g.segs.push(end)
+            g.segs.push(g.bytes.len())
+            let p = search_last(first, g)
+            search_push(mut g, '\n', p)
+        }
+    }
+    search_match(g, needle, a, to, mut out)
+    out
+}
+
+/// Generates rows `lo` to `hi` (exclusive) and appends their matches that end in rows `a` to `to`.
+priv fn search_window(t: Terminal, needle: [u8], a: u64, to: u64, lo: u64, hi: u64, mut row: Row, mut scal: buf<u32>, mut out: Vec<Match>) {
+    let first = t.first_row()
+    let g = search_gen_new()
+    search_generate(t, first, t.cols(), lo, hi, mut g, mut row, mut scal)
+    search_match(g, needle, a, to, mut out)
+}
+
+/// The matches of a windowable needle, the same as `search_scan_all` finds. Only rows in which one may
+/// end are looked at. Each one brings in the rows back to where a match ending in it could start, and
+/// windows that overlap are generated together.
+priv fn search_scan_candidates(t: Terminal, needle: [u8], from: u64, to: u64) -> Vec<Match> {
+    let out: Vec<Match> = []
+    let n = needle.len()
+    if n == 0 { return out }
+    let first = t.first_row()
+    let a = if from < first { first } else { from }
+    let hi = std.num.min(to, first + t.scrollback_rows() + t.rows())
+    let row = Row.new()
+    let scal = std.buf.new<u32>()
+    let lo: u64 = 0
+    let top: u64 = 0
+    let open: bool = false
+    for r in a..hi {
+        if !search_row_hit(t, r - first, needle) { continue }
+        let s = search_start(t, first, r, n, mut row)
+        if open && s < top {
+            top = r + 1
+            continue
+        }
+        if open { search_window(t, needle, a, to, lo, top, mut row, mut scal, mut out) }
+        lo = s
+        top = r + 1
+        open = true
+    }
+    if open { search_window(t, needle, a, to, lo, top, mut row, mut scal, mut out) }
+    out
+}
+
+/// Matches of `needle` (folded) that end in rows `from` to `to` (exclusive), oldest first.
+priv fn search_scan(t: Terminal, needle: [u8], from: u64, to: u64) -> Vec<Match> {
+    if search_windowable(needle) { search_scan_candidates(t, needle, from, to) } else { search_scan_all(t, needle, from, to) }
+}
+
+/// The other byte that stands for `c` in a stored row: the capital letter, or zero for a blank.
+@inline
+priv fn search_other(c: u8) -> u8 { if c >= 'a' && c <= 'z' { c - 32 } else if c == ' ' { 0 } else { c } }
+
+/// Whether the characters from `at` on read `needle`, where zero is a blank.
+@inline
+priv fn search_reads(text: [u8], at: u64, needle: [u8]) -> bool {
+    if at + needle.len() > text.len() { return false }
+    for i in 0..needle.len() {
+        let c = text[at + i]
+        if c != needle[i] && (c != search_other(needle[i])) { return false }
+    }
+    true
+}
+
+/// Whether `bytes` holds `a` or `b`. Scans sixteen bytes at a time.
+priv fn search_bytes_hit(bytes: [u8], a: u8, b: u8) -> bool {
+    let n = bytes.len()
+    let at: u64 = 0
+    let va = std.simd.u8x16.splat(a)
+    let vb = std.simd.u8x16.splat(b)
+    while at + 16 <= n {
+        let c = std.simd.u8x16.load(bytes, at)
+        if ((c == va) | (c == vb)).any() { return true }
+        at += 16
+    }
+    while at < n {
+        if bytes[at] == a || bytes[at] == b { return true }
+        at += 1
+    }
+    false
+}
+
+/// Whether a match of `needle` can end in a row with the characters `text`, where zero is a blank: the
+/// row holds the needle, or its text begins with the end of it.
+priv fn search_text_hit(text: [u8], needle: [u8]) -> bool {
+    let n = needle.len()
+    let last = needle[n - 1]
+    if n == 1 { return search_bytes_hit(text, last, search_other(last)) }
+    for i in 1..n {
+        if search_reads(text, 0, needle[i..n]) { return true }
+    }
+    if text.len() < n { return false }
+    // The places where the first and the last character of the needle fit, sixteen at a time.
+    let places = text.len() - n + 1
+    let a = std.simd.u8x16.splat(needle[0])
+    let b = std.simd.u8x16.splat(search_other(needle[0]))
+    let c = std.simd.u8x16.splat(last)
+    let d = std.simd.u8x16.splat(search_other(last))
+    let at: u64 = 0
+    while at + 16 <= places {
+        let front = std.simd.u8x16.load(text, at)
+        let back = std.simd.u8x16.load(text, at + n - 1)
+        let fits = (((front == a) | (front == b)) & ((back == c) | (back == d))).bitmask()
+        while fits != 0 {
+            if search_reads(text, at + fits.trailing_zeros().to_u64(), needle) { return true }
+            fits &= fits - 1
+        }
+        at += 16
+        // The last places are looked at together with some that were.
+        if at < places && at + 16 > places && places >= 16 { at = places - 16 }
+    }
+    while at < places {
+        if search_reads(text, at, needle) { return true }
+        at += 1
+    }
+    false
+}
+
+/// Whether some cell holds `a` or `b` as its scalar, or holds a cluster (which may hold any scalar).
+priv fn search_cells_hit(cells: [u64], a: u8, b: u8) -> bool {
+    for i in 0..cells.len() {
+        let cell = cells[i]
+        if cell & CELL_TAG == TAG_CLUSTER { return true }
+        let payload = cell & CELL_PAYLOAD
+        if payload == a.to_u64() || payload == b.to_u64() { return true }
+    }
+    false
+}
+
+/// Whether a match of `needle` may end in row `index`, counted from the oldest kept row. False is
+/// certain; true may be a false alarm, which the generator then rules out.
+priv fn search_row_hit(t: Terminal, index: u64, needle: [u8]) -> bool {
+    let last = needle[needle.len() - 1]
+    let line = history_line(t.screen.history, index)
+    let at = line & ROW_OFFSET
+    let used = row_used(line)
+    if line & ROW_STORED == 0 { return search_cells_hit(std.buf.slice(t.screen.cells, at, at + used), last, search_other(last)) }
+    let page = history_page(t.screen.history, index)
+    if line & ROW_RAW != 0 { return search_cells_hit(std.buf.slice(page.words, at, at + used), last, search_other(last)) }
+    if line & ROW_RUNS != 0 {
+        let head = page.words.get(at)
+        let text = std.buf.slice(page.text, head & ROW_OFFSET, (head & ROW_OFFSET) + used)
+        for run in std.buf.slice(page.words, at + 1, at + 1 + (head >> 32)) {
+            // The bytes of blanks with a color hold the color.
+            if run & TAG_BG_PALETTE != 0 { return search_bytes_hit(text, last, search_other(last)) }
+        }
+        return search_text_hit(text, needle)
+    }
+    search_text_hit(std.buf.slice(page.text, at, at + used), needle)
+}

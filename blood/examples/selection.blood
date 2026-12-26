@@ -1,0 +1,36 @@
+/// Search, word and line selection, the columns to highlight, and copying the selected text.
+namespace tsvt_examples.selection
+
+/// The text under a selection. Rows of one wrapped line are joined.
+fn selected_text(t: tsvt.Terminal, sel: tsvt.Selection) -> str {
+    let out = std.bytes.Bytes.new()
+    t.format(tsvt.FormatOptions { selection: .Some(sel), unwrap: true }, mut out)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Finds two matches of "alpha", selects the word under the second one and the whole second line, and
+/// asks for the columns of that line to draw as selected.
+pub fn selection_report() -> str {
+    let t = tsvt.Terminal.new(tsvt.Config { cols: 20, rows: 3 })
+    t.write(std.bytes.of_str("alpha beta\r\ngamma delta\r\nalpha"))
+    let search = tsvt.Search.new(b"alpha")
+    search.update(t)
+    let out = std.bytes.Bytes.new()
+    out.push_str("matches: ${search.count()}\n")
+    let .Some(m) = search.get(1) else { return "no match" }
+    let first = t.first_row()
+    out.push_str("second match: ${m.start.row - first},${m.start.x} to ${m.end.row - first},${m.end.x}\n")
+    let at = tsvt.Point { row: m.start.row, x: m.start.x + 1 }
+    let .Some(word) = t.select_word(at, tsvt.DEFAULT_WORD_BOUNDARIES) else { return "no word" }
+    out.push_str("word: ${selected_text(t, word)}\n")
+    let .Some(line) = t.select_line(tsvt.Point { row: first + 1, x: 0 }, true) else { return "no line" }
+    out.push_str("line: ${selected_text(t, line)}\n")
+    let .Some(span) = t.selection_columns(line, first + 1) else { return "nothing to highlight" }
+    out.push_str("highlight: columns ${span.first} to ${span.last}\n")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(std.bytes.of_str(selection_report()))?
+    0
+}

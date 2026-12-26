@@ -1,0 +1,310 @@
+/// Tests of `Terminal.update` and `Frame`: which rows a viewer is told about, several viewers,
+/// scrolling and the Kitty graphics protocol as the terminal answers it.
+namespace tsvt
+
+/// The rows of `frame` that were reported changed, one bit per row.
+priv fn rnd_changed_mask(f: Frame, rows: u64) -> u64 {
+    let mask: u64 = 0
+    for y in 0..rows {
+        if f.row_changed(y) { mask |= 1 << y }
+    }
+    mask
+}
+
+test "the first update of a new frame reports every row as changed" {
+    let t = test_terminal(5, 3, "")
+    let f = Frame.new()
+    assert t.update(mut f) == Damage.All
+    assert rnd_changed_mask(f, 3) == 7
+}
+
+test "an update with nothing new reports nothing" {
+    let t = test_terminal(5, 3, "a")
+    let f = Frame.new()
+    let _ = t.update(mut f)
+    f.drawn()
+    assert t.update(mut f) == Damage.Nothing
+    assert rnd_changed_mask(f, 3) == 0
+}
+
+test "writing to one row reports only that row as changed" {
+    let t = test_terminal(5, 3, "")
+    let f = Frame.new()
+    let _ = t.update(mut f)
+    f.drawn()
+    test_feed(mut t, "\x1b[2;1Hx")
+    assert t.update(mut f) == Damage.Rows
+    assert rnd_changed_mask(f, 3) == 2
+}
+
+test "moving the cursor alone is not reported as damage" {
+    let t = test_terminal(5, 3, "a")
+    let f = Frame.new()
+    let _ = t.update(mut f)
+    f.drawn()
+    test_feed(mut t, "\x1b[3;3H")
+    assert t.update(mut f) == Damage.Nothing
+}
+
+test "two frames follow the same terminal at their own pace" {
+    let t = test_terminal(5, 3, "")
+    let a = Frame.new()
+    let b = Frame.new()
+    let _ = t.update(mut a)
+    a.drawn()
+    let _ = t.update(mut b)
+    b.drawn()
+    test_feed(mut t, "\x1b[1;1Hx")
+    let _ = t.update(mut a)
+    test_feed(mut t, "\x1b[3;1Hy")
+    let _ = t.update(mut b)
+    assert rnd_changed_mask(a, 3) == 1
+    assert rnd_changed_mask(b, 3) == 5
+}
+
+test "a row that only scrolled keeps its revision" {
+    let t = test_terminal(5, 3, "a\r\nb\r\nc")
+    let f = Frame.new()
+    let _ = t.update(mut f)
+    f.drawn()
+    let before = f.row_revision(1)
+    test_feed(mut t, "\r\nd")
+    let _ = t.update(mut f)
+    f.drawn()
+    assert f.row_revision(0) == before
+}
+
+test "damage adds up until the viewer has drawn it" {
+    let t = test_terminal(5, 3, "")
+    let f = Frame.new()
+    let _ = t.update(mut f)
+    f.drawn()
+    test_feed(mut t, "\x1b[1;1Hx")
+    let _ = t.update(mut f)
+    test_feed(mut t, "\x1b[3;1Hy")
+    assert t.update(mut f) == Damage.Rows
+    assert rnd_changed_mask(f, 3) == 5
+    f.drawn()
+    assert t.update(mut f) == Damage.Nothing
+}
+
+test "a frame tells rows that moved from rows that were written" {
+    let t = test_terminal(5, 3, "a\r\nb\r\nc")
+    let f = Frame.new()
+    let _ = t.update(mut f)
+    f.drawn()
+    test_feed(mut t, "\x1b[1;1Hx")
+    let _ = t.update(mut f)
+    assert !f.rows_moved()
+    f.drawn()
+    test_feed(mut t, "\x1b[3;1H\n")
+    let _ = t.update(mut f)
+    assert f.rows_moved()
+}
+
+test "a row whose flags change is reported" {
+    let t = test_terminal(2, 3, "ab")
+    let f = Frame.new()
+    let _ = t.update(mut f)
+    f.drawn()
+    test_feed(mut t, "c")
+    assert t.update(mut f) == Damage.Rows
+    assert t.row_flags(0) == ROW_WRAP && f.row_changed(0) && f.row_changed(1)
+    f.drawn()
+    // The row above no longer goes on in this one.
+    test_feed(mut t, "\x1b[1;1H\x1b[K")
+    assert t.update(mut f) == Damage.Rows
+    assert t.row_flags(1) == 0 && f.row_changed(1)
+    f.drawn()
+    test_feed(mut t, "\x1b[3;1H\x1b]133;P\x07")
+    assert t.update(mut f) == Damage.Rows
+    assert t.row_flags(2) == ROW_PROMPT && f.row_changed(2) && !f.row_changed(1)
+    f.drawn()
+    // The row is empty already, but it loses its mark.
+    test_feed(mut t, "\x1b[1;1H\x1b[J")
+    assert t.update(mut f) == Damage.Rows
+    assert t.row_flags(2) == 0 && f.row_changed(2) && !f.row_changed(0)
+}
+
+test "a marked row is drawn again although its content is the same" {
+    let t = test_terminal(5, 3, "a")
+    let f = Frame.new()
+    let _ = t.update(mut f)
+    f.drawn()
+    f.mark(1)
+    assert t.update(mut f) == Damage.Rows
+    assert rnd_changed_mask(f, 3) == 2
+}
+
+test "a row beyond those of the frame has to be drawn, and marking it changes nothing" {
+    let t = test_terminal(4, 2, "ab")
+    let f = Frame.new()
+    f.mark(0)
+    assert f.row_changed(0) && f.row_revision(0) == 0
+    let _ = t.update(mut f)
+    f.drawn()
+    t.resize(4, 5)
+    f.mark(4)
+    assert !f.row_changed(1) && f.row_changed(4) && f.row_revision(4) == 0
+}
+
+test "a resize reports everything as changed" {
+    let t = test_terminal(5, 3, "a")
+    let f = Frame.new()
+    let _ = t.update(mut f)
+    f.drawn()
+    t.resize(6, 3)
+    assert t.update(mut f) == Damage.All
+}
+
+/// The revisions of the first three rows after an update that changed the look of all of them, and
+/// asserts that none of them is one of `before`.
+priv fn render_test_renewed(mut t: Terminal, mut f: Frame, before: [u64; 3]) -> [u64; 3] {
+    assert t.update(mut f) == Damage.All
+    assert !f.rows_moved()
+    let now = [f.row_revision(0), f.row_revision(1), f.row_revision(2)]
+    for y in 0..3 { assert now[y] != before[0] && now[y] != before[1] && now[y] != before[2] }
+    f.drawn()
+    now
+}
+
+test "rows get new revisions when only their colors change" {
+    let t = test_terminal(5, 3, "a\r\nb\r\nc")
+    let f = Frame.new()
+    let seen = render_test_renewed(mut t, mut f, [0, 0, 0])
+    t.set_default_color(ColorSlot.Background, Rgb { r: 1, g: 2, b: 3 })
+    seen = render_test_renewed(mut t, mut f, seen)
+    for change in ["\x1b]11;#ffffff\x07", "\x1b]4;1;#ffffff\x07", "\x1b]104\x07", "\x1b[?5h", "\x1b[?5l"] {
+        test_feed(mut t, change)
+        seen = render_test_renewed(mut t, mut f, seen)
+    }
+    t.resize(6, 3)
+    seen = render_test_renewed(mut t, mut f, seen)
+    test_feed(mut t, "\x1b[?1049h")
+    let _ = render_test_renewed(mut t, mut f, seen)
+    test_feed(mut t, "\x1b]11;#000000\x07")
+    assert t.update(mut f) == Damage.All
+    test_feed(mut t, "\x1b[?1049l")
+    let _ = render_test_renewed(mut t, mut f, seen)
+}
+
+test "a second viewer leaves the revisions as they are" {
+    let t = test_terminal(5, 3, "a\r\nb\r\nc")
+    let first = Frame.new()
+    let seen = render_test_renewed(mut t, mut first, [0, 0, 0])
+    let second = Frame.new()
+    assert t.update(mut second) == Damage.All
+    assert second.row_revision(0) == seen[0] && second.row_revision(2) == seen[2]
+    assert t.update(mut first) == Damage.Nothing
+}
+
+test "a change of a default color reports everything as changed" {
+    let t = test_terminal(5, 3, "a")
+    let f = Frame.new()
+    let _ = t.update(mut f)
+    f.drawn()
+    t.set_default_color(ColorSlot.Background, Rgb { r: 1, g: 2, b: 3 })
+    assert t.update(mut f) == Damage.All
+}
+
+test "Kitty transmit and display is answered OK with the image id" {
+    let t = test_terminal(20, 5, "\x1b_Ga=T,f=24,s=1,v=1,i=7;////\x1b\\")
+    assert test_replies(mut t) == "\x1b_Gi=7;OK\x1b\\"
+}
+
+test "Kitty transmit without display leaves the cursor where it was" {
+    let t = test_terminal(20, 5, "\x1b_Ga=t,f=24,s=1,v=1,i=7;////\x1b\\")
+    assert test_replies(mut t) == "\x1b_Gi=7;OK\x1b\\"
+    assert t.cursor().x == 0 && t.cursor().y == 0
+}
+
+test "Kitty query is answered OK and places nothing" {
+    let t = test_terminal(20, 5, "\x1b_Ga=q,f=24,s=1,v=1,i=9;////\x1b\\")
+    assert test_replies(mut t) == "\x1b_Gi=9;OK\x1b\\"
+    assert t.cursor().x == 0 && t.cursor().y == 0
+}
+
+test "a displayed Kitty image moves the cursor past its last column" {
+    let t = test_terminal(20, 5, "\x1b_Ga=T,f=24,s=1,v=1,c=2,r=1,i=1;////\x1b\\")
+    assert t.cursor().x == 2 && t.cursor().y == 0
+}
+
+test "a displayed Kitty image with C=1 leaves the cursor where it was" {
+    let t = test_terminal(20, 5, "\x1b_Ga=T,f=24,s=1,v=1,c=2,r=1,C=1,i=1;////\x1b\\")
+    assert t.cursor().x == 0 && t.cursor().y == 0
+}
+
+test "Kitty graphics are off when the config gives them no memory" {
+    let t = Terminal.new(Config { cols: 20, rows: 5, graphics_bytes: 0 })
+    test_feed(mut t, "\x1b_Ga=T,f=24,s=1,v=1,i=7;////\x1b\\")
+    assert test_replies(mut t) == ""
+    assert t.cursor().x == 0 && t.cursor().y == 0
+}
+
+test "switching between the screens draws everything again" {
+    let t = test_terminal(4, 2, "ab")
+    let f = Frame.new()
+    let _ = t.update(mut f)
+    f.drawn()
+    test_feed(mut t, "\x1b[?1049h")
+    assert t.update(mut f) == Damage.All
+    f.drawn()
+    assert t.update(mut f) == Damage.Nothing
+    test_feed(mut t, "\x1b[?1049l")
+    assert t.update(mut f) == Damage.All
+}
+
+/// The runs of row `index` with their colors, as in `3:1/- 5:-/66051`.
+priv fn render_test_runs(t: Terminal, index: u64) -> str {
+    let row = Row.new()
+    assert t.read_row(index, mut row)
+    let out = std.bytes.Bytes.new()
+    for run in std.buf.view_of(row.runs) {
+        let style = t.run_style(row, run)
+        if out.len() != 0 { out.push_byte(' ') }
+        out.push_str("${run.end}:${render_test_color(style.fg)}/${render_test_color(style.bg)}")
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn render_test_color(color: u32) -> str {
+    if color == COLOR_NONE { return "-" }
+    "${color & 0xFF_FFFF}"
+}
+
+test "a copied row comes with the runs of cells that look the same" {
+    let t = test_terminal(30, 4, "plain\r\n\x1b[31mred\x1b[mplain\x1b[38;2;1;2;3;44mmore\r\n\x1b[mab\x1b[42m\x1b[K")
+    assert render_test_runs(t, 0) == "5:-/-"
+    assert render_test_runs(t, 1) == "3:1/- 8:-/- 12:66051/4"
+    assert render_test_runs(t, 2) == "2:-/- 30:-/2"
+    assert render_test_runs(t, 3) == ""
+}
+
+test "runs are the same however long the stretches are and wherever the row is kept" {
+    let t = test_terminal(40, 2, "\x1b[32m0123456789012345\x1b[33mx\x1b[32m0123456789\x1b[Hy")
+    assert render_test_runs(t, 0) == "16:2/- 17:3/- 27:2/-"
+    test_feed(mut t, "\r\n\n\n")
+    assert t.scrollback_rows() == 2
+    assert render_test_runs(t, 0) == "16:2/- 17:3/- 27:2/-"
+}
+
+test "a copied row tells whether one of its characters has marks" {
+    let t = test_terminal(10, 3, "\x1b[48;2;1;2;3m\x1b[K\r\na\u{301}b\r\nab")
+    let row = Row.new()
+    assert t.read_row(0, mut row) && !row.marks
+    assert t.read_row(1, mut row) && row.marks
+    assert t.read_row(2, mut row) && !row.marks
+}
+
+test "runs end where the look of the cells changes, in any column" {
+    for at in 1..70u64 {
+        for more in 1..4u64 {
+            let t = Terminal.new(Config { cols: 80, rows: 2 })
+            let text = test_repeat("x", at)
+            let styled = test_repeat("y", more)
+            // The mark keeps the row from being stored as text or runs.
+            test_feed(mut t, "$text\x1b[31m$styled\x1b[mzz\u{301}\x1b[44m\x1b[K")
+            assert render_test_runs(t, 0) == "$at:-/- ${at + more}:1/- ${at + more + 2}:-/- 80:-/4"
+        }
+    }
+}

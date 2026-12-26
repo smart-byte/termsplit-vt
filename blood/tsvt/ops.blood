@@ -1,0 +1,796 @@
+/// Cursor movement, scrolling, erasing and editing.
+///
+/// Row flags follow what is adjacent: a soft wrap ends where an edit separates two rows, and a wide
+/// character, its tail and the spacer head on the row above are erased or detached together.
+namespace tsvt
+
+@inline(always)
+priv fn pen_blank(t: Terminal) -> u64 { blank_cell(pen_background(t.screen.pen)) }
+
+@inline(always)
+@overflow(wrap)
+priv fn has_side_margins(t: Terminal) -> bool { t.left != 0 || t.right + 1 != t.cols }
+
+@inline
+priv fn cursor_in_scroll_area(t: Terminal) -> bool {
+    t.screen.y >= t.top && t.screen.y <= t.bottom && t.screen.x >= t.left && t.screen.x <= t.right
+}
+
+/// Column the cursor returns to: the left margin, unless it is already left of it.
+@inline(always)
+priv fn left_limit(t: Terminal) -> u64 { if t.screen.x < t.left { 0 } else { t.left } }
+
+@inline
+priv fn carriage_return(mut t: Terminal) {
+    t.screen.pending_wrap = false
+    t.screen.x = if t.modes & MODE_ORIGIN != 0 { t.left } else { left_limit(t) }
+}
+
+@overflow(wrap)
+priv fn cursor_up(mut t: Terminal, count: u64) {
+    let y = t.screen.y
+    let limit: u64 = if y >= t.top { t.top } else { 0 }
+    t.screen.y = y - std.num.min(y - limit, std.num.max(count, 1))
+    t.screen.pending_wrap = false
+}
+
+@overflow(wrap)
+priv fn cursor_down(mut t: Terminal, count: u64) {
+    let y = t.screen.y
+    let limit = if y <= t.bottom { t.bottom } else { t.rows - 1 }
+    t.screen.y = y + std.num.min(limit - y, std.num.max(count, 1))
+    t.screen.pending_wrap = false
+}
+
+@overflow(wrap)
+priv fn cursor_right(mut t: Terminal, count: u64) {
+    let x = t.screen.x
+    let limit = if x <= t.right { t.right } else { t.cols - 1 }
+    t.screen.x = x + std.num.min(limit - x, std.num.max(count, 1))
+    t.screen.pending_wrap = false
+}
+
+@overflow(wrap)
+priv fn cursor_left(mut t: Terminal, count: u64) {
+    let x = t.screen.x
+    if t.modes & MODE_WRAPAROUND != 0 && t.modes & (MODE_REVERSE_WRAP | MODE_REVERSE_WRAP_EXTENDED) != 0 {
+        cursor_left_wrapping(mut t, std.num.max(count, 1))
+        return
+    }
+    t.screen.x = x - std.num.min(x - left_limit(t), std.num.max(count, 1))
+    t.screen.pending_wrap = false
+}
+
+/// Backspace across soft wraps (modes 45 and 1045). A pending wrap counts as one step.
+@overflow(wrap)
+priv fn cursor_left_wrapping(mut t: Terminal, count: u64) {
+    let extended = t.modes & MODE_REVERSE_WRAP_EXTENDED != 0
+    let rest = count
+    if t.screen.pending_wrap {
+        rest -= 1
+        t.screen.pending_wrap = false
+        if rest == 0 { return }
+    }
+    let edge = left_limit(t)
+    if t.screen.x == edge && !extended && t.screen.y <= t.top {
+        t.screen.x = edge
+        t.screen.y = t.top
+        return
+    }
+    loop {
+        let step = std.num.min(t.screen.x - edge, rest)
+        rest -= step
+        t.screen.x -= step
+        if rest == 0 { return }
+        if t.screen.y == t.top {
+            if !extended { return }
+            t.screen.y = t.bottom
+        } else {
+            if t.screen.y == 0 { return }
+            if !extended && line_at(t.screen, t.screen.y - 1) & ROW_WRAP == 0 { return }
+            t.screen.y -= 1
+        }
+        t.screen.x = t.right
+        rest -= 1
+    }
+}
+
+/// Moves to a 1-based position. In origin mode it counts from, and stays inside, the margins.
+@inline(always)
+@overflow(wrap)
+priv fn cursor_goto(mut t: Terminal, row: u64, col: u64) {
+    t.screen.pending_wrap = false
+    let y: u64 = if row == 0 { 0 } else { row - 1 }
+    let x: u64 = if col == 0 { 0 } else { col - 1 }
+    if t.modes & MODE_ORIGIN == 0 {
+        t.screen.y = std.num.min(y, t.rows - 1)
+        t.screen.x = std.num.min(x, t.cols - 1)
+    } else {
+        t.screen.y = t.top + std.num.min(y, t.bottom - t.top)
+        t.screen.x = t.left + std.num.min(x, t.right - t.left)
+    }
+}
+
+/// The cursor column as `cursor_goto` counts it.
+@overflow(wrap)
+priv fn cursor_col(t: Terminal) -> u64 {
+    if t.modes & MODE_ORIGIN == 0 { return t.screen.x + 1 }
+    if t.screen.x < t.left { 1 } else { t.screen.x - t.left + 1 }
+}
+
+@overflow(wrap)
+priv fn cursor_row(t: Terminal) -> u64 {
+    if t.modes & MODE_ORIGIN == 0 { return t.screen.y + 1 }
+    if t.screen.y < t.top { 1 } else { t.screen.y - t.top + 1 }
+}
+
+@overflow(wrap)
+priv fn margins_reset(mut t: Terminal) {
+    t.top = 0
+    t.bottom = t.rows - 1
+    t.left = 0
+    t.right = t.cols - 1
+    print_flag(mut t, PRINT_MARGINS, false)
+}
+
+/// DECSTBM; zero means the default edge.
+@overflow(wrap)
+priv fn margins_vertical(mut t: Terminal, top: u64, bottom: u64) {
+    let first = std.num.max(top, 1)
+    let last = std.num.min(t.rows, if bottom == 0 { t.rows } else { bottom })
+    if first >= last { return }
+    t.top = first - 1
+    t.bottom = last - 1
+    cursor_goto(mut t, 1, 1)
+}
+
+/// DECSLRM; ignored unless mode 69 is on.
+@overflow(wrap)
+priv fn margins_horizontal(mut t: Terminal, left: u64, right: u64) {
+    if t.modes & MODE_SIDE_MARGINS == 0 { return }
+    let first = std.num.max(left, 1)
+    let last = std.num.min(t.cols, if right == 0 { t.cols } else { right })
+    if first >= last { return }
+    t.left = first - 1
+    t.right = last - 1
+    print_flag(mut t, PRINT_MARGINS, has_side_margins(t))
+    cursor_goto(mut t, 1, 1)
+}
+
+/// Moves down one line, scrolling at the bottom margin.
+@inline
+priv fn line_feed(mut t: Terminal) {
+    row_next(mut t)
+    if t.screen.marks & CELL_SEMANTIC != 0 { semantic_next_row(mut t) }
+}
+
+/// Moves the cursor down by one row, scrolling at the bottom margin.
+@inline
+@overflow(wrap)
+priv fn row_next(mut t: Terminal) {
+    let y = t.screen.y
+    t.screen.pending_wrap = false
+    if y == t.bottom {
+        if t.screen.x >= t.left && t.screen.x <= t.right { scroll_up_one(mut t) }
+    } else if y + 1 < t.rows {
+        t.screen.y = y + 1
+    }
+}
+
+/// Input that ends at the end of the line turns into output on the next row; a prompt continues.
+priv fn semantic_next_row(mut t: Terminal) {
+    if t.screen.clear_eol {
+        t.screen.clear_eol = false
+        marks_set(mut t, t.screen.marks & ~CELL_SEMANTIC)
+    } else {
+        prompt_continues(mut t)
+    }
+}
+
+/// Marks the cursor row as one that a prompt goes on in.
+priv fn prompt_continues(mut t: Terminal) {
+    line_unmark(mut t.screen, t.screen.y, ROW_PROMPT_MASK)
+    line_mark(mut t.screen, t.screen.y, ROW_PROMPT_CONT)
+}
+
+priv fn reverse_index(mut t: Terminal) {
+    if t.screen.y == t.top && t.screen.x >= t.left && t.screen.x <= t.right {
+        scroll_down(mut t, 1)
+    } else {
+        cursor_up(mut t, 1)
+    }
+}
+
+/// Scrolls the margins up by one row, keeping the cursor.
+@overflow(wrap)
+priv fn scroll_up_one(mut t: Terminal) {
+    if has_side_margins(t) {
+        scroll_up(mut t, 1)
+        return
+    }
+    let blank = pen_blank(t)
+    if t.top != 0 {
+        if has_graphics(t) { graphics_scroll(mut t, -1, 0) }
+        lines_scroll(mut t, t.top, t.bottom, blank)
+        scroll_ends_lines(mut t, 1)
+        return
+    }
+    if t.bottom + 1 != t.rows && has_graphics(t) { graphics_scroll(mut t, -1, 1) }
+    screen_advance(mut t, t.bottom, blank)
+    if t.bottom + 1 != t.rows { scroll_ends_lines(mut t, 1) }
+}
+
+/// The margins scrolled up by `count` rows. A line that crossed one of them lost its middle, so its parts
+/// are lines of their own.
+@overflow(wrap)
+priv fn scroll_ends_lines(mut t: Terminal, count: u64) {
+    if t.top != 0 {
+        wrap_end_above(mut t, t.top)
+        line_unmark(mut t.screen, t.top, ROW_CONTINUED)
+    }
+    if t.bottom + 1 < t.rows && line_at(t.screen, t.bottom + 1) & ROW_CONTINUED != 0 {
+        wrap_end_above(mut t, t.bottom + 1 - count)
+        line_unmark(mut t.screen, t.bottom + 1, ROW_CONTINUED)
+    }
+}
+
+/// `lines_make_room` for the screen. That can drop scrollback, and with it the images of its rows.
+@cold
+priv fn screen_make_room(mut t: Terminal, count: u64) {
+    lines_make_room(mut t.screen.history, mut t.screen.cells, t.rows, count)
+    if has_graphics(t) { graphics_prune(mut t) }
+}
+
+/// The first row leaves the screen, and row `bottom` becomes a new one filled with `blank`. Rows under
+/// it stay.
+@overflow(wrap)
+priv fn screen_advance(mut t: Terminal, bottom: u64, blank: u64) {
+    if t.screen.history.base + t.rows == t.screen.history.page.lines.len() { screen_make_room(mut t, 1) }
+    let first = t.screen.history.base
+    let at = first + bottom + 1
+    if at != first + t.rows { lines_move(mut t.screen, at + 1, at, first + t.rows - at) }
+    t.screen.history.page.lines.set(at, ROW_FRESH)
+    t.screen.history.base = first + 1
+    t.screen.scrolled += 1
+    if t.screen.history.page.lines.get(first) & ROW_TEXT == 0 { row_leave(mut t, first) }
+    if blank != 0 {
+        let line = row_blank(mut t.screen, blank)
+        t.screen.history.page.lines.set(at, line)
+    }
+}
+
+/// The row whose header is `index`, which is not one of plain characters, left the screen. If it is
+/// kept, the page stores it from now on.
+@inline(never)
+@overflow(wrap)
+priv fn row_leave(mut t: Terminal, index: u64) {
+    let line = t.screen.history.page.lines.get(index)
+    let at = line & ROW_OFFSET
+    let left = ROW_FRESH
+    if t.screen.history.row_limit != 0 {
+        if line & ROW_RUNS != 0 {
+            runs_adopt(mut t.screen.history, line, t.styles.items)
+            return
+        }
+        left = row_pack(mut t.screen.history, t.rows, line, std.buf.slice(t.screen.cells, at, at + row_used(line)), t.styles.items)
+    }
+    t.screen.history.page.lines.set(index, left)
+    if line & ROW_RUNS == 0 { slot_free(mut t.screen, at) }
+}
+
+/// Scrolls rows `top..=bottom` up by one; the row at the bottom becomes empty.
+@overflow(wrap)
+priv fn lines_scroll(mut t: Terminal, top: u64, bottom: u64, blank: u64) {
+    let first = t.screen.history.base + top
+    let last = t.screen.history.base + bottom
+    let line = t.screen.history.page.lines.get(first)
+    lines_move(mut t.screen, first, first + 1, last - first)
+    let fresh = row_recycle(mut t.screen, line, blank)
+    t.screen.history.page.lines.set(last, fresh)
+}
+
+/// Whether rows that leave the top of the screen are kept.
+@inline
+priv fn keeps_history(t: Terminal) -> bool { t.screen.history.row_limit != 0 }
+
+/// SU: scrolls the margins up. From the top row on, the rows go to history.
+@overflow(wrap)
+priv fn scroll_up(mut t: Terminal, count: u64) {
+    let height = t.bottom - t.top + 1
+    if t.top == 0 && !has_side_margins(t) && (keeps_history(t) || t.bottom + 1 == t.rows) {
+        let rows = std.num.min(count, height)
+        if t.bottom + 1 != t.rows && has_graphics(t) { graphics_scroll(mut t, -(rows.to_i64()), rows) }
+        let blank = pen_blank(t)
+        for _ in 0..rows { screen_advance(mut t, t.bottom, blank) }
+        if t.bottom + 1 != t.rows { scroll_ends_lines(mut t, rows) }
+        return
+    }
+    if has_graphics(t) { graphics_scroll(mut t, -(std.num.min(count, height).to_i64()), 0) }
+    let x = t.screen.x
+    let y = t.screen.y
+    let pending = t.screen.pending_wrap
+    t.screen.x = t.left
+    t.screen.y = t.top
+    delete_lines(mut t, count)
+    t.screen.x = x
+    t.screen.y = y
+    t.screen.pending_wrap = pending
+}
+
+/// SD: scrolls the margins down, keeping the cursor.
+@overflow(wrap)
+priv fn scroll_down(mut t: Terminal, count: u64) {
+    if has_graphics(t) { graphics_scroll(mut t, std.num.min(count, t.bottom - t.top + 1).to_i64(), 0) }
+    let x = t.screen.x
+    let y = t.screen.y
+    let pending = t.screen.pending_wrap
+    t.screen.x = t.left
+    t.screen.y = t.top
+    insert_lines(mut t, count)
+    t.screen.x = x
+    t.screen.y = y
+    t.screen.pending_wrap = pending
+}
+
+@overflow(wrap)
+priv fn insert_lines(mut t: Terminal, count: u64) {
+    if count == 0 || !cursor_in_scroll_area(t) { return }
+    let blank = pen_blank(t)
+    let y = t.screen.y
+    let height = t.bottom - y + 1
+    let n = std.num.min(count, height)
+    t.screen.x = t.left
+    t.screen.pending_wrap = false
+    if has_side_margins(t) {
+        for i in y..t.bottom + 1 { row_prepare_partial_move(mut t, i) }
+        let row = t.bottom
+        for _ in 0..height - n {
+            row_move_partial(mut t, row - n, row)
+            row -= 1
+        }
+        for i in y..y + n { row_erase(mut t.screen, i, t.left, t.right + 1, blank) }
+        return
+    }
+    lines_rotate_up(mut t.screen, y, t.bottom, height - n)
+    for i in y..y + n { row_clear(mut t, i, blank) }
+    wrap_end_above(mut t, y)
+    if n < height { line_unmark(mut t.screen, y + n, ROW_CONTINUED) }
+    row_wrap_clear(mut t.screen, t.cols, t.bottom)
+    if t.bottom + 1 < t.rows { line_unmark(mut t.screen, t.bottom + 1, ROW_CONTINUED) }
+}
+
+@overflow(wrap)
+priv fn delete_lines(mut t: Terminal, count: u64) {
+    if count == 0 || !cursor_in_scroll_area(t) { return }
+    let blank = pen_blank(t)
+    let y = t.screen.y
+    let height = t.bottom - y + 1
+    let n = std.num.min(count, height)
+    t.screen.x = t.left
+    t.screen.pending_wrap = false
+    if has_side_margins(t) {
+        for i in y..t.bottom + 1 { row_prepare_partial_move(mut t, i) }
+        for i in y..t.bottom + 1 - n { row_move_partial(mut t, i + n, i) }
+        for i in t.bottom + 1 - n..t.bottom + 1 { row_erase(mut t.screen, i, t.left, t.right + 1, blank) }
+        return
+    }
+    lines_rotate_up(mut t.screen, y, t.bottom, n)
+    for i in t.bottom + 1 - n..t.bottom + 1 { row_clear(mut t, i, blank) }
+    wrap_end_above(mut t, y)
+    line_unmark(mut t.screen, y, ROW_CONTINUED)
+    if n < height { row_wrap_clear(mut t.screen, t.cols, t.bottom - n) }
+    if t.bottom + 1 < t.rows { line_unmark(mut t.screen, t.bottom + 1, ROW_CONTINUED) }
+}
+
+/// Empties row `y` and resets its flags.
+@inline
+priv fn row_clear(mut t: Terminal, y: u64, blank: u64) {
+    let line = line_at(t.screen, y)
+    let fresh = row_recycle(mut t.screen, line, blank)
+    line_set(mut t.screen, y, fresh)
+}
+
+/// Columns `left..=right` of row `y` are about to move without the rest of the row: characters
+/// that straddle a margin lose their text, and a spacer head that loses its character is dropped.
+@overflow(wrap)
+priv fn row_prepare_partial_move(mut t: Terminal, y: u64) {
+    let line = line_at(t.screen, y)
+    if line & ROW_WIDE == 0 { return }
+    let at = line & ROW_OFFSET
+    if t.right + 1 == t.cols || t.left < 2 { spacer_head_clear(mut t.screen, t.cols, y) }
+    if cell_at(t.screen, t.left, y) & CELL_WIDTH == WIDTH_TAIL && t.left > 0 {
+        cell_drop_text(mut t.screen, at + t.left - 1)
+        cell_make_narrow(mut t.screen, at + t.left)
+    }
+    if cell_at(t.screen, t.right, y) & CELL_WIDTH == WIDTH_WIDE && t.right + 1 < t.cols {
+        cell_drop_text(mut t.screen, at + t.right)
+        cell_make_narrow(mut t.screen, at + t.right + 1)
+    }
+    line_mark(mut t.screen, y, ROW_DIRTY)
+}
+
+priv fn cell_make_narrow(mut s: Screen, at: u64) { s.cells.set(at, s.cells.get(at) & ~CELL_WIDTH) }
+
+/// A cell with text becomes a narrow empty cell in the same style.
+priv fn cell_drop_text(mut s: Screen, at: u64) {
+    s.cells.set(at, s.cells.get(at) & ~(CELL_PAYLOAD | CELL_TAG | CELL_WIDTH))
+}
+
+/// Moves columns `left..=right` from row `from` to row `to`, leaving them empty in `from`.
+@overflow(wrap)
+priv fn row_move_partial(mut t: Terminal, from: u64, to: u64) {
+    let source = row_open(mut t.screen, from)
+    let end = t.right + 1
+    let used = std.num.min(row_used(source), end)
+    let target = if used > t.left { row_extend(mut t.screen, to, t.left) } else { row_open(mut t.screen, to) }
+    let source_at = source & ROW_OFFSET
+    let target_at = target & ROW_OFFSET
+    if used > t.left { t.screen.cells.copy_within(target_at + t.left, source_at + t.left, used - t.left) }
+    let start = std.num.max(used, t.left)
+    let stale = std.num.min(row_used(target), end)
+    if stale > start { cells_fill(mut t.screen.cells, target_at + start, stale - start, 0) }
+    let prompt = std.num.max(row_prompt_rank(source), row_prompt_rank(target))
+    let flags = (source & (ROW_WIDE | ROW_PLACEHOLDER)) | row_prompt_from_rank(prompt) | ROW_DIRTY
+    let line = (target & ~ROW_PROMPT_MASK) | flags
+    line_set(mut t.screen, to, if used > t.left { row_reach(line, used) } else { line })
+    row_erase(mut t.screen, from, t.left, end, 0)
+}
+
+/// Orders prompt marks so that a prompt start beats a continuation, which beats none.
+@inline
+priv fn row_prompt_rank(line: u64) -> u64 {
+    if line & ROW_PROMPT != 0 { 2 } else if line & ROW_PROMPT_CONT != 0 { 1 } else { 0 }
+}
+
+@inline
+priv fn row_prompt_from_rank(rank: u64) -> u64 {
+    if rank == 2 { ROW_PROMPT } else if rank == 1 { ROW_PROMPT_CONT } else { 0 }
+}
+
+/// ICH: inserts blanks at the cursor, pushing cells out at the right margin.
+@overflow(wrap)
+priv fn insert_blanks(mut t: Terminal, count: u64) {
+    t.screen.pending_wrap = false
+    let x = t.screen.x
+    if count == 0 || x < t.left || x > t.right { return }
+    let y = t.screen.y
+    let blank = pen_blank(t)
+    let room = t.right - x + 1
+    let n = std.num.min(count, room)
+    let keep = room - n
+    if line_at(t.screen, y) & ROW_WIDE != 0 {
+        if cell_at(t.screen, x, y) & CELL_WIDTH == WIDTH_TAIL && x > 0 { row_erase(mut t.screen, y, x - 1, x + 1, blank) }
+        if cell_at(t.screen, t.right, y) & CELL_WIDTH == WIDTH_WIDE {
+            row_erase(mut t.screen, y, t.right, std.num.min(t.right + 2, t.cols), blank)
+        }
+        if keep > 0 && cell_at(t.screen, x + keep - 1, y) & CELL_WIDTH == WIDTH_WIDE {
+            row_erase(mut t.screen, y, x + keep - 1, x + keep + 1, blank)
+        }
+    }
+    let line = row_open(mut t.screen, y)
+    let at = (line & ROW_OFFSET) + x
+    if keep > 0 && row_used(line) > x {
+        t.screen.cells.copy_within(at + n, at, keep)
+        let used = std.num.min(row_used(line) + n, std.num.max(t.right + 1, row_used(line)))
+        line_set(mut t.screen, y, row_with_used(line, used) | ROW_DIRTY)
+    }
+    row_erase(mut t.screen, y, x, x + n, blank)
+}
+
+/// DCH: deletes cells at the cursor, pulling the rest of the row left.
+@overflow(wrap)
+priv fn delete_chars(mut t: Terminal, count: u64) {
+    let x = t.screen.x
+    if count == 0 || x < t.left || x > t.right { return }
+    let y = t.screen.y
+    let blank = pen_blank(t)
+    let room = t.right - x + 1
+    let n = std.num.min(count, room)
+    row_split_at(mut t, y, x, blank)
+    row_split_at(mut t, y, x + n, blank)
+    row_split_at(mut t, y, t.right + 1, blank)
+    let line = row_open(mut t.screen, y)
+    let end = std.num.min(row_used(line), t.right + 1)
+    if end > x {
+        let at = (line & ROW_OFFSET) + x
+        let keep = if end > x + n { end - x - n } else { 0 }
+        t.screen.cells.copy_within(at, at + n, keep)
+        row_erase(mut t.screen, y, x + keep, end, 0)
+    }
+    row_erase(mut t.screen, y, t.right + 1 - n, t.right + 1, blank)
+    cursor_wrap_clear(mut t, blank)
+}
+
+/// An edit reached the end of the cursor row, so it no longer continues on the next one.
+@overflow(wrap)
+priv fn cursor_wrap_clear(mut t: Terminal, blank: u64) {
+    t.screen.pending_wrap = false
+    let y = t.screen.y
+    let line = line_at(t.screen, y)
+    if line & ROW_WRAP == 0 { return }
+    line_unmark(mut t.screen, y, ROW_WRAP)
+    if y + 1 < t.rows { line_unmark(mut t.screen, y + 1, ROW_CONTINUED) }
+    if line & ROW_WIDE != 0 && cell_at(t.screen, t.cols - 1, y) & CELL_WIDTH == WIDTH_HEAD {
+        row_erase(mut t.screen, y, t.cols - 1, t.cols, blank)
+    }
+}
+
+priv fn insert_columns(mut t: Terminal, count: u64) {
+    if !cursor_in_scroll_area(t) { return }
+    let y = t.screen.y
+    for row in t.top..t.bottom + 1 {
+        t.screen.y = row
+        insert_blanks(mut t, count)
+    }
+    t.screen.y = y
+}
+
+priv fn delete_columns(mut t: Terminal, count: u64) {
+    if !cursor_in_scroll_area(t) { return }
+    let y = t.screen.y
+    for row in t.top..t.bottom + 1 {
+        t.screen.y = row
+        delete_chars(mut t, count)
+    }
+    t.screen.y = y
+}
+
+/// DECBI: moves left, or shifts the columns right when already at the left margin.
+@overflow(wrap)
+priv fn back_index(mut t: Terminal) {
+    t.screen.pending_wrap = false
+    if t.screen.x == t.left {
+        insert_columns(mut t, 1)
+    } else if t.screen.x > 0 {
+        t.screen.x -= 1
+    }
+}
+
+/// DECFI: moves right, or shifts the columns left when already at the right margin.
+@overflow(wrap)
+priv fn forward_index(mut t: Terminal) {
+    let x = t.screen.x
+    t.screen.pending_wrap = false
+    if x == t.right {
+        t.screen.x = t.left
+        delete_columns(mut t, 1)
+        t.screen.x = x
+    } else if x + 1 < t.cols {
+        t.screen.x = x + 1
+    }
+}
+
+/// ECH: erases cells from the cursor without moving the rest. `protected` spares protected cells.
+@overflow(wrap)
+priv fn erase_chars(mut t: Terminal, count: u64, protected: bool) {
+    let x = t.screen.x
+    let y = t.screen.y
+    let blank = pen_blank(t)
+    let room = t.cols - x
+    let n = std.num.min(room, std.num.max(count, 1))
+    if !protected || cell_at(t.screen, x, y) & CELL_PROTECTED == 0 { row_split_at(mut t, y, x, blank) }
+    if !protected || x + n >= t.cols || cell_at(t.screen, x + n, y) & CELL_PROTECTED == 0 { row_split_at(mut t, y, x + n, blank) }
+    cursor_wrap_clear(mut t, blank)
+    if protected {
+        row_erase_unprotected(mut t.screen, y, x, x + n, blank)
+    } else {
+        row_erase(mut t.screen, y, x, x + n, blank)
+    }
+}
+
+/// EL. `mode` is 0 for the right part, 1 for the left part and 2 for the whole row.
+@overflow(wrap)
+priv fn erase_line(mut t: Terminal, mode: u64, selective: bool) {
+    let y = t.screen.y
+    let blank = pen_blank(t)
+    let from: u64 = 0
+    let to = t.cols
+    if mode == 0 && line_at(t.screen, y) & (ROW_WIDE | ROW_WRAP) == 0 && !selective && t.screen.protection != PROTECT_ISO {
+        t.screen.pending_wrap = false
+        row_erase(mut t.screen, y, t.screen.x, to, blank)
+        return
+    }
+    if mode == 0 {
+        from = t.screen.x
+        if from > 0 && cell_at(t.screen, from, y) & CELL_WIDTH == WIDTH_TAIL { from -= 1 }
+        cursor_wrap_clear(mut t, blank)
+    } else if mode == 1 {
+        let wide = cell_at(t.screen, t.screen.x, y) & CELL_WIDTH == WIDTH_WIDE
+        to = std.num.min(t.screen.x + (if wide { 2 } else { 1 }), t.cols)
+    } else {
+        cursor_wrap_clear(mut t, blank)
+    }
+    t.screen.pending_wrap = false
+    let protected = selective || t.screen.protection == PROTECT_ISO
+    if from == 0 && line_at(t.screen, y) & ROW_WIDE != 0 {
+        let first = cell_at(t.screen, 0, y)
+        if first & CELL_WIDTH == WIDTH_WIDE && !(protected && first & CELL_PROTECTED != 0) { head_erase_above(mut t, y, blank) }
+    }
+    if protected {
+        row_erase_unprotected(mut t.screen, y, from, to, blank)
+    } else {
+        row_erase(mut t.screen, y, from, to, blank)
+    }
+}
+
+/// Erases whole rows `from..to`. Protected cells, when they count, also keep the row flags.
+priv fn erase_rows(mut t: Terminal, from: u64, to: u64, blank: u64, protected: bool) {
+    if from == 0 && to != 0 && !protected { wrap_end_above(mut t, 0) }
+    for y in from..to {
+        let line = line_at(t.screen, y)
+        // Most rows below the cursor of a shell are empty already.
+        if line & ~(ROW_OFFSET | ROW_DIRTY) == ROW_TEXT && blank == 0 { continue }
+        if protected {
+            row_erase_unprotected(mut t.screen, y, 0, t.cols, blank)
+        } else {
+            row_clear(mut t, y, blank)
+            if blank == 0 && row_used(line) == 0 && line & ROW_META == 0 { line_set(mut t.screen, y, ROW_TEXT | (line & ROW_DIRTY)) }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn erase_below(mut t: Terminal, selective: bool) {
+    erase_line(mut t, 0, selective)
+    erase_rows(mut t, t.screen.y + 1, t.rows, pen_blank(t), selective || t.screen.protection == PROTECT_ISO)
+}
+
+priv fn erase_above(mut t: Terminal, selective: bool) {
+    erase_line(mut t, 1, selective)
+    erase_rows(mut t, 0, t.screen.y, pen_blank(t), selective || t.screen.protection == PROTECT_ISO)
+}
+
+/// ED 2. At a shell prompt the screen moves to history first, so clearing keeps the output.
+priv fn erase_screen(mut t: Terminal, selective: bool) {
+    if !t.alternate && t.screen.prompt_seen && t.screen.marks & CELL_SEMANTIC != 0 && last_text_is_prompt(t) {
+        scroll_clear(mut t)
+    }
+    screen_clear(mut t, selective || t.screen.protection == PROTECT_ISO)
+}
+
+/// Erases every row and the images on the screen. `protected` cells stay for ED, but not when a program
+/// leaves or enters the alternate screen or changes the width: the next one must not see them.
+priv fn screen_clear(mut t: Terminal, protected: bool) {
+    erase_rows(mut t, 0, t.rows, pen_blank(t), protected)
+    if t.extras.len() != 0 { graphics_clear_screen(mut t) }
+    t.screen.pending_wrap = false
+}
+
+@overflow(wrap)
+priv fn last_text_is_prompt(t: Terminal) -> bool {
+    let y = t.rows
+    while y > 0 {
+        y -= 1
+        let line = line_at(t.screen, y)
+        if line & ROW_PROMPT_MASK != 0 { return true }
+        for x in 0..row_used(line) {
+            let cell = cell_at(t.screen, x, y)
+            if cell & CELL_TAG == TAG_CLUSTER || (cell & CELL_TAG == 0 && cell & CELL_PAYLOAD != 0) { return false }
+        }
+    }
+    false
+}
+
+/// ED 22: moves every row down to the last non-empty one off the top.
+@overflow(wrap)
+priv fn scroll_clear(mut t: Terminal) {
+    let count = t.rows
+    while count > 0 && row_is_empty(t.screen, count - 1) { count -= 1 }
+    for _ in 0..count { screen_advance(mut t, t.rows - 1, 0) }
+    if t.screen.y < count {
+        t.screen.x = 0
+        t.screen.y = 0
+    } else {
+        t.screen.y -= count
+    }
+    t.screen.pending_wrap = false
+    if t.extras.len() != 0 { graphics_clear_screen(mut t) }
+}
+
+/// Whether the row shows nothing: no text, no background cell and no part of a wide character.
+@overflow(wrap)
+priv fn row_is_empty(s: Screen, y: u64) -> bool {
+    for x in 0..row_used(line_at(s, y)) {
+        if !cell_is_empty(cell_at(s, x, y)) { return false }
+    }
+    true
+}
+
+@inline(always)
+priv fn cell_is_empty(cell: u64) -> bool { cell & (CELL_PAYLOAD | CELL_TAG | CELL_WIDTH) == 0 }
+
+/// DECALN: fills the screen with `E` in the pen colors and resets margins and origin mode.
+@overflow(wrap)
+priv fn screen_alignment(mut t: Terminal) {
+    t.screen.pen.rest = 0
+    pen_changed(mut t)
+    margins_reset(mut t)
+    t.modes &= ~MODE_ORIGIN
+    let style = style_intern(mut t, pen_style(Pen { colors: t.screen.pen.colors }))
+    let cell: u64 = (style.to_u64() << 32) | 'E'
+    wrap_end_above(mut t, 0)
+    for y in 0..t.rows { row_clear(mut t, y, cell) }
+    cursor_goto(mut t, 1, 1)
+}
+
+priv fn cursor_save(mut t: Terminal) {
+    let pen = t.screen.pen
+    t.screen.saved = SavedCursor {
+        x: t.screen.x
+        y: t.screen.y
+        pending_wrap: t.screen.pending_wrap
+        origin: t.modes & MODE_ORIGIN != 0
+        protected: t.screen.marks & CELL_PROTECTED != 0
+        charset: t.screen.charset
+        pen: Pen { link: 0, ..pen }
+    }
+    t.screen.has_saved = true
+}
+
+@overflow(wrap)
+priv fn cursor_restore(mut t: Terminal) {
+    let saved = if t.screen.has_saved { t.screen.saved } else { SavedCursor {} }
+    let link = t.screen.pen.link
+    t.screen.pen = Pen { link: link, ..saved.pen }
+    pen_changed(mut t)
+    t.screen.charset = saved.charset
+    charset_changed(mut t)
+    t.modes = if saved.origin { t.modes | MODE_ORIGIN } else { t.modes & ~MODE_ORIGIN }
+    let marks = t.screen.marks & ~CELL_PROTECTED
+    marks_set(mut t, if saved.protected { marks | CELL_PROTECTED } else { marks })
+    t.screen.pending_wrap = saved.pending_wrap
+    t.screen.x = std.num.min(saved.x, t.cols - 1)
+    t.screen.y = std.num.min(saved.y, t.rows - 1)
+}
+
+/// Switches to the alternate or the primary screen. Returns whether the screen changed.
+priv fn screen_switch(mut t: Terminal, alternate: bool) -> bool {
+    if t.alternate == alternate { return false }
+    t.screen.pen.link = 0
+    let charset = t.screen.charset
+    screens_swap(mut t)
+    cursors_clear(mut t)
+    if t.screen.rows == 0 {
+        let scrolled = t.screen.scrolled
+        t.screen = screen_new(t.cols, t.rows, 0, 0)
+        t.screen.scrolled = scrolled
+    }
+    t.screen.charset = charset
+    charset_changed(mut t)
+    pen_changed(mut t)
+    true
+}
+
+/// Exchanges the shown screen with the hidden one.
+priv fn screens_swap(mut t: Terminal) {
+    std.mem.swap(mut t.screen, mut t.other)
+    t.alternate = !t.alternate
+    t.epoch += 1
+    extras_switch_screen(mut t)
+}
+
+/// Carries the cursor over from the screen that was just left.
+priv fn cursor_copy_from_other(mut t: Terminal) {
+    t.screen.x = t.other.x
+    t.screen.y = t.other.y
+    t.screen.pending_wrap = t.other.pending_wrap
+    t.screen.clear_eol = t.other.clear_eol
+    t.screen.cursor_shape = t.other.cursor_shape
+    t.screen.pen = t.other.pen
+    if t.other.marks & CELL_SEMANTIC != 0 { t.screen.prompt_seen = true }
+    marks_set(mut t, t.other.marks)
+    pen_changed(mut t)
+}
+
+/// Modes 47, 1047 and 1049.
+priv fn screen_mode(mut t: Terminal, mode: u64, enabled: bool) {
+    if mode == MODE_ALT_CLEAR && !enabled && t.alternate { screen_clear(mut t, false) }
+    if mode == MODE_ALT_SAVE && enabled { cursor_save(mut t) }
+    let changed = screen_switch(mut t, enabled)
+    if mode == MODE_ALT_SAVE && !enabled {
+        cursor_restore(mut t)
+        return
+    }
+    if changed { cursor_copy_from_other(mut t) }
+    if mode == MODE_ALT_SAVE { screen_clear(mut t, false) }
+}

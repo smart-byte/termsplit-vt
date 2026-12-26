@@ -1,0 +1,274 @@
+/** Encodes key events the way the legacy, `modifyOtherKeys` and Kitty protocols ask for. */
+export class WasmKeyEncoder {
+  free(): void;
+  [Symbol.dispose](): void;
+  encode(
+    action: number,
+    key: number,
+    modifiers: number,
+    consumedModifiers: number,
+    composing: boolean,
+    utf8: string,
+    unshiftedCodepoint: number,
+  ): Uint8Array;
+  setOption(option: number, value: number): void;
+  /** Sets all options: bit `n` is option `n`, and the Kitty flags begin at bit 8. */
+  setOptions(options: number): void;
+}
+
+/**
+ * One terminal. All terminals of a page live in the memory of one module, and the live terminals
+ * and groups together may hold at most 2^30 scrollback cells (rows times columns); a constructor,
+ * a resize or a restore that would exceed that throws. Output and new terminals throw while the
+ * module's memory is above 3 GiB. Numbers that name a row, a column or an id must be integers from
+ * 0 to 2^32 - 1, or the call throws a RangeError.
+ *
+ * An internal error (a trap) starts a new module instance. The terminals and groups of the old
+ * instance then throw "terminal was lost" on every call, and `free()` only releases their handle;
+ * terminals made afterwards work as usual.
+ */
+export class WasmTerminal {
+  /**
+   * Colors are `0xRRGGBB`; `0xffffffff` keeps the default, also in `palette`, which has at most 16
+   * entries.
+   */
+  constructor(
+    columns: number,
+    rows: number,
+    scrollbackLimit: number,
+    foreground: number,
+    background: number,
+    cursor: number,
+    palette: Uint32Array,
+  );
+  free(): void;
+  [Symbol.dispose](): void;
+  abiVersion(): number;
+  alternateScreen(): boolean;
+  backgroundColor(): number;
+  /** Byte address in the module's memory of the row that was packed last. */
+  cellBuffer(): number;
+  cellBytes(): number;
+  columns(): number;
+  cursorBlinking(): boolean;
+  cursorColor(): number | undefined;
+  /** The OSC 12 color that the program set, or undefined while there is none. */
+  cursorColorOverride(): number | undefined;
+  cursorFollowsDefaults(): boolean;
+  /** 0 block, 1 underline, 2 bar. */
+  cursorStyle(): number;
+  cursorVisible(): boolean;
+  cursorX(): number;
+  cursorY(): number;
+  foregroundColor(): number;
+  grapheme(row: number, column: number): Uint32Array;
+  hasResponse(): boolean;
+  hyperlinkUri(id: number): string | undefined;
+  /** How the program wants its keys, for `WasmKeyEncoder.setOptions`. */
+  keyOptions(): number;
+  /** Active Kitty keyboard flags of the shown screen, zero for legacy input. */
+  kittyKeyboardFlags(): number;
+  /** The bells since the last call. */
+  takeBellCount(): number;
+  /** The oldest title that the program set and that was not taken yet, or undefined. */
+  takeTitle(): string | undefined;
+  /** Everything up to the last `update()` has been drawn. */
+  markClean(): void;
+  mode(value: number, ansi: boolean): boolean;
+  mouseTracking(): boolean;
+  /**
+   * Packs a row of the screen and returns its number of cells, zero past the last row. The cells are
+   * at `cellBuffer()` until the next call into any terminal.
+   */
+  packRow(row: number): number;
+  /** Whether the scrollback row packed last continues the line above. */
+  packedScrollbackWrapped(): boolean;
+  /** The prompt mark of a screen row: 0 for none, 1 for a prompt, 2 for the continuation of one. */
+  rowSemantic(row: number): number;
+  /** The prompt mark of a scrollback row, row zero is the oldest. See `rowSemantic`. */
+  scrollbackRowSemantic(index: number): number;
+  /** Packs a row of the scrollback like `packRow`; row zero is the oldest. */
+  packScrollbackRow(index: number): number;
+  readResponse(): Uint8Array;
+  /**
+   * Sets the size. Throws, with nothing changed, when the new width does not fit the scrollback
+   * budget.
+   */
+  resize(columns: number, rows: number): void;
+  /**
+   * Sets the size of a cell in pixels, at most 65,535 each. Programs that ask get it, and one that
+   * turned mode 2048 on hears of the change. Until the first call questions for sizes in pixels stay
+   * unanswered.
+   */
+  setCellSize(width: number, height: number): void;
+  /**
+   * Replaces the default colors; the arguments are those of the constructor. The colors that the
+   * program set stay. A program that asked for it (mode 2031) hears of a change between a dark and a
+   * light background.
+   */
+  setColors(foreground: number, background: number, cursor: number, palette: Uint32Array): void;
+  /**
+   * Takes over the cells, cursor, modes and scrollback of a snapshot, including its size. The
+   * default colors and palette stay those of this terminal, as a snapshot does not carry them.
+   * Unchanged when it throws.
+   */
+  restoreSnapshot(snapshot: Uint8Array): void;
+  /** Whether a row changed since the last `markClean()`, as of the last `update()`. */
+  rowDirty(row: number): boolean;
+  /**
+   * A number that stays the same while the cells of the row do, also when the row moves on the
+   * screen, so that a reader can keep its decoded copy. As of the last `update()`.
+   */
+  rowRevision(row: number): number;
+  /** Whether the row continues the one above. */
+  rowWrapped(row: number): boolean;
+  rows(): number;
+  scrollbackGrapheme(index: number, column: number): Uint32Array;
+  scrollbackLength(): number;
+  /**
+   * Absolute number of the oldest kept row. A row keeps its number while the terminal scrolls; a resize
+   * that rewraps text and a restored snapshot give the rows new numbers.
+   */
+  firstRow(): number;
+  snapshot(): Uint8Array;
+  /** 0 nothing to draw, 1 the dirty rows, 2 everything or rows have moved. */
+  update(): number;
+  /** A view of the rows for one canvas; it has to be freed, too. */
+  view(): WasmTerminalView;
+  number(): number;
+  /**
+   * Writes all of `input`, at most 8 MiB per call. The module's memory is checked before every 4 KiB
+   * of it: when that check fails the call throws, and the bytes before that point have been applied.
+   */
+  write(input: Uint8Array): void;
+}
+
+/** What `WasmTerminalView.pack` found. Views of the module's memory, valid until the next call. */
+export interface PackedView {
+  /**
+   * Words of requests to answer first, 0xffffffff when there is no room for another tile. Unless it
+   * is zero, nothing was packed.
+   */
+  requests: number;
+  /** The place in the buffer of the first row of the picture; the others follow in a ring. */
+  first: number;
+  /** For each row of the picture: bit 0 for blinking text, bit 1 for a row that has no cells. */
+  flags: Uint32Array;
+  /** The places that were packed, and their cells, four words each. */
+  places: Uint32Array;
+  cells: Uint32Array;
+}
+
+/**
+ * The rows of a terminal as cells for the GPU, for one canvas. `blood/wasm/view.blood` describes the
+ * words of a picture and of a cell. The terminal has to be up to date with `update()`.
+ */
+export class WasmTerminalView {
+  private constructor();
+  free(): void;
+  /** Packs the rows that the buffer of the canvas does not have yet. */
+  pack(picture: Uint32Array): PackedView;
+  /** The requests of the last `pack`, ten words and further scalars each. */
+  requests(words: number): Uint32Array;
+  /**
+   * Answers request number `request`: 0 for a tile, with its place, extent, page and whether it has no
+   * color of its own; 1 when another kind of tile has to be tried; 2 when there is none. A request for
+   * a grey takes the grey.
+   */
+  answer(
+    request: number,
+    answer: number,
+    place?: number,
+    extent?: number,
+    page?: number,
+    tint?: boolean,
+  ): void;
+  /** How the browser groups colors: 1 by the upper two bits of each channel, 2 by the luminance. */
+  setGreyRule(rule: number): void;
+  /** Forgets the tiles of a page of the glyph atlas in all terminals. */
+  get dropTilePage(): (page: number) => void;
+}
+
+/** Terminals that are packed together for one canvas. */
+export class WasmSurface {
+  free(): void;
+  set(spot: number, terminal: number, font: number, width: number, cursor: boolean): void;
+  clear(spot: number): void;
+  forget(): void;
+  pack(): {
+    requests: number;
+    blinks: boolean;
+    used: number;
+    ranges: Uint32Array;
+    spots: Uint32Array | undefined;
+  };
+  cells(): Uint32Array;
+  requests(words: number): Uint32Array;
+  answer(
+    request: number,
+    answer: number,
+    place?: number,
+    extent?: number,
+    page?: number,
+    tint?: boolean,
+  ): void;
+  setGreyRule(rule: number): void;
+}
+
+/** Terminals of one size that one call writes to or reads. */
+export class WasmTerminalGroup {
+  /**
+   * `count` terminals (at most 16,384, and at most 4,194,304 cells in all); the other arguments are
+   * those of `WasmTerminal`.
+   */
+  constructor(
+    count: number,
+    columns: number,
+    rows: number,
+    scrollbackLimit: number,
+    foreground: number,
+    background: number,
+    cursor: number,
+    palette: Uint32Array,
+  );
+  number(i: number): number;
+  free(): void;
+  [Symbol.dispose](): void;
+  /** Terminal `i` gets `data` from `offsets[i]` to `offsets[i + 1]`. */
+  write(data: Uint8Array, offsets: Uint32Array): void;
+  /**
+   * Reads the rows that changed since the last call. Returns how many different cells they have;
+   * those are at `cellBuffer()`, and `ids()` tells where they are, until the next call into any
+   * terminal.
+   */
+  read(): number;
+  /**
+   * For every cell, terminal by terminal and row by row: zero where the row is unchanged, `n` for
+   * the look of cell `n - 1`. `read()` copies them, so the array stays valid across later calls.
+   * Throws after `free()` and before the first `read()`.
+   */
+  ids(): Uint32Array;
+  cellBuffer(): number;
+  /** The state of terminal `i`, for `WasmTerminal.restoreSnapshot`. */
+  snapshot(terminal: number): Uint8Array;
+}
+
+/** The memory of the current module instance. A trap replaces the instance. */
+export function moduleMemory(): WebAssembly.Memory;
+
+/** Version of this interface. */
+export function facadeStatus(): string;
+
+/** The Unicode version of the width and grapheme tables. */
+export function unicodeVersion(): string;
+
+export type SyncInitInput = BufferSource | WebAssembly.Module;
+export type InitInput = RequestInfo | URL | Response | SyncInitInput;
+export type InitOutput = WebAssembly.Exports & { readonly memory: WebAssembly.Memory };
+
+export function initSync(source: { module: SyncInitInput } | SyncInitInput): InitOutput;
+
+/** Loads the module once; later calls return the same instance. */
+export default function init(options: {
+  module_or_path: InitInput | Promise<InitInput>;
+}): Promise<InitOutput>;

@@ -1,0 +1,691 @@
+/// DCS command classification, XTGETTCAP capability replies and DECRQSS request parsing and
+/// response formatting. The caller collects the finished payload between DCS hook and unhook.
+namespace tsvt
+
+/// Largest DECRQSS payload that is recognized. Longer payloads are ignored entirely.
+priv const DCS_DECRQSS_MAX_BYTES: u64 = 3
+
+/// Longest capability name accepted in an XTGETTCAP key, in decoded bytes.
+priv const DCS_XTGETTCAP_MAX_NAME_BYTES: u64 = 128
+
+/// A capability known to XTGETTCAP. `boolean` capabilities report presence only.
+priv struct DcsCapability {
+    name: str
+    boolean: bool
+    value: str
+}
+
+/// XTGETTCAP capabilities in ascending byte order. `boolean` entries report presence only.
+priv const DCS_TERMINFO: [DcsCapability; 272] = [
+    DcsCapability { name: "AX", boolean: true, value: "" },
+    DcsCapability { name: "BD", boolean: false, value: "\x1b[?2004l" },
+    DcsCapability { name: "BE", boolean: false, value: "\x1b[?2004h" },
+    DcsCapability { name: "Clmg", boolean: false, value: "\x1b[s" },
+    DcsCapability { name: "Cmg", boolean: false, value: "\\E[%i%p1%d;%p2%ds" },
+    DcsCapability { name: "Co", boolean: false, value: "256" },
+    DcsCapability { name: "Dsmg", boolean: false, value: "\x1b[?69l" },
+    DcsCapability { name: "E3", boolean: false, value: "\x1b[3J" },
+    DcsCapability { name: "Enmg", boolean: false, value: "\x1b[?69h" },
+    DcsCapability { name: "Ms", boolean: false, value: "\\E]52;%p1%s;%p2%s\\007" },
+    DcsCapability { name: "PE", boolean: false, value: "\x1b[201~" },
+    DcsCapability { name: "PS", boolean: false, value: "\x1b[200~" },
+    DcsCapability { name: "RGB", boolean: false, value: "8" },
+    DcsCapability { name: "RV", boolean: false, value: "\x1b[>c" },
+    DcsCapability { name: "Rmol", boolean: false, value: "\x1b[55m" },
+    DcsCapability { name: "Se", boolean: false, value: "\x1b[0 q" },
+    DcsCapability { name: "Setulc", boolean: false, value: "\\E[58:2::%p1%{65536}%/%d:%p1%{256}%/%{255}%&%d:%p1%{255}%&%d%;m" },
+    DcsCapability { name: "Smol", boolean: false, value: "\x1b[53m" },
+    DcsCapability { name: "Smulx", boolean: false, value: "\\E[4:%p1%dm" },
+    DcsCapability { name: "Ss", boolean: false, value: "\\E[%p1%d q" },
+    DcsCapability { name: "Su", boolean: true, value: "" },
+    DcsCapability { name: "Sync", boolean: false, value: "\\E[?2026%?%p1%{1}%-%tl%eh%;" },
+    DcsCapability { name: "Tc", boolean: true, value: "" },
+    DcsCapability { name: "XM", boolean: false, value: "\\E[?1006;1000%?%p1%{1}%=%th%el%;" },
+    DcsCapability { name: "XR", boolean: false, value: "\x1b[>0q" },
+    DcsCapability { name: "XT", boolean: true, value: "" },
+    DcsCapability { name: "acsc", boolean: false, value: "++\\,\\,--..00``aaffgghhiijjkkllmmnnooppqqrrssttuuvvwwxxyyzz{{||}}~~" },
+    DcsCapability { name: "am", boolean: true, value: "" },
+    DcsCapability { name: "bce", boolean: true, value: "" },
+    DcsCapability { name: "bel", boolean: false, value: "\x07" },
+    DcsCapability { name: "blink", boolean: false, value: "\x1b[5m" },
+    DcsCapability { name: "bold", boolean: false, value: "\x1b[1m" },
+    DcsCapability { name: "cbt", boolean: false, value: "\x1b[Z" },
+    DcsCapability { name: "ccc", boolean: true, value: "" },
+    DcsCapability { name: "civis", boolean: false, value: "\x1b[?25l" },
+    DcsCapability { name: "clear", boolean: false, value: "\x1b[H\x1b[2J" },
+    DcsCapability { name: "cnorm", boolean: false, value: "\x1b[?12l\x1b[?25h" },
+    DcsCapability { name: "colors", boolean: false, value: "256" },
+    DcsCapability { name: "cols", boolean: false, value: "80" },
+    DcsCapability { name: "cr", boolean: false, value: "\\r" },
+    DcsCapability { name: "csr", boolean: false, value: "\\E[%i%p1%d;%p2%dr" },
+    DcsCapability { name: "cub", boolean: false, value: "\\E[%p1%dD" },
+    DcsCapability { name: "cub1", boolean: false, value: "\x08" },
+    DcsCapability { name: "cud", boolean: false, value: "\\E[%p1%dB" },
+    DcsCapability { name: "cud1", boolean: false, value: "\x0a" },
+    DcsCapability { name: "cuf", boolean: false, value: "\\E[%p1%dC" },
+    DcsCapability { name: "cuf1", boolean: false, value: "\x1b[C" },
+    DcsCapability { name: "cup", boolean: false, value: "\\E[%i%p1%d;%p2%dH" },
+    DcsCapability { name: "cuu", boolean: false, value: "\\E[%p1%dA" },
+    DcsCapability { name: "cuu1", boolean: false, value: "\x1b[A" },
+    DcsCapability { name: "cvvis", boolean: false, value: "\x1b[?12;25h" },
+    DcsCapability { name: "dch", boolean: false, value: "\\E[%p1%dP" },
+    DcsCapability { name: "dch1", boolean: false, value: "\x1b[P" },
+    DcsCapability { name: "dim", boolean: false, value: "\x1b[2m" },
+    DcsCapability { name: "dl", boolean: false, value: "\\E[%p1%dM" },
+    DcsCapability { name: "dl1", boolean: false, value: "\x1b[M" },
+    DcsCapability { name: "dsl", boolean: false, value: "\x1b]2;\\007" },
+    DcsCapability { name: "ech", boolean: false, value: "\\E[%p1%dX" },
+    DcsCapability { name: "ed", boolean: false, value: "\x1b[J" },
+    DcsCapability { name: "el", boolean: false, value: "\x1b[K" },
+    DcsCapability { name: "el1", boolean: false, value: "\x1b[1K" },
+    DcsCapability { name: "fd", boolean: false, value: "\x1b[?1004l" },
+    DcsCapability { name: "fe", boolean: false, value: "\x1b[?1004h" },
+    DcsCapability { name: "flash", boolean: false, value: "\x1b[?5h$<100/>\x1b[?5l" },
+    DcsCapability { name: "fsl", boolean: false, value: "\x07" },
+    DcsCapability { name: "fullkbd", boolean: true, value: "" },
+    DcsCapability { name: "home", boolean: false, value: "\x1b[H" },
+    DcsCapability { name: "hpa", boolean: false, value: "\\E[%i%p1%dG" },
+    DcsCapability { name: "hs", boolean: true, value: "" },
+    DcsCapability { name: "ht", boolean: false, value: "\x09" },
+    DcsCapability { name: "hts", boolean: false, value: "\x1bH" },
+    DcsCapability { name: "ich", boolean: false, value: "\\E[%p1%d@" },
+    DcsCapability { name: "ich1", boolean: false, value: "\x1b[@" },
+    DcsCapability { name: "il", boolean: false, value: "\\E[%p1%dL" },
+    DcsCapability { name: "il1", boolean: false, value: "\x1b[L" },
+    DcsCapability { name: "ind", boolean: false, value: "\\n" },
+    DcsCapability { name: "indn", boolean: false, value: "\\E[%p1%dS" },
+    DcsCapability { name: "initc", boolean: false, value: "\\E]4;%p1%d;rgb\\:%p2%{255}%*%{1000}%/%2.2X/%p3%{255}%*%{1000}%/%2.2X/%p4%{255}%*%{1000}%/%2.2X\\E\\\\" },
+    DcsCapability { name: "invis", boolean: false, value: "\x1b[8m" },
+    DcsCapability { name: "it", boolean: false, value: "8" },
+    DcsCapability { name: "kDC", boolean: false, value: "\x1b[3;2~" },
+    DcsCapability { name: "kDC3", boolean: false, value: "\x1b[3;3~" },
+    DcsCapability { name: "kDC4", boolean: false, value: "\x1b[3;4~" },
+    DcsCapability { name: "kDC5", boolean: false, value: "\x1b[3;5~" },
+    DcsCapability { name: "kDC6", boolean: false, value: "\x1b[3;6~" },
+    DcsCapability { name: "kDC7", boolean: false, value: "\x1b[3;7~" },
+    DcsCapability { name: "kDN", boolean: false, value: "\x1b[1;2B" },
+    DcsCapability { name: "kDN3", boolean: false, value: "\x1b[1;3B" },
+    DcsCapability { name: "kDN4", boolean: false, value: "\x1b[1;4B" },
+    DcsCapability { name: "kDN5", boolean: false, value: "\x1b[1;5B" },
+    DcsCapability { name: "kDN6", boolean: false, value: "\x1b[1;6B" },
+    DcsCapability { name: "kDN7", boolean: false, value: "\x1b[1;7B" },
+    DcsCapability { name: "kEND", boolean: false, value: "\x1b[1;2F" },
+    DcsCapability { name: "kEND3", boolean: false, value: "\x1b[1;3F" },
+    DcsCapability { name: "kEND4", boolean: false, value: "\x1b[1;4F" },
+    DcsCapability { name: "kEND5", boolean: false, value: "\x1b[1;5F" },
+    DcsCapability { name: "kEND6", boolean: false, value: "\x1b[1;6F" },
+    DcsCapability { name: "kEND7", boolean: false, value: "\x1b[1;7F" },
+    DcsCapability { name: "kHOM", boolean: false, value: "\x1b[1;2H" },
+    DcsCapability { name: "kHOM3", boolean: false, value: "\x1b[1;3H" },
+    DcsCapability { name: "kHOM4", boolean: false, value: "\x1b[1;4H" },
+    DcsCapability { name: "kHOM5", boolean: false, value: "\x1b[1;5H" },
+    DcsCapability { name: "kHOM6", boolean: false, value: "\x1b[1;6H" },
+    DcsCapability { name: "kHOM7", boolean: false, value: "\x1b[1;7H" },
+    DcsCapability { name: "kIC", boolean: false, value: "\x1b[2;2~" },
+    DcsCapability { name: "kIC3", boolean: false, value: "\x1b[2;3~" },
+    DcsCapability { name: "kIC4", boolean: false, value: "\x1b[2;4~" },
+    DcsCapability { name: "kIC5", boolean: false, value: "\x1b[2;5~" },
+    DcsCapability { name: "kIC6", boolean: false, value: "\x1b[2;6~" },
+    DcsCapability { name: "kIC7", boolean: false, value: "\x1b[2;7~" },
+    DcsCapability { name: "kLFT", boolean: false, value: "\x1b[1;2D" },
+    DcsCapability { name: "kLFT3", boolean: false, value: "\x1b[1;3D" },
+    DcsCapability { name: "kLFT4", boolean: false, value: "\x1b[1;4D" },
+    DcsCapability { name: "kLFT5", boolean: false, value: "\x1b[1;5D" },
+    DcsCapability { name: "kLFT6", boolean: false, value: "\x1b[1;6D" },
+    DcsCapability { name: "kLFT7", boolean: false, value: "\x1b[1;7D" },
+    DcsCapability { name: "kNXT", boolean: false, value: "\x1b[6;2~" },
+    DcsCapability { name: "kNXT3", boolean: false, value: "\x1b[6;3~" },
+    DcsCapability { name: "kNXT4", boolean: false, value: "\x1b[6;4~" },
+    DcsCapability { name: "kNXT5", boolean: false, value: "\x1b[6;5~" },
+    DcsCapability { name: "kNXT6", boolean: false, value: "\x1b[6;6~" },
+    DcsCapability { name: "kNXT7", boolean: false, value: "\x1b[6;7~" },
+    DcsCapability { name: "kPRV", boolean: false, value: "\x1b[5;2~" },
+    DcsCapability { name: "kPRV3", boolean: false, value: "\x1b[5;3~" },
+    DcsCapability { name: "kPRV4", boolean: false, value: "\x1b[5;4~" },
+    DcsCapability { name: "kPRV5", boolean: false, value: "\x1b[5;5~" },
+    DcsCapability { name: "kPRV6", boolean: false, value: "\x1b[5;6~" },
+    DcsCapability { name: "kPRV7", boolean: false, value: "\x1b[5;7~" },
+    DcsCapability { name: "kRIT", boolean: false, value: "\x1b[1;2C" },
+    DcsCapability { name: "kRIT3", boolean: false, value: "\x1b[1;3C" },
+    DcsCapability { name: "kRIT4", boolean: false, value: "\x1b[1;4C" },
+    DcsCapability { name: "kRIT5", boolean: false, value: "\x1b[1;5C" },
+    DcsCapability { name: "kRIT6", boolean: false, value: "\x1b[1;6C" },
+    DcsCapability { name: "kRIT7", boolean: false, value: "\x1b[1;7C" },
+    DcsCapability { name: "kUP", boolean: false, value: "\x1b[1;2A" },
+    DcsCapability { name: "kUP3", boolean: false, value: "\x1b[1;3A" },
+    DcsCapability { name: "kUP4", boolean: false, value: "\x1b[1;4A" },
+    DcsCapability { name: "kUP5", boolean: false, value: "\x1b[1;5A" },
+    DcsCapability { name: "kUP6", boolean: false, value: "\x1b[1;6A" },
+    DcsCapability { name: "kUP7", boolean: false, value: "\x1b[1;7A" },
+    DcsCapability { name: "kbs", boolean: false, value: "\x7f" },
+    DcsCapability { name: "kcbt", boolean: false, value: "\x1b[Z" },
+    DcsCapability { name: "kcub1", boolean: false, value: "\x1bOD" },
+    DcsCapability { name: "kcud1", boolean: false, value: "\x1bOB" },
+    DcsCapability { name: "kcuf1", boolean: false, value: "\x1bOC" },
+    DcsCapability { name: "kcuu1", boolean: false, value: "\x1bOA" },
+    DcsCapability { name: "kdch1", boolean: false, value: "\x1b[3~" },
+    DcsCapability { name: "kend", boolean: false, value: "\x1bOF" },
+    DcsCapability { name: "kent", boolean: false, value: "\x1bOM" },
+    DcsCapability { name: "kf1", boolean: false, value: "\x1bOP" },
+    DcsCapability { name: "kf10", boolean: false, value: "\x1b[21~" },
+    DcsCapability { name: "kf11", boolean: false, value: "\x1b[23~" },
+    DcsCapability { name: "kf12", boolean: false, value: "\x1b[24~" },
+    DcsCapability { name: "kf13", boolean: false, value: "\x1b[1;2P" },
+    DcsCapability { name: "kf14", boolean: false, value: "\x1b[1;2Q" },
+    DcsCapability { name: "kf15", boolean: false, value: "\x1b[1;2R" },
+    DcsCapability { name: "kf16", boolean: false, value: "\x1b[1;2S" },
+    DcsCapability { name: "kf17", boolean: false, value: "\x1b[15;2~" },
+    DcsCapability { name: "kf18", boolean: false, value: "\x1b[17;2~" },
+    DcsCapability { name: "kf19", boolean: false, value: "\x1b[18;2~" },
+    DcsCapability { name: "kf2", boolean: false, value: "\x1bOQ" },
+    DcsCapability { name: "kf20", boolean: false, value: "\x1b[19;2~" },
+    DcsCapability { name: "kf21", boolean: false, value: "\x1b[20;2~" },
+    DcsCapability { name: "kf22", boolean: false, value: "\x1b[21;2~" },
+    DcsCapability { name: "kf23", boolean: false, value: "\x1b[23;2~" },
+    DcsCapability { name: "kf24", boolean: false, value: "\x1b[24;2~" },
+    DcsCapability { name: "kf25", boolean: false, value: "\x1b[1;5P" },
+    DcsCapability { name: "kf26", boolean: false, value: "\x1b[1;5Q" },
+    DcsCapability { name: "kf27", boolean: false, value: "\x1b[1;5R" },
+    DcsCapability { name: "kf28", boolean: false, value: "\x1b[1;5S" },
+    DcsCapability { name: "kf29", boolean: false, value: "\x1b[15;5~" },
+    DcsCapability { name: "kf3", boolean: false, value: "\x1bOR" },
+    DcsCapability { name: "kf30", boolean: false, value: "\x1b[17;5~" },
+    DcsCapability { name: "kf31", boolean: false, value: "\x1b[18;5~" },
+    DcsCapability { name: "kf32", boolean: false, value: "\x1b[19;5~" },
+    DcsCapability { name: "kf33", boolean: false, value: "\x1b[20;5~" },
+    DcsCapability { name: "kf34", boolean: false, value: "\x1b[21;5~" },
+    DcsCapability { name: "kf35", boolean: false, value: "\x1b[23;5~" },
+    DcsCapability { name: "kf36", boolean: false, value: "\x1b[24;5~" },
+    DcsCapability { name: "kf37", boolean: false, value: "\x1b[1;6P" },
+    DcsCapability { name: "kf38", boolean: false, value: "\x1b[1;6Q" },
+    DcsCapability { name: "kf39", boolean: false, value: "\x1b[1;6R" },
+    DcsCapability { name: "kf4", boolean: false, value: "\x1bOS" },
+    DcsCapability { name: "kf40", boolean: false, value: "\x1b[1;6S" },
+    DcsCapability { name: "kf41", boolean: false, value: "\x1b[15;6~" },
+    DcsCapability { name: "kf42", boolean: false, value: "\x1b[17;6~" },
+    DcsCapability { name: "kf43", boolean: false, value: "\x1b[18;6~" },
+    DcsCapability { name: "kf44", boolean: false, value: "\x1b[19;6~" },
+    DcsCapability { name: "kf45", boolean: false, value: "\x1b[20;6~" },
+    DcsCapability { name: "kf46", boolean: false, value: "\x1b[21;6~" },
+    DcsCapability { name: "kf47", boolean: false, value: "\x1b[23;6~" },
+    DcsCapability { name: "kf48", boolean: false, value: "\x1b[24;6~" },
+    DcsCapability { name: "kf49", boolean: false, value: "\x1b[1;3P" },
+    DcsCapability { name: "kf5", boolean: false, value: "\x1b[15~" },
+    DcsCapability { name: "kf50", boolean: false, value: "\x1b[1;3Q" },
+    DcsCapability { name: "kf51", boolean: false, value: "\x1b[1;3R" },
+    DcsCapability { name: "kf52", boolean: false, value: "\x1b[1;3S" },
+    DcsCapability { name: "kf53", boolean: false, value: "\x1b[15;3~" },
+    DcsCapability { name: "kf54", boolean: false, value: "\x1b[17;3~" },
+    DcsCapability { name: "kf55", boolean: false, value: "\x1b[18;3~" },
+    DcsCapability { name: "kf56", boolean: false, value: "\x1b[19;3~" },
+    DcsCapability { name: "kf57", boolean: false, value: "\x1b[20;3~" },
+    DcsCapability { name: "kf58", boolean: false, value: "\x1b[21;3~" },
+    DcsCapability { name: "kf59", boolean: false, value: "\x1b[23;3~" },
+    DcsCapability { name: "kf6", boolean: false, value: "\x1b[17~" },
+    DcsCapability { name: "kf60", boolean: false, value: "\x1b[24;3~" },
+    DcsCapability { name: "kf61", boolean: false, value: "\x1b[1;4P" },
+    DcsCapability { name: "kf62", boolean: false, value: "\x1b[1;4Q" },
+    DcsCapability { name: "kf63", boolean: false, value: "\x1b[1;4R" },
+    DcsCapability { name: "kf7", boolean: false, value: "\x1b[18~" },
+    DcsCapability { name: "kf8", boolean: false, value: "\x1b[19~" },
+    DcsCapability { name: "kf9", boolean: false, value: "\x1b[20~" },
+    DcsCapability { name: "khome", boolean: false, value: "\x1bOH" },
+    DcsCapability { name: "kich1", boolean: false, value: "\x1b[2~" },
+    DcsCapability { name: "kind", boolean: false, value: "\x1b[1;2B" },
+    DcsCapability { name: "km", boolean: true, value: "" },
+    DcsCapability { name: "kmous", boolean: false, value: "\x1b[<" },
+    DcsCapability { name: "knp", boolean: false, value: "\x1b[6~" },
+    DcsCapability { name: "kpp", boolean: false, value: "\x1b[5~" },
+    DcsCapability { name: "kri", boolean: false, value: "\x1b[1;2A" },
+    DcsCapability { name: "kxIN", boolean: false, value: "\x1b[I" },
+    DcsCapability { name: "kxOUT", boolean: false, value: "\x1b[O" },
+    DcsCapability { name: "lines", boolean: false, value: "24" },
+    DcsCapability { name: "mc5i", boolean: true, value: "" },
+    DcsCapability { name: "mir", boolean: true, value: "" },
+    DcsCapability { name: "msgr", boolean: true, value: "" },
+    DcsCapability { name: "npc", boolean: true, value: "" },
+    DcsCapability { name: "oc", boolean: false, value: "\x1b]104\\007" },
+    DcsCapability { name: "op", boolean: false, value: "\x1b[39;49m" },
+    DcsCapability { name: "pairs", boolean: false, value: "32767" },
+    DcsCapability { name: "rc", boolean: false, value: "\x1b8" },
+    DcsCapability { name: "rep", boolean: false, value: "%p1%c\\E[%p2%{1}%-%db" },
+    DcsCapability { name: "rev", boolean: false, value: "\x1b[7m" },
+    DcsCapability { name: "ri", boolean: false, value: "\x1bM" },
+    DcsCapability { name: "rin", boolean: false, value: "\\E[%p1%dT" },
+    DcsCapability { name: "ritm", boolean: false, value: "\x1b[23m" },
+    DcsCapability { name: "rmacs", boolean: false, value: "\x1b(B" },
+    DcsCapability { name: "rmam", boolean: false, value: "\x1b[?7l" },
+    DcsCapability { name: "rmcup", boolean: false, value: "\x1b[?1049l" },
+    DcsCapability { name: "rmir", boolean: false, value: "\x1b[4l" },
+    DcsCapability { name: "rmkx", boolean: false, value: "\x1b[?1l\x1b>" },
+    DcsCapability { name: "rmso", boolean: false, value: "\x1b[27m" },
+    DcsCapability { name: "rmul", boolean: false, value: "\x1b[24m" },
+    DcsCapability { name: "rmxx", boolean: false, value: "\x1b[29m" },
+    DcsCapability { name: "rs1", boolean: false, value: "\x1b]\x1b\\\\\x1bc" },
+    DcsCapability { name: "rv", boolean: false, value: "\x1b\\\\[[0-9]+;[0-9]+;[0-9]+c" },
+    DcsCapability { name: "sc", boolean: false, value: "\x1b7" },
+    DcsCapability { name: "setab", boolean: false, value: "\\E[%?%p1%{8}%<%t4%p1%d%e%p1%{16}%<%t10%p1%{8}%-%d%e48;5;%p1%d%;m" },
+    DcsCapability { name: "setaf", boolean: false, value: "\\E[%?%p1%{8}%<%t3%p1%d%e%p1%{16}%<%t9%p1%{8}%-%d%e38;5;%p1%d%;m" },
+    DcsCapability { name: "setrgbb", boolean: false, value: "\\E[48:2:%p1%d:%p2%d:%p3%dm" },
+    DcsCapability { name: "setrgbf", boolean: false, value: "\\E[38:2:%p1%d:%p2%d:%p3%dm" },
+    DcsCapability { name: "sgr", boolean: false, value: "%?%p9%t\\E(0%e\\E(B%;\\E[0%?%p6%t;1%;%?%p5%t;2%;%?%p2%t;4%;%?%p1%p3%|%t;7%;%?%p4%t;5%;%?%p7%t;8%;m" },
+    DcsCapability { name: "sgr0", boolean: false, value: "\x1b(B\x1b[m" },
+    DcsCapability { name: "sitm", boolean: false, value: "\x1b[3m" },
+    DcsCapability { name: "smacs", boolean: false, value: "\x1b(0" },
+    DcsCapability { name: "smam", boolean: false, value: "\x1b[?7h" },
+    DcsCapability { name: "smcup", boolean: false, value: "\x1b[?1049h" },
+    DcsCapability { name: "smir", boolean: false, value: "\x1b[4h" },
+    DcsCapability { name: "smkx", boolean: false, value: "\x1b[?1h\x1b=" },
+    DcsCapability { name: "smso", boolean: false, value: "\x1b[7m" },
+    DcsCapability { name: "smul", boolean: false, value: "\x1b[4m" },
+    DcsCapability { name: "smxx", boolean: false, value: "\x1b[9m" },
+    DcsCapability { name: "tbc", boolean: false, value: "\x1b[3g" },
+    DcsCapability { name: "tsl", boolean: false, value: "\x1b]2;" },
+    DcsCapability { name: "u6", boolean: false, value: "\\E[%i%d;%dR" },
+    DcsCapability { name: "u7", boolean: false, value: "\x1b[6n" },
+    DcsCapability { name: "u8", boolean: false, value: "\\E[?%[;0123456789]c" },
+    DcsCapability { name: "u9", boolean: false, value: "\x1b[c" },
+    DcsCapability { name: "vpa", boolean: false, value: "\\E[%i%p1%dd" },
+    DcsCapability { name: "xenl", boolean: true, value: "" },
+    DcsCapability { name: "xm", boolean: false, value: "\\E[<%i%p3%d;%p1%d;%p2%d;%?%p4%tM%em%;" },
+    DcsCapability { name: "xr", boolean: false, value: "\x1bP>\\\\|[ -~]+a\x1b\\\\" },
+]
+
+/// Appends one XTGETTCAP reply for every key in the payload that names a known capability.
+/// Keys are semicolon-separated hex-encoded names, compared case-insensitively. `host` says
+/// whether a host is attached; without one nothing is written. `terminal_name` answers the
+/// `TN` key and an empty value makes that key unanswered. Replies are concatenated in key order.
+priv fn dcs_xtgettcap_replies(payload: [u8], host: bool, terminal_name: [u8], mut out: std.bytes.Bytes) {
+    if !host {
+        return
+    }
+    let upper = std.bytes.Bytes.with_capacity(payload.len())
+    for byte in payload {
+        upper.push_byte(dcs_upper(byte))
+    }
+    let data = upper.view_of()
+    let start: u64 = 0
+    while start <= data.len() {
+        let end = dcs_key_end(data, start)
+        if end > start {
+            dcs_xtgettcap_key(data[start..end], terminal_name, mut out)
+        }
+        start = end + 1
+    }
+}
+
+priv fn dcs_key_end(data: [u8], start: u64) -> u64 {
+    let end = start
+    while end < data.len() && data[end] != ';' {
+        end += 1
+    }
+    end
+}
+
+priv fn dcs_xtgettcap_key(encoded: [u8], terminal_name: [u8], mut out: std.bytes.Bytes) {
+    if encoded.len() % 2 != 0 || encoded.len() > DCS_XTGETTCAP_MAX_NAME_BYTES * 2 {
+        return
+    }
+    let decoded = std.bytes.Bytes.with_capacity(encoded.len() / 2)
+    let pair = 0
+    while pair < encoded.len() {
+        match dcs_hex_nibble(encoded[pair]) {
+            .Some(high) => match dcs_hex_nibble(encoded[pair + 1]) {
+                .Some(low) => decoded.push_byte(high << 4 | low)
+                .None => return
+            }
+            .None => return
+        }
+        pair += 2
+    }
+    let name = decoded.view_of()
+    if dcs_bytes_eq_str(name, "TN") {
+        if terminal_name.len() == 0 || terminal_name.len() > DCS_XTGETTCAP_MAX_NAME_BYTES {
+            return
+        }
+        dcs_push_reply(encoded, .Some(terminal_name), mut out)
+        return
+    }
+    for capability in DCS_TERMINFO {
+        if dcs_bytes_eq_str(name, capability.name) {
+            if capability.boolean {
+                dcs_push_reply(encoded, .None, mut out)
+            } else {
+                dcs_push_reply_str(encoded, capability.value, mut out)
+            }
+            return
+        }
+    }
+}
+
+priv fn dcs_push_reply(encoded: [u8], value: Option<[u8]>, mut out: std.bytes.Bytes) {
+    out.push_str("\x1bP1+r")
+    out.push_bytes(encoded)
+    if value is .Some(bytes) {
+        out.push_byte('=')
+        for byte in bytes {
+            dcs_push_hex_upper(mut out, byte)
+        }
+    }
+    out.push_str("\x1b\\")
+}
+
+priv fn dcs_push_reply_str(encoded: [u8], value: str, mut out: std.bytes.Bytes) {
+    out.push_str("\x1bP1+r")
+    out.push_bytes(encoded)
+    out.push_byte('=')
+    for i in 0..value.len() {
+        dcs_push_hex_upper(mut out, value.byte(i))
+    }
+    out.push_str("\x1b\\")
+}
+
+priv fn dcs_push_hex_upper(mut out: std.bytes.Bytes, byte: u8) {
+    out.push_byte(DCS_HEX_UPPER[(byte >> 4).to_u64()])
+    out.push_byte(DCS_HEX_UPPER[(byte & 15).to_u64()])
+}
+
+priv const DCS_HEX_UPPER: [u8; 16] = b"0123456789ABCDEF"
+
+priv fn dcs_hex_nibble(byte: u8) -> Option<u8> {
+    if byte >= '0' && byte <= '9' {
+        .Some(byte - '0')
+    } else if byte >= 'a' && byte <= 'f' {
+        .Some(byte - 'a' + 10)
+    } else if byte >= 'A' && byte <= 'F' {
+        .Some(byte - 'A' + 10)
+    } else {
+        .None
+    }
+}
+
+priv fn dcs_upper(byte: u8) -> u8 {
+    if byte >= 'a' && byte <= 'z' { byte - 32 } else { byte }
+}
+
+priv fn dcs_bytes_eq_str(bytes: [u8], s: str) -> bool {
+    if bytes.len() != s.len() {
+        return false
+    }
+    for i in 0..bytes.len() {
+        if bytes[i] != s.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+/// The DECRQSS request named by a finished payload.
+@derive(Copy, Eq, Show)
+priv enum DcsRequest {
+    /// Unknown or empty request; the reply reports failure.
+    Unknown
+    /// Select graphic rendition, `m`.
+    Sgr
+    /// Cursor style, ` q`.
+    Decscusr
+    /// Top and bottom margins, `r`.
+    Decstbm
+    /// Left and right margins, `s`.
+    Decslrm
+    /// Character protection, `"q`.
+    Decsca
+    /// Attribute change extent, `*x`.
+    Decsace
+    /// Active status display, `$$}`.
+    Decsasd
+    /// Status display type, `$$~`.
+    Decssdt
+    /// Conformance level, `"p`.
+    Decscl
+    /// Lines per page, `t`.
+    Decslpp
+    /// Number of lines per screen, `*|`.
+    Decsnls
+    /// The key modifier option modifyOtherKeys, `>4m`.
+    ModifyOtherKeys
+}
+
+/// Parses a finished DECRQSS payload. `None` means the payload exceeded the capture limit, in
+/// which case no reply is sent at all.
+priv fn dcs_decrqss_request(payload: [u8]) -> Option<DcsRequest> {
+    if payload.len() > DCS_DECRQSS_MAX_BYTES {
+        return .None
+    }
+    if payload.len() == 1 {
+        return .Some(match payload[0] {
+            'm' => DcsRequest.Sgr
+            'r' => DcsRequest.Decstbm
+            's' => DcsRequest.Decslrm
+            't' => DcsRequest.Decslpp
+            _ => DcsRequest.Unknown
+        })
+    }
+    if payload.len() == 2 {
+        return .Some(dcs_two_byte_request(payload))
+    }
+    .Some(if dcs_bytes_eq_str(payload, ">4m") { DcsRequest.ModifyOtherKeys } else { DcsRequest.Unknown })
+}
+
+priv fn dcs_two_byte_request(payload: [u8]) -> DcsRequest {
+    if dcs_bytes_eq_str(payload, " q") {
+        DcsRequest.Decscusr
+    } else if dcs_bytes_eq_str(payload, "\"q") {
+        DcsRequest.Decsca
+    } else if dcs_bytes_eq_str(payload, "*x") {
+        DcsRequest.Decsace
+    } else if dcs_bytes_eq_str(payload, "$$}") {
+        DcsRequest.Decsasd
+    } else if dcs_bytes_eq_str(payload, "$$~") {
+        DcsRequest.Decssdt
+    } else if dcs_bytes_eq_str(payload, "\"p") {
+        DcsRequest.Decscl
+    } else if dcs_bytes_eq_str(payload, "*|") {
+        DcsRequest.Decsnls
+    } else {
+        DcsRequest.Unknown
+    }
+}
+
+/// Underline style of the SGR snapshot. The ordinal is the `4:n` sub-parameter.
+@derive(Copy, Eq, Show)
+priv enum DcsUnderline {
+    Off
+    Single
+    Double
+    Curly
+    Dotted
+    Dashed
+}
+
+/// A pen color of the SGR snapshot.
+@derive(Copy, Eq, Show)
+priv enum DcsSgrColor {
+    Unset
+    Palette(u8)
+    Rgb(u8, u8, u8)
+}
+
+/// The SGR attributes reported by DECRQSS `m`.
+@derive(Copy, Eq, Show)
+priv struct DcsSgrState {
+    pub bold: bool = false
+    pub faint: bool = false
+    pub italic: bool = false
+    pub underline: DcsUnderline = DcsUnderline.Off
+    pub overline: bool = false
+    pub blink: bool = false
+    pub inverse: bool = false
+    pub invisible: bool = false
+    pub strikethrough: bool = false
+    pub foreground: DcsSgrColor = DcsSgrColor.Unset
+    pub background: DcsSgrColor = DcsSgrColor.Unset
+}
+
+/// Cursor shape of the snapshot. `BlockHollow` is reported as a block.
+@derive(Copy, Eq, Show)
+priv enum DcsCursorStyle {
+    Block
+    BlockHollow
+    Underline
+    Bar
+}
+
+/// Terminal facts that a DECRQSS reply reports. Margins are zero-based.
+@derive(Copy, Eq, Show)
+priv struct DcsQueryState {
+    pub sgr: DcsSgrState = DcsSgrState {}
+    pub cursor_blinking: bool = true
+    pub cursor_style: DcsCursorStyle = DcsCursorStyle.Block
+    pub margin_top: u16 = 0
+    pub margin_bottom: u16 = 23
+    pub margin_left: u16 = 0
+    pub margin_right: u16 = 79
+    pub left_right_margin_enabled: bool = false
+    /// DECSCA protection in effect.
+    pub protection_dec: bool = false
+    /// DECSACE rectangle extent rather than stream extent.
+    pub rectangle_extent: bool = false
+    /// DECSASD status line is the active display.
+    pub status_line_active: bool = false
+    /// Whether modifyOtherKeys is at level 2.
+    pub modify_other_keys: bool = false
+    /// Lines per page, for DECSLPP and DECSNLS.
+    pub rows: u16 = 24
+}
+
+/// Appends the DECRQSS reply for `request`. The reply is `DCS 1 $$ r <setting> ST` when the
+/// request is recognized and `DCS 0 $$ r ST` otherwise.
+priv fn dcs_decrqss_response(request: DcsRequest, state: DcsQueryState, mut out: std.bytes.Bytes) {
+    let valid = request != DcsRequest.Unknown && !(request == DcsRequest.Decslrm && !state.left_right_margin_enabled)
+    out.push_str("\x1bP")
+    out.push_byte(if valid { '1' } else { '0' })
+    out.push_str("$$r")
+    match request {
+        .Unknown => {}
+        .Sgr => {
+            dcs_write_sgr(mut out, state.sgr)
+            out.push_byte('m')
+        }
+        .Decscusr => dcs_write_cursor_style(mut out, state)
+        .Decstbm => {
+            out.push_u64(state.margin_top.to_u64() + 1)
+            out.push_byte(';')
+            out.push_u64(state.margin_bottom.to_u64() + 1)
+            out.push_byte('r')
+        }
+        .Decslrm => {
+            if state.left_right_margin_enabled {
+                out.push_u64(state.margin_left.to_u64() + 1)
+                out.push_byte(';')
+                out.push_u64(state.margin_right.to_u64() + 1)
+                out.push_byte('s')
+            }
+        }
+        .Decsca => {
+            out.push_byte(if state.protection_dec { '1' } else { '0' })
+            out.push_str("\"q")
+        }
+        .Decsace => {
+            out.push_str(if state.rectangle_extent { "2*x" } else { "0*x" })
+        }
+        .Decsasd => {
+            out.push_byte(if state.status_line_active { '1' } else { '0' })
+            out.push_str("$$}")
+        }
+        .Decssdt => out.push_str("0$$~")
+        .Decscl => out.push_str("65;1\"p")
+        .Decslpp => {
+            out.push_u64(state.rows.to_u64())
+            out.push_byte('t')
+        }
+        .Decsnls => {
+            out.push_u64(state.rows.to_u64())
+            out.push_str("*|")
+        }
+        .ModifyOtherKeys => dcs_write_modify_other_keys(mut out, state.modify_other_keys)
+    }
+    out.push_str("\x1b\\")
+}
+
+/// The XTMODKEYS setting of modifyOtherKeys, without its introducer. Keys that are ambiguous are
+/// always encoded, so the lowest level is 1.
+priv fn dcs_write_modify_other_keys(mut out: std.bytes.Bytes, all_keys: bool) {
+    out.push_str(if all_keys { ">4;2m" } else { ">4;1m" })
+}
+
+priv fn dcs_write_cursor_style(mut out: std.bytes.Bytes, state: DcsQueryState) {
+    let base: u64 = match state.cursor_style {
+        .Block => 1
+        .BlockHollow => 1
+        .Underline => 3
+        .Bar => 5
+    }
+    let code = if state.cursor_blinking { base } else { base + 1 }
+    out.push_u64(code)
+    out.push_str(" q")
+}
+
+priv fn dcs_write_sgr(mut out: std.bytes.Bytes, state: DcsSgrState) {
+    out.push_byte('0')
+    if state.bold {
+        out.push_str(";1")
+    }
+    if state.faint {
+        out.push_str(";2")
+    }
+    if state.italic {
+        out.push_str(";3")
+    }
+    match state.underline {
+        .Off => {}
+        .Single => out.push_str(";4")
+        .Double => out.push_str(";4:2")
+        .Curly => out.push_str(";4:3")
+        .Dotted => out.push_str(";4:4")
+        .Dashed => out.push_str(";4:5")
+    }
+    if state.overline {
+        out.push_str(";53")
+    }
+    if state.blink {
+        out.push_str(";5")
+    }
+    if state.inverse {
+        out.push_str(";7")
+    }
+    if state.invisible {
+        out.push_str(";8")
+    }
+    if state.strikethrough {
+        out.push_str(";9")
+    }
+    dcs_write_sgr_color(mut out, true, state.foreground)
+    dcs_write_sgr_color(mut out, false, state.background)
+}
+
+priv fn dcs_write_sgr_color(mut out: std.bytes.Bytes, foreground: bool, color: DcsSgrColor) {
+    match color {
+        .Unset => {}
+        .Palette(index) => {
+            if index >= 16 {
+                out.push_str(if foreground { ";38:5:" } else { ";48:5:" })
+                out.push_u64(index.to_u64())
+            } else if index >= 8 {
+                out.push_str(if foreground { ";9" } else { ";10" })
+                out.push_u64((index - 8).to_u64())
+            } else {
+                out.push_str(if foreground { ";3" } else { ";4" })
+                out.push_u64(index.to_u64())
+            }
+        }
+        .Rgb(r, g, b) => {
+            out.push_str(if foreground { ";38:2::" } else { ";48:2::" })
+            out.push_u64(r.to_u64())
+            out.push_byte(':')
+            out.push_u64(g.to_u64())
+            out.push_byte(':')
+            out.push_u64(b.to_u64())
+        }
+    }
+}

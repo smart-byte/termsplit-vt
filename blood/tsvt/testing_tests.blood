@@ -1,0 +1,109 @@
+/// Helpers shared by the tests of the terminal.
+namespace tsvt
+
+/// A terminal of the given size after `input`.
+priv fn test_terminal(cols: u64, rows: u64, input: str) -> Terminal {
+    let t = Terminal.new(Config { cols, rows })
+    test_feed(mut t, input)
+    t
+}
+
+/// Writes all of `input`, dropping events and replies when they pile up.
+priv fn test_feed(mut t: Terminal, input: str) { test_write(mut t, std.bytes.of_str(input)) }
+
+/// `test_feed` for input that is not text.
+priv fn test_write(mut t: Terminal, bytes: [u8]) {
+    let at: u64 = 0
+    while at < bytes.len() {
+        at += t.write(bytes[at..bytes.len()])
+        if at < bytes.len() {
+            let _ = test_replies(mut t)
+            while t.next_event() is .Some(_) {}
+        }
+    }
+}
+
+/// The replies collected so far, which are then gone.
+priv fn test_replies(mut t: Terminal) -> str {
+    let out = std.bytes.Bytes.new()
+    t.take_replies(mut out)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Text of row `index` of `read_row`, blanks at its end left out.
+priv fn test_row(t: Terminal, index: u64) -> str {
+    let row = Row.new()
+    let out = std.bytes.Bytes.new()
+    if !t.read_row(index, mut row) { return "" }
+    let kept: u64 = 0
+    for x in 0..row.used {
+        if row.cells.get(x) & CELL_WIDTH >= WIDTH_TAIL { continue }
+        let scalars = std.buf.new<u32>()
+        t.row_scalars(row, x, mut scalars)
+        if scalars.len() == 0 { out.push_byte(' ') }
+        for i in 0..scalars.len() { out.push_scalar(scalars.get(i)) }
+        if scalars.len() != 0 && scalars.get(0) != 32 { kept = out.len() }
+    }
+    out.truncate(kept)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The screen as text: rows separated by newlines, blanks at the end of rows and blank rows at the
+/// end left out.
+priv fn test_screen(t: Terminal) -> str {
+    let out = std.bytes.Bytes.new()
+    let kept: u64 = 0
+    for y in 0..t.rows {
+        if y != 0 { out.push_byte('\n') }
+        let line = test_row(t, t.scrollback_rows() + y)
+        out.push_str(line)
+        if line.len() != 0 { kept = out.len() }
+    }
+    out.truncate(kept)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+test "text wraps, scrolls and is kept" {
+    let t = test_terminal(5, 2, "hello world\r\nab 界")
+    assert test_screen(t) == "d\nab 界"
+    assert t.scrollback_rows() == 2
+    assert test_row(t, 0) == "hello"
+    assert test_row(t, 1) == " worl"
+    assert t.cursor().x == 4 && t.cursor().pending_wrap
+}
+
+/// `count` times `text`.
+priv fn test_repeat(text: str, count: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    for _ in 0..count { out.push_str(text) }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Where cutting `input` into two writes leads to another state, and to which; empty when it never does.
+priv fn test_cut_effect(cols: u64, rows: u64, scrollback_rows: u64, input: str) -> str {
+    let bytes = std.bytes.of_str(input)
+    let whole = test_state_after(cols, rows, scrollback_rows, bytes, 0)
+    for at in 1..bytes.len() {
+        let state = test_state_after(cols, rows, scrollback_rows, bytes, at)
+        if state != whole { return "cut at $at: $state" }
+    }
+    ""
+}
+
+/// What can be seen of a terminal after two writes, of which the first has `cut` bytes: all rows with
+/// their flags and styles, the cursor, the title and the replies.
+priv fn test_state_after(cols: u64, rows: u64, scrollback_rows: u64, bytes: [u8], cut: u64) -> str {
+    let t = Terminal.new(Config { cols, rows, scrollback_rows })
+    test_write(mut t, bytes[0..cut])
+    test_write(mut t, bytes[cut..bytes.len()])
+    let out = std.bytes.Bytes.new()
+    let row = Row.new()
+    for i in 0..t.scrollback_rows() + t.rows() {
+        let _ = t.read_row(i, mut row)
+        out.push_str("$i ${row.flags} ${test_row(t, i)}")
+        for run in std.buf.view_of(row.runs) { out.push_str(" ${run.end} ${t.run_style(row, run)}") }
+        out.push_byte('\n')
+    }
+    out.push_str("${t.cursor()} ${std.text.from_utf8_lossy(t.title())} ${test_replies(mut t)}")
+    std.text.from_utf8_lossy(out.view_of())
+}

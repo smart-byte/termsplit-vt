@@ -1,0 +1,55 @@
+/// Translated from Ghostty terminal/device_attributes.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "device_attributes: primary default" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[c")
+    assert replies(mut t) == "\x1b[?62;22c"
+}
+
+test "device_attributes: primary with clipboard" {
+    let t = terminal(80, 24)
+    t.host.features.clear()
+    t.host.features.push(22)
+    t.host.features.push(52)
+    feed(mut t, "\x1b[c")
+    assert replies(mut t) == "\x1b[?62;22;52c"
+}
+
+test "device_attributes: primary with multiple features" {
+    let t = terminal(80, 24)
+    t.host.conformance_level = 64
+    t.host.features.clear()
+    t.host.features.push(1)
+    t.host.features.push(6)
+    t.host.features.push(22)
+    feed(mut t, "\x1b[c")
+    assert replies(mut t) == "\x1b[?64;1;6;22c"
+}
+
+test "device_attributes: primary no features" {
+    let t = terminal(80, 24)
+    t.host.conformance_level = 1
+    t.host.features.clear()
+    feed(mut t, "\x1b[c")
+    assert replies(mut t) == "\x1b[?1c"
+}
+
+test "device_attributes: secondary default" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[>c")
+    assert replies(mut t) == "\x1b[>1;0;0c"
+}
+
+test "device_attributes: tertiary default" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[=c")
+    assert replies(mut t) == "\x1bP!|00000000\x1b\\"
+}
+
+test "device_attributes: tertiary custom unit id" {
+    let t = terminal(80, 24)
+    t.host.unit_id = 0xAABBCCDD
+    feed(mut t, "\x1b[=c")
+    assert replies(mut t) == "\x1bP!|AABBCCDD\x1b\\"
+}

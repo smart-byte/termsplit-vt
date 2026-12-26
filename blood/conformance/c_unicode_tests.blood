@@ -1,0 +1,19 @@
+/// Translated from Ghostty terminal/c/unicode.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "c/unicode: codepoint_width narrow" {
+    assert tsvt.codepoint_width('a') == 1
+}
+
+test "c/unicode: codepoint_width wide" {
+    assert tsvt.codepoint_width(0x4E00) == 2
+}
+
+test "c/unicode: codepoint_width zero" {
+    assert tsvt.codepoint_width(0x0301) == 0
+}
+
+test "c/unicode: codepoint_width out of range" {
+    assert tsvt.codepoint_width(0x110000) == 1
+    assert tsvt.codepoint_width(0xFFFF_FFFF) == 1
+}

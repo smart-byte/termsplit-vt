@@ -1,0 +1,544 @@
+/// Printing: runs of ASCII, single scalars, grapheme clusters and soft wraps.
+namespace tsvt
+
+/// Combining scalars kept per cell; more are dropped.
+priv const CLUSTER_SUFFIXES: u32 = 64
+/// Space that one more scalar can need in the arena.
+priv const CLUSTER_ROOM: u64 = 67
+/// Kitty graphics placeholder scalar.
+priv const PLACEHOLDER: u32 = 0x10_EEEE
+
+/// First column the cursor cannot print into. Right of the margin, that is the screen edge.
+@inline(always)
+@overflow(wrap)
+priv fn print_limit(t: Terminal) -> u64 { if t.screen.x > t.right { t.cols } else { t.right + 1 } }
+
+/// Prints a run of bytes in 0x20-0x7F.
+@overflow(wrap)
+priv fn print_ascii(mut t: Terminal, text: [u8]) {
+    if t.print_flags != 0 {
+        if t.print_flags != PRINT_PEN {
+            for b in text { print_scalar(mut t, b.to_u32()) }
+            return
+        }
+        pen_refresh(mut t)
+    }
+    let count = text.len()
+    let done: u64 = 0
+    while done < count {
+        if t.screen.pending_wrap { print_wrap(mut t) }
+        let x = t.screen.x
+        let n = std.num.min(count - done, t.cols - x)
+        row_write_ascii(mut t, x, text[done..done + n])
+        done += n
+        if x + n == t.cols {
+            t.screen.x = t.cols - 1
+            t.screen.pending_wrap = true
+        } else {
+            t.screen.x = x + n
+        }
+    }
+    t.previous = text[count - 1].to_u32()
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn row_write_ascii(mut t: Terminal, x: u64, text: [u8]) {
+    let y = t.screen.y
+    let line = line_at(t.screen, y)
+    let count = text.len()
+    let template = t.template
+    if line & ROW_WIDE != 0 {
+        row_detach(mut t, x, x + count, pen_blank(t))
+    } else if line & ROW_RUNS != 0 || (line & ROW_TEXT != 0 && template != 0) {
+        if runs_put(mut t.screen, y, x, template, text) { return }
+    } else if line & ROW_TEXT != 0 {
+        if text_put(mut t.screen, y, x, text) { return }
+    }
+    line = row_extend(mut t.screen, y, x)
+    let at = (line & ROW_OFFSET) + x
+    let out = std.buf.slice_mut(mut t.screen.cells, at, at + count)
+    for i in 0..count { out[i] = template | text[i].to_u64() }
+    line_set(mut t.screen, y, row_reach(line, x + count) | ROW_DIRTY)
+}
+
+/// Prints the first `count` of 64 plain characters or as many as the row has columns left. Returns how
+/// many.
+@inline(never)
+@overflow(wrap)
+priv fn print_to_edge(mut t: Terminal, text: [u8], count: u64) -> u64 {
+    if t.print_flags == 0 {
+        if t.screen.pending_wrap { print_wrap(mut t) }
+        let room = t.cols - t.screen.x
+        let fitting = std.num.min(count, room)
+        if row_put(mut t, text, fitting, fitting == room) { return fitting }
+    }
+    print_ascii(mut t, text[0..count])
+    count
+}
+
+/// Prints the first `count` of 64 plain characters, for which the row has enough columns left, and
+/// moves the cursor; `full` if they reach the last column. Returns false, with nothing done, when the
+/// row has to be rearranged for that.
+@inline(always)
+@overflow(wrap)
+priv fn row_put(mut t: Terminal, text: [u8], count: u64, full: bool) -> bool {
+    let line = line_at(t.screen, t.screen.y)
+    let x = t.screen.x
+    let used = row_used(line)
+    let end = x + count
+    let at = (line & ROW_OFFSET) + x
+    if line & ROW_STORED == 0 {
+        if line & ROW_WIDE != 0 || x > used || at + count + 16 > t.screen.cells.len() { return false }
+        cursor_put(mut t, row_reach(line, end), end, full, text, count)
+        if count == 1 {
+            t.screen.cells.set(at, t.template | text[0].to_u64())
+            return true
+        }
+        cells_put(mut std.buf.slice_mut(mut t.screen.cells, at, at + count + 16), t.template, text, count)
+        return true
+    }
+    if line & ROW_RUNS != 0 || t.template != 0 {
+        at = t.screen.history.page.text_end
+        if x != used || at + SPAN > t.screen.history.page.text.len() { return false }
+        line = runs_extend(mut t.screen.history.page, line, t.template, count)
+        if line == 0 { return false }
+        t.screen.history.page.text_end = at + count
+        cursor_put(mut t, line, end, full, text, count)
+        let out = std.buf.slice_mut(mut t.screen.history.page.text, at, at + SPAN)
+        std.simd.u8x64.store_slice(std.simd.u8x64.load_slice(text, 0), mut out, 0)
+        return true
+    }
+    if end <= used {
+        if at + SPAN > t.screen.history.page.text.len() { return false }
+        cursor_put(mut t, line, end, full, text, count)
+        if count == 1 {
+            t.screen.history.page.text.set(at, text[0])
+            return true
+        }
+        let out = std.buf.slice_mut(mut t.screen.history.page.text, at, at + SPAN)
+        let old = std.simd.u8x64.load_slice(out, 0)
+        let new = std.simd.u8x64.load_slice(text, 0)
+        std.simd.u8x64.store_slice(std.simd.u8x64.select(std.simd.u8x64.load(ORDER, 0) < std.simd.u8x64.splat(count.to_u8()), new, old), mut out, 0)
+        return true
+    }
+    // Only the last row in the text of the page can grow.
+    let last = t.screen.history.page.text_end
+    if used != 0 && (line & ROW_OFFSET) + used != last { return false }
+    at = last + x - used
+    if x < used || at + SPAN > t.screen.history.page.text.len() { return false }
+    t.screen.history.page.text_end = at + count
+    cursor_put(mut t, (line & ~(ROW_USED | ROW_OFFSET)) | (end << ROW_USED_SHIFT) | (last - used), end, full, text, count)
+    let out = std.buf.slice_mut(mut t.screen.history.page.text, last, at + SPAN)
+    let blank: u64 = 0
+    while blank < x - used {
+        std.simd.u8x64.store_slice(std.simd.u8x64.splat(0), mut out, blank)
+        blank += SPAN
+    }
+    std.simd.u8x64.store_slice(std.simd.u8x64.load_slice(text, 0), mut out, x - used)
+    true
+}
+
+/// `row_put` moves the cursor behind the `count` characters that end before column `end`; `full` if that
+/// is the last one. `line` is the new header of the row.
+@inline(always)
+@overflow(wrap)
+priv fn cursor_put(mut t: Terminal, line: u64, end: u64, full: bool, text: [u8], count: u64) {
+    line_set(mut t.screen, t.screen.y, line | ROW_DIRTY)
+    t.screen.x = if full { end - 1 } else { end }
+    if full { t.screen.pending_wrap = true }
+    t.previous = text[(count - 1) & 63].to_u32()
+}
+
+/// The index of each lane.
+priv const ORDER: [u8; 64] = order()
+
+priv fn order() -> [u8; 64] {
+    let lanes: [u8; 64] = [0; 64]
+    for i in 0..64 { lanes[i] = i.to_u8() }
+    lanes
+}
+
+/// Writes the first `count` characters of `text`. There are 16 more cells than that.
+@inline(always)
+@overflow(wrap)
+priv fn cells_put(mut cells: [u64], template: u64, text: [u8], count: u64) {
+    let at: u64 = 0
+    while at + 8 < count {
+        cells_put_eight(mut cells[at..at + 8], template, std.bytes.load_u64_le(text, at))
+        at += 8
+    }
+    cells_put_short(mut cells[at..at + 16], template, std.bytes.load_u64_le(text, at), count - at)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn cells_put_eight(mut cells: [u64], template: u64, word: u64) {
+    for i in 0..8 { cells[i] = template | ((word >> (i * 8)) & 0xFF) }
+}
+
+/// Writes the first `count` of eight characters without a branch on how many there are: eight cells are
+/// written, and then the ones after `count` again as they were.
+@inline(always)
+@overflow(wrap)
+priv fn cells_put_short(mut cells: [u64], template: u64, word: u64, count: u64) {
+    let rest: [u64; 8] = [0; 8]
+    let end = std.num.min(count, 8)
+    for i in 0..8 { rest[i] = cells[end + i] }
+    cells_put_eight(mut cells, template, word)
+    for i in 0..8 { cells[end + i] = rest[i] }
+}
+
+/// Appends characters that look like `template` to a row that then is one in runs. Returns false, with
+/// the row unchanged, when it does not end at column `x` or is not the last one in the page.
+@inline(never)
+@overflow(wrap)
+priv fn runs_put(mut s: Screen, y: u64, x: u64, template: u64, text: [u8]) -> bool {
+    if x != row_used(line_at(s, y)) { return false }
+    page_reserve(mut s.history, s.rows, text.len(), (x + text.len()) / 128 + 8)
+    let done: u64 = 0
+    while done < text.len() {
+        let count = std.num.min(text.len() - done, 255)
+        let line = runs_extend(mut s.history.page, line_at(s, y), template, count)
+        if line == 0 { return false }
+        text_append(mut s.history.page, text[done..done + count])
+        line_set(mut s, y, line | ROW_DIRTY)
+        done += count
+    }
+    true
+}
+
+/// Writes plain characters into a row that is stored as bytes. Returns false, with nothing done, when
+/// the row would have to grow but does not end the text of the page.
+@inline(always)
+@overflow(wrap)
+priv fn text_put(mut s: Screen, y: u64, x: u64, text: [u8]) -> bool {
+    text_reserve(mut s.history, s.rows, x + text.len())
+    let at = text_place(mut s, y, x, x + text.len())
+    if at == TEXT_NOWHERE { return false }
+    let count = text.len()
+    if count < 64 {
+        s.history.page.text.copy_from_slice(at, text, 0, count)
+        return true
+    }
+    let out = std.buf.slice_mut(mut s.history.page.text, at, at + count)
+    let done: u64 = 0
+    while done + 64 < count {
+        std.simd.u8x64.store_slice(std.simd.u8x64.load_slice(text, done), mut out, done)
+        done += 64
+    }
+    std.simd.u8x64.store_slice(std.simd.u8x64.load_slice(text, count - 64), mut out, count - 64)
+    true
+}
+
+priv const TEXT_NOWHERE: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+/// Makes columns `x..end` part of row `y`, which is stored as bytes, and returns where they are.
+@inline(always)
+@overflow(wrap)
+priv fn text_place(mut s: Screen, y: u64, x: u64, end: u64) -> u64 {
+    let line = line_at(s, y)
+    let at = line & ROW_OFFSET
+    let used = row_used(line)
+    if end > used {
+        if used == 0 {
+            at = s.history.page.text_end
+        } else if at + used != s.history.page.text_end { return TEXT_NOWHERE }
+        if x > used { text_blank(mut s.history.page.text, at + used, x - used) }
+        s.history.page.text_end = at + end
+        line = (line & ~(ROW_USED | ROW_OFFSET)) | (end << ROW_USED_SHIFT) | at
+    }
+    line_set(mut s, y, line | ROW_DIRTY)
+    at + x
+}
+
+@inline(never)
+@overflow(wrap)
+priv fn text_blank(mut text: buf<u8>, at: u64, count: u64) {
+    let out = std.buf.slice_mut(mut text, at, at + count)
+    out.fill(0)
+}
+
+/// The header after cells up to `end` were written.
+@inline(always)
+@overflow(wrap)
+priv fn row_reach(line: u64, end: u64) -> u64 {
+    let used = end << ROW_USED_SHIFT
+    if line & ROW_USED < used { (line & ~ROW_USED) | used } else { line }
+}
+
+/// Continues on the next row. Only a wrap at the screen edge joins the two rows for reflow, and only
+/// where a next row follows: none does when a part of the rows scrolls, or nothing.
+@overflow(wrap)
+priv fn print_wrap(mut t: Terminal) {
+    let at_bottom = t.screen.y == t.bottom
+    let joined = t.screen.x + 1 == t.cols && (if at_bottom { !has_side_margins(t) } else { t.screen.y + 1 < t.rows })
+    if joined {
+        // Under the margins stands what the line went on in before; the new row takes its place.
+        if at_bottom && t.bottom + 1 < t.rows { line_unmark(mut t.screen, t.bottom + 1, ROW_CONTINUED) }
+        line_mark(mut t.screen, t.screen.y, ROW_WRAP)
+    }
+    row_next(mut t)
+    t.screen.x = t.left
+    let marks = t.screen.marks & CELL_SEMANTIC
+    if marks & SEMANTIC_PROMPT != 0 || (marks != 0 && !t.screen.clear_eol) { prompt_continues(mut t) }
+    if joined { line_mark(mut t.screen, t.screen.y, ROW_CONTINUED) }
+}
+
+/// Writes one cell under the cursor in the pen style. `content` is a scalar plus width bits.
+@overflow(wrap)
+priv fn cell_write(mut t: Terminal, content: u64) {
+    if t.print_flags & PRINT_PEN != 0 { pen_refresh(mut t) }
+    let x = t.screen.x
+    let y = t.screen.y
+    let line = row_extend(mut t.screen, y, x)
+    let at = (line & ROW_OFFSET) + x
+    let width = content & CELL_WIDTH
+    if line & ROW_WIDE != 0 && x < row_used(line) {
+        let old = t.screen.cells.get(at) & CELL_WIDTH
+        if old != width && width_is_pair(old) {
+            let blank = pen_blank(t)
+            if old == WIDTH_TAIL {
+                if x > 0 { t.screen.cells.set(at - 1, blank) }
+            } else if x + 1 < t.cols {
+                t.screen.cells.set(at + 1, blank)
+                if blank != 0 { line = row_reach(line, x + 2) }
+            }
+            // Only the wide character that starts the row can have left a spacer head above.
+            if y > 0 && x == (if old == WIDTH_TAIL { 1 } else { 0 }) { spacer_head_clear(mut t.screen, t.cols, y - 1) }
+        }
+    }
+    t.screen.cells.set(at, t.template | content)
+    if width != 0 { line |= ROW_WIDE }
+    if content == PLACEHOLDER.to_u64() { line |= ROW_PLACEHOLDER }
+    line_set(mut t.screen, y, row_reach(line, x + 1) | ROW_DIRTY)
+}
+
+/// Prints one scalar with every mode applied.
+@overflow(wrap)
+priv fn print_scalar(mut t: Terminal, c: u32) {
+    if t.print_flags & PRINT_STATUS_LINE != 0 { return }
+    let mapped = if t.print_flags & PRINT_CHARSET != 0 { charset_print(mut t, c) } else { c }
+    let limit = print_limit(t)
+    if c > 0xFF && t.modes & MODE_CLUSTERS != 0 && print_joins(mut t, c, limit) { return }
+    let width = printed_width(c)
+    if width == 0 {
+        if t.modes & MODE_CLUSTERS == 0 { print_combining(mut t, c) }
+        return
+    }
+    print_apart(mut t, c, mapped, width)
+}
+
+/// Prints a scalar that does not join the character before it. `mapped` is what the cell shows.
+@overflow(wrap)
+priv fn print_apart(mut t: Terminal, c: u32, mapped: u32, width: u64) {
+    let limit = print_limit(t)
+    t.previous = c
+    let wraps = t.modes & MODE_WRAPAROUND != 0
+    if t.screen.pending_wrap {
+        if wraps {
+            print_wrap(mut t)
+            limit = t.right + 1
+        } else {
+            // As in xterm, also a character that then does not fit uses it up.
+            t.screen.pending_wrap = false
+        }
+    }
+    if t.modes & MODE_INSERT != 0 && t.screen.x + width < t.cols { insert_blanks(mut t, width) }
+    if width == 1 {
+        cell_write(mut t, mapped.to_u64())
+    } else if limit - t.left > 1 {
+        if t.screen.x + 1 == limit {
+            if !wraps { return }
+            print_spacer_and_wrap(mut t, limit)
+            limit = t.right + 1
+        }
+        cell_write(mut t, mapped.to_u64() | WIDTH_WIDE)
+        t.screen.x += 1
+        cell_write(mut t, WIDTH_TAIL)
+    } else {
+        cell_write(mut t, 0)
+    }
+    t.screen.pending_wrap = t.screen.x + 1 == limit
+    if !t.screen.pending_wrap { t.screen.x += 1 }
+}
+
+/// A wide character does not fit in the last column: fill it and wrap. At the screen edge the
+/// filler is a spacer head, so that reflow can drop it.
+@overflow(wrap)
+priv fn print_spacer_and_wrap(mut t: Terminal, limit: u64) {
+    if limit == t.cols {
+        line_mark(mut t.screen, t.screen.y, ROW_WRAP)
+        cell_write(mut t, WIDTH_HEAD)
+    } else {
+        cell_write(mut t, 0)
+    }
+    print_wrap(mut t)
+}
+
+/// Attaches a zero-width scalar to the character before the cursor (mode 2027 off).
+@overflow(wrap)
+priv fn print_combining(mut t: Terminal, c: u32) {
+    let x = t.screen.x
+    if !t.screen.pending_wrap {
+        if x == 0 { return }
+        x -= 1
+    }
+    let at = row_open(mut t.screen, t.screen.y) & ROW_OFFSET
+    if cell_at(t.screen, x, t.screen.y) & CELL_WIDTH == WIDTH_TAIL && x > 0 { x -= 1 }
+    let base = cell_codepoint(cell_at(t.screen, x, t.screen.y), t.screen.history.page.clusters)
+    if base == 0 { return }
+    if (c == 0xFE0E || c == 0xFE0F) && break_class(unicode_props(base)) != BREAK_PICTOGRAPH { return }
+    cluster_append(mut t, at + x, c)
+    line_mark(mut t.screen, t.screen.y, ROW_DIRTY)
+}
+
+/// Adds `c` to the character before the cursor unless a cluster boundary separates them. Returns
+/// whether `c` was consumed.
+@overflow(wrap)
+priv fn print_joins(mut t: Terminal, c: u32, limit: u64) -> bool {
+    let y = t.screen.y
+    let wraps = t.modes & MODE_WRAPAROUND != 0
+    let under_cursor = if wraps {
+        t.screen.pending_wrap
+    } else {
+        t.screen.x + 1 == limit && cell_codepoint(cell_at(t.screen, t.screen.x, y), t.screen.history.page.clusters) != 0
+    }
+    if !under_cursor && t.screen.x == 0 { return false }
+    let x = if under_cursor { t.screen.x } else { t.screen.x - 1 }
+    if cell_at(t.screen, x, y) & CELL_WIDTH == WIDTH_TAIL && x > 0 { x -= 1 }
+    let cell = cell_at(t.screen, x, y)
+    let base = cell_codepoint(cell, t.screen.history.page.clusters)
+    if base == 0 { return false }
+    let state = ClusterState { base: .Default, linked: false }
+    let previous = base
+    if cell & CELL_TAG == TAG_CLUSTER {
+        let scalars = t.cluster(cell)
+        for next in scalars[1..scalars.len()] {
+            let _ = cluster_break(mut state, break_class(unicode_props(previous)), break_class(unicode_props(next)))
+            previous = next
+        }
+    }
+    if cluster_break(mut state, break_class(unicode_props(previous)), break_class(unicode_props(c))) { return false }
+    let at = row_open(mut t.screen, y) & ROW_OFFSET
+    match cluster_width_effect(previous, c) {
+        .Ignore => { return true }
+        .NoChange => {}
+        .Narrow => {
+            if cell & CELL_WIDTH == WIDTH_WIDE {
+                cell_make_narrow(mut t.screen, at + x)
+                if x + 1 < t.cols { cell_make_narrow(mut t.screen, at + x + 1) }
+                t.screen.pending_wrap = false
+                t.screen.x = std.num.min(x + 1, limit - 1)
+            }
+        }
+        .Wide => {
+            if x + 1 == limit && !wraps && cell & CELL_WIDTH != WIDTH_WIDE { return true }
+            if cell & CELL_WIDTH != WIDTH_WIDE && limit - t.left > 1 {
+                // The character keeps its look, whatever the pen is by now.
+                if t.print_flags & PRINT_PEN != 0 { pen_refresh(mut t) }
+                let pen = std.mem.replace(mut t.template, cell & (CELL_STYLE | CELL_PROTECTED | CELL_SEMANTIC))
+                t.screen.x = x
+                let end = limit
+                if x + 1 == limit {
+                    // The wrap can begin a new page, which only takes over the clusters of cells that are left.
+                    let marks: Vec<u32> = if cell & CELL_TAG == TAG_CLUSTER { std.slice.to_vec(t.cluster(cell)) } else { [base] }
+                    print_spacer_and_wrap(mut t, limit)
+                    end = t.right + 1
+                    cell_write(mut t, base.to_u64() | WIDTH_WIDE)
+                    y = t.screen.y
+                    x = t.screen.x
+                    at = line_at(t.screen, y) & ROW_OFFSET
+                    for i in 1..marks.len() { cluster_append(mut t, at + x, marks[i]) }
+                } else {
+                    t.screen.cells.set(at + x, (cell & ~CELL_WIDTH) | WIDTH_WIDE)
+                    line_mark(mut t.screen, y, ROW_WIDE)
+                }
+                t.screen.x += 1
+                cell_write(mut t, WIDTH_TAIL)
+                t.template = pen
+                if t.screen.x + 1 == end { t.screen.pending_wrap = true } else { t.screen.x += 1 }
+            }
+        }
+    }
+    cluster_append(mut t, at + x, c)
+    line_mark(mut t.screen, y, ROW_DIRTY)
+    true
+}
+
+/// Appends `c` to the cluster of the cell at buffer index `at`.
+@overflow(wrap)
+priv fn cluster_append(mut t: Terminal, at: u64, c: u32) {
+    if clusters_have_room(mut t.screen, CLUSTER_ROOM) {
+        t.screen.cells.set(at, cluster_extend(mut t.screen.history.page.clusters, t.screen.cells.get(at), c))
+    }
+}
+
+/// Returns `cell` with `c` appended to its text; an empty cell stays as it is. There must be
+/// `CLUSTER_ROOM` left for offsets.
+///
+/// Clusters live in one arena as a length followed by the scalars. The newest cluster grows in
+/// place; an older one is copied to the end first.
+@overflow(wrap)
+priv fn cluster_extend(mut clusters: buf<u32>, cell: u64, c: u32) -> u64 {
+    let end = clusters.len()
+    let first = cell & CELL_PAYLOAD
+    if cell & CELL_TAG == TAG_CLUSTER {
+        let count = clusters.get(first)
+        if count > CLUSTER_SUFFIXES { return cell }
+        if first + 1 + count.to_u64() == end {
+            clusters.push(c)
+            clusters.set(first, count + 1)
+            return cell
+        }
+        clusters.reserve(count.to_u64() + 2)
+        clusters.copy_within(end, first, count.to_u64() + 1)
+        clusters.set(end, count + 1)
+        clusters.push(c)
+    } else {
+        if first == 0 || cell & CELL_TAG != 0 { return cell }
+        let new: [u32; 3] = [2, first.to_u32(), c]
+        clusters.reserve(3)
+        clusters.copy_from_slice(end, new, 0, 3)
+    }
+    (cell & ~(CELL_PAYLOAD | CELL_TAG)) | TAG_CLUSTER | end
+}
+
+/// REP: prints the last printed scalar again.
+///
+/// Where that is slow, a short sequence must not ask for much work. After a whole screen of it, only
+/// as many follow as lead to the same column.
+@overflow(wrap)
+priv fn print_repeat(mut t: Terminal, count: u64) {
+    let c = t.previous
+    if c == 0 { return }
+    let rest = std.num.max(count, 1)
+    // The character 128 times.
+    let text: [u8; 512] = [c.to_u8(); 512]
+    let length: u64 = 1
+    if c >= 0x80 {
+        let one = std.bytes.Bytes.new()
+        length = one.push_scalar(c)
+        for i in 0..128 * length { text[i] = one.byte(i % length) }
+    }
+    let width = print_limit(t) - t.left
+    let slow = t.cols + width * t.rows
+    while rest > 0 {
+        let some = text[0..std.num.min(rest, 128) * length]
+        let done: u64 = 0
+        if t.print_flags & ~PRINT_PEN == 0 {
+            if c < 0x80 { print_ascii(mut t, some) }
+            done = if c < 0x80 { some.len() } else { print_mixed(mut t, some, 0) / length }
+        }
+        if done == 0 {
+            print_scalar(mut t, c)
+            done = 1
+            slow -= 1
+            if slow == 0 {
+                let in_row = std.num.max(width / std.num.max(printed_width(c), 1), 1)
+                rest = (rest - 1) % in_row + 1
+            }
+        }
+        rest -= done
+    }
+}

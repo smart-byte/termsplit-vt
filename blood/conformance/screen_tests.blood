@@ -1,0 +1,1539 @@
+/// Translated from Ghostty terminal/Screen.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "Screen: Screen read and write" {
+    let t = terminal_with(80, 24, 1000)
+    assert t.cursor().style == tsvt.Style {}
+    feed(mut t, "hello, world")
+    assert screen_string(t) == "hello, world"
+}
+
+test "Screen: Screen read and write newline" {
+    let t = terminal_with(80, 24, 1000)
+    print(mut t, "hello\nworld")
+    assert screen_string(t) == "hello\nworld"
+}
+
+test "Screen: Screen read and write scrollback" {
+    let t = terminal_with(80, 2, 1000)
+    print(mut t, "hello\nworld\ntest")
+    assert screen_string(t) == "hello\nworld\ntest"
+    assert plain_string(t) == "world\ntest"
+}
+
+test "Screen: Screen read and write no scrollback small" {
+    let t = terminal_with(80, 2, 0)
+    print(mut t, "hello\nworld\ntest")
+    assert screen_string(t) == "world\ntest"
+    assert plain_string(t) == "world\ntest"
+}
+
+test "Screen: Screen read and write no scrollback large" {
+    let t = terminal_with(80, 2, 0)
+    for i in 0..1000 {
+        print(mut t, "$i\n")
+    }
+    print(mut t, "1000")
+    assert screen_string(t) == "999\n1000"
+}
+
+test "Screen: Screen scrollClear across pages migrates cursor style and hyperlink" {
+    let t = terminal_with(10, 10, 10)
+    print(mut t, "1\n2\n3\n4\n5\n6\n7\n8\n9\n10")
+    feed(mut t, "\x1b[1;1H\x1b[1m\x1b]8;;https://example.com/\x1b\\")
+    assert screen_bold(t.cursor().style) && t.cursor().style.link != 0
+    feed(mut t, "\x1b[22J")
+    assert screen_bold(t.cursor().style) && t.cursor().style.link != 0
+    feed(mut t, "B")
+    let cell = style_at(t, active_at(t, 0, 0))
+    assert screen_bold(cell) && cell.link != 0
+}
+
+test "Screen: Screen style basics" {
+    let t = terminal_with(80, 24, 1000)
+    feed(mut t, "\x1b[1m")
+    assert t.cursor().style != tsvt.Style {}
+    assert screen_bold(t.cursor().style) && !screen_italic(t.cursor().style)
+    feed(mut t, "\x1b[3m")
+    assert t.cursor().style != tsvt.Style {}
+    assert screen_bold(t.cursor().style) && screen_italic(t.cursor().style)
+}
+
+test "Screen: Screen setAttributes applies several attributes with one style" {
+    let t = terminal_with(80, 24, 1000)
+    let palette_100 = tsvt.Style { fg: tsvt.COLOR_PALETTE | 100, attrs: tsvt.ATTR_BOLD | tsvt.ATTR_ITALIC }
+    feed(mut t, "\x1b[1;3;38;5;100m")
+    assert t.cursor().style == palette_100
+    feed(mut t, "\x1b[0;1;3;38;5;100m")
+    assert t.cursor().style == palette_100
+    feed(mut t, "\x1b[1;0m")
+    assert t.cursor().style == tsvt.Style {}
+    feed(mut t, "\x1b[1m\x1b[m")
+    assert t.cursor().style == tsvt.Style {}
+}
+
+test "Screen: Screen style reset to default" {
+    let t = terminal_with(80, 24, 1000)
+    feed(mut t, "\x1b[1m")
+    assert t.cursor().style != tsvt.Style {}
+    feed(mut t, "\x1b[22m")
+    assert t.cursor().style == tsvt.Style {}
+}
+
+test "Screen: Screen style reset with unset" {
+    let t = terminal_with(80, 24, 1000)
+    feed(mut t, "\x1b[1m")
+    assert t.cursor().style != tsvt.Style {}
+    feed(mut t, "\x1b[0m")
+    assert t.cursor().style == tsvt.Style {}
+}
+
+test "Screen: Screen clearRows active one line" {
+    let t = terminal_with(80, 24, 1000)
+    feed(mut t, "hello, world")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[H\x1b[0J")
+    assert term3_dirty(mut t, mut frame, 0)
+    assert screen_string(t) == ""
+}
+
+test "Screen: Screen clearRows active multi line" {
+    let t = terminal_with(80, 24, 1000)
+    print(mut t, "hello\nworld")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[H\x1b[0J")
+    assert term3_dirty(mut t, mut frame, 0)
+    assert term3_dirty(mut t, mut frame, 1)
+    assert screen_string(t) == ""
+}
+
+test "Screen: Screen clearRows active styled line" {
+    let t = terminal_with(80, 24, 1000)
+    feed(mut t, "\x1b[1mhello world\x1b[0m\x1b[H\x1b[0J")
+    assert screen_string(t) == ""
+}
+
+test "Screen: Screen clearRows protected" {
+    let t = terminal_with(80, 24, 1000)
+    feed(mut t, "UNPROTECTED\x1b[1\"qPROTECTED\x1b[0\"qUNPROTECTED\r\n\x1b[1\"qPROTECTED\x1b[0\"qUNPROTECTED\x1b[1\"qPROTECTED\x1b[0\"q")
+    feed(mut t, "\x1b[H\x1b[?2J")
+    assert screen_string(t) == "           PROTECTED\nPROTECTED           PROTECTED"
+}
+
+test "Screen: Screen eraseRows history" {
+    let t = terminal_with(5, 5, 1000)
+    print(mut t, "1\n2\n3\n4\n5\n6")
+    assert plain_string(t) == "2\n3\n4\n5\n6"
+    assert screen_string(t) == "1\n2\n3\n4\n5\n6"
+    feed(mut t, "\x1b[3J")
+    assert plain_string(t) == "2\n3\n4\n5\n6"
+    assert screen_string(t) == "2\n3\n4\n5\n6"
+}
+
+test "Screen: Screen eraseRows history with more lines" {
+    let t = terminal_with(5, 5, 1000)
+    print(mut t, "A\nB\nC\n1\n2\n3\n4\n5\n6")
+    assert plain_string(t) == "2\n3\n4\n5\n6"
+    assert screen_string(t) == "A\nB\nC\n1\n2\n3\n4\n5\n6"
+    feed(mut t, "\x1b[3J")
+    assert plain_string(t) == "2\n3\n4\n5\n6"
+    assert screen_string(t) == "2\n3\n4\n5\n6"
+}
+
+test "Screen: Screen eraseRows active partial" {
+    let t = terminal_with(5, 5, 0)
+    print(mut t, "1\n2\n3")
+    assert plain_string(t) == "1\n2\n3"
+    feed(mut t, "\x1b[H\x1b[2M")
+    assert plain_string(t) == "3"
+    assert screen_string(t) == "3"
+}
+
+test "Screen: cursorDown across pages preserves style" {
+    let t = terminal_with(10, 3, 10)
+    print(mut t, times("\n", 20))
+    feed(mut t, "\x1b[A\x1b[1m")
+    assert screen_bold(t.cursor().style)
+    feed(mut t, "\x1b[B")
+    assert screen_bold(t.cursor().style)
+}
+
+test "Screen: cursorUp across pages preserves style" {
+    let t = terminal_with(10, 3, 10)
+    print(mut t, times("\n", 20))
+    feed(mut t, "\x1b[1m")
+    assert screen_bold(t.cursor().style)
+    feed(mut t, "\x1b[A")
+    assert screen_bold(t.cursor().style)
+}
+
+test "Screen: cursorAbsolute across pages preserves style" {
+    let t = terminal_with(10, 3, 10)
+    print(mut t, times("\n", 20))
+    feed(mut t, "\x1b[1m")
+    assert screen_bold(t.cursor().style)
+    feed(mut t, "\x1b[2;2H")
+    assert screen_bold(t.cursor().style)
+}
+
+test "Screen: cursorAbsolute to page with insufficient capacity" {
+    let t = terminal_with(10, 3, 10)
+    print(mut t, times("\n", 20))
+    feed(mut t, "\x1b[1m")
+    assert screen_bold(t.cursor().style)
+    feed(mut t, "\x1b[2;2H")
+    assert screen_bold(t.cursor().style)
+}
+
+test "Screen: scrolling" {
+    let t = terminal_with(10, 3, 0)
+    feed(mut t, "\x1b[48;2;155;0;0m")
+    print(mut t, "1ABCD\n2EFGH\n3IJKL")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1bD")
+    assert term3_dirty(mut t, mut frame, 0)
+    assert term3_dirty(mut t, mut frame, 1)
+    assert term3_dirty(mut t, mut frame, 2)
+    assert plain_string(t) == "2EFGH\n3IJKL"
+    assert screen_bg_rgb_cell(t, 0, 2, 0x9B0000)
+    assert screen_view(t, t.scrollback_rows()) == "2EFGH\n3IJKL"
+}
+
+test "Screen: scrolling with a single-row screen no scrollback" {
+    let t = terminal_with(10, 1, 0)
+    print(mut t, "1ABCD")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1bD")
+    assert term3_dirty(mut t, mut frame, 0)
+    assert plain_string(t) == ""
+}
+
+test "Screen: scrolling with a single-row screen with scrollback" {
+    let t = terminal_with(10, 1, 10)
+    print(mut t, "1ABCD")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1bD")
+    assert term3_dirty(mut t, mut frame, 0)
+    assert plain_string(t) == ""
+    assert selection_string(t, screen_row(t.first_row(), 10), false) == "1ABCD"
+}
+
+test "Screen: scrolling across pages preserves style" {
+    let t = terminal_with(10, 3, 10)
+    feed(mut t, "\x1b[1m")
+    print(mut t, "1ABCD\n2EFGH\n3IJKL")
+    print(mut t, times("\n", 20))
+    assert screen_bold(t.cursor().style)
+}
+
+test "Screen: scroll down from 0" {
+    let t = terminal_with(10, 3, 0)
+    print(mut t, "1ABCD\n2EFGH\n3IJKL")
+    assert plain_string(t) == "1ABCD\n2EFGH\n3IJKL"
+}
+
+test "Screen: scrollback various cases" {
+    let t = terminal_with(10, 3, 10)
+    print(mut t, "1ABCD\n2EFGH\n3IJKL")
+    feed(mut t, "\x1bD")
+    assert screen_view(t, t.scrollback_rows()) == "2EFGH\n3IJKL"
+    assert screen_view(t, t.scrollback_rows()) == "2EFGH\n3IJKL"
+    assert screen_view(t, t.scrollback_rows() - 1) == "1ABCD\n2EFGH\n3IJKL"
+    assert screen_view(t, 0) == "1ABCD\n2EFGH\n3IJKL"
+    assert screen_view(t, t.scrollback_rows()) == "2EFGH\n3IJKL"
+    assert screen_view(t, t.scrollback_rows()) == "2EFGH\n3IJKL"
+    assert screen_view(t, 0) == "1ABCD\n2EFGH\n3IJKL"
+    feed(mut t, "\x1b[H\x1b[0J")
+    assert screen_view(t, 0) == "1ABCD"
+    assert screen_view(t, t.scrollback_rows()) == ""
+}
+
+test "Screen: scrollback with multi-row delta" {
+    let t = terminal_with(10, 3, 10)
+    print(mut t, "1ABCD\n2EFGH\n3IJKL\n4ABCD\n5EFGH\n6IJKL")
+    assert screen_view(t, 0) == "1ABCD\n2EFGH\n3IJKL"
+    assert screen_view(t, t.scrollback_rows()) == "4ABCD\n5EFGH\n6IJKL"
+}
+
+test "Screen: scrollback empty" {
+    let t = terminal_with(10, 3, 10)
+    print(mut t, "1ABCD\n2EFGH\n3IJKL")
+    assert screen_view(t, t.scrollback_rows()) == "1ABCD\n2EFGH\n3IJKL"
+}
+
+test "Screen: scrollback doesn't move viewport if not at bottom" {
+    let t = terminal_with(10, 3, 10)
+    print(mut t, "1ABCD\n2EFGH\n3IJKL\n4ABCD\n5EFGH")
+    let top = t.scrollback_rows() - 1
+    assert screen_view(t, top) == "2EFGH\n3IJKL\n4ABCD"
+    feed(mut t, "\x1bD")
+    assert screen_view(t, top) == "2EFGH\n3IJKL\n4ABCD"
+    feed(mut t, "\x1bD")
+    assert screen_view(t, top) == "2EFGH\n3IJKL\n4ABCD"
+}
+
+test "Screen: scrolling moves selection" {
+    let t = terminal_with(5, 3, 0)
+    print(mut t, "1ABCD\n2EFGH\n3IJKL")
+    let sel = select_range(active_at(t, 0, 1), active_at(t, 4, 1))
+    feed(mut t, "\x1bD")
+    assert sel == select_range(active_at(t, 0, 0), active_at(t, 4, 0))
+    assert selection_string(t, sel, true) == "2EFGH"
+    assert selection_string(t, select_range(active_at(t, 0, 0), active_at(t, 4, 2)), true) == "2EFGH\n3IJKL"
+    // The screen is the bottom of the terminal, so scrolling to it leaves the selection as it is.
+    assert sel == select_range(active_at(t, 0, 0), active_at(t, 4, 0))
+    assert selection_string(t, select_range(active_at(t, 0, 0), active_at(t, 4, 2)), true) == "2EFGH\n3IJKL"
+    feed(mut t, "\x1bD")
+    assert selection_string(t, select_range(active_at(t, 0, 0), active_at(t, 4, 2)), true) == "3IJKL"
+    assert sel.start.row < active_at(t, 0, 0).row && sel.end.row < active_at(t, 0, 0).row
+}
+
+test "Screen: cursorScrollRegionUp simple" {
+    let t = terminal_with(5, 5, 0)
+    print(mut t, "1ABCD\n2EFGH\n3IJKL\n4MNOP\n5QRST")
+    feed(mut t, "\x1b[1;3r\x1b[3;2H\x1b[S")
+    assert t.cursor().x == 1 && t.cursor().y == 2
+    assert screen_string(t) == "2EFGH\n3IJKL\n\n4MNOP\n5QRST"
+}
+
+test "Screen: cursorScrollRegionUp moves selection" {
+    let t = terminal_with(5, 5, 4)
+    print(mut t, "1ABCD\n2EFGH\n3IJKL\n4MNOP\n5QRST")
+    let sel = select_range(active_at(t, 0, 1), active_at(t, 4, 1))
+    feed(mut t, "\x1b[1;3r\x1b[1;1H\x1b[M")
+    // A selection names absolute rows; Ghostty's follows the text to row 0.
+    assert sel == select_range(active_at(t, 0, 1), active_at(t, 4, 1))
+    assert selection_string(t, select_range(active_at(t, 0, 0), active_at(t, 4, 4)), true) == "2EFGH\n3IJKL\n\n4MNOP\n5QRST"
+}
+
+test "Screen: cursorScrollRegionUp region spans pages" {
+    let t = terminal_with(10, 5, 10)
+    print(mut t, "1A\n2B\n3C\n4D\n5E")
+    feed(mut t, "\x1b[2;4r\x1b[4;1H\x1b[1m\x1b[S")
+    assert t.cursor().x == 0 && t.cursor().y == 3
+    assert screen_string(t) == "1A\n3C\n4D\n\n5E"
+}
+
+test "Screen: cursorScrollRegionUp region spans pages with background SGR" {
+    let t = terminal_with(10, 5, 10)
+    print(mut t, "1A\n2B\n3C\n4D\n5E")
+    feed(mut t, "\x1b[2;4r\x1b[4;1H\x1b[48;2;255;0;0m\x1b[S")
+    assert screen_string(t) == "1A\n3C\n4D\n\n5E"
+    for x in 0..t.cols() {
+        assert screen_bg_rgb_cell(t, x, 3, 0xFF0000)
+    }
+}
+
+test "Screen: cursorScrollRegionUp with styled erased row" {
+    let t = terminal_with(5, 3, 0)
+    feed(mut t, "\x1b[1m1ABCD\x1b[0m\r\n2EFGH\r\n3IJKL")
+    feed(mut t, "\x1b[1;3r\x1b[3;1H\x1b[S")
+    assert screen_string(t) == "2EFGH\n3IJKL"
+}
+
+test "Screen: scrolling moves viewport" {
+    let t = terminal_with(10, 3, 10)
+    print(mut t, "1ABCD\n2EFGH\n3IJKL\n")
+    print(mut t, "1ABCD\n2EFGH\n3IJKL")
+    assert screen_view(t, t.scrollback_rows() - 2) == "2EFGH\n3IJKL\n1ABCD"
+}
+
+test "Screen: scroll and clear full screen" {
+    let t = terminal_with(10, 3, 5)
+    print(mut t, "1ABCD\n2EFGH\n3IJKL")
+    assert screen_view(t, t.scrollback_rows()) == "1ABCD\n2EFGH\n3IJKL"
+    feed(mut t, "\x1b[22J")
+    assert plain_string(t) == ""
+    assert screen_string(t) == "1ABCD\n2EFGH\n3IJKL"
+}
+
+test "Screen: scroll and clear partial screen" {
+    let t = terminal_with(10, 3, 5)
+    print(mut t, "1ABCD\n2EFGH")
+    assert plain_string(t) == "1ABCD\n2EFGH"
+    feed(mut t, "\x1b[22J")
+    assert plain_string(t) == ""
+    assert screen_string(t) == "1ABCD\n2EFGH"
+}
+
+test "Screen: scroll and clear empty screen" {
+    let t = terminal_with(10, 3, 5)
+    feed(mut t, "\x1b[22J")
+    assert plain_string(t) == ""
+    assert screen_string(t) == ""
+}
+
+test "Screen: scroll and clear ignore blank lines" {
+    let t = terminal_with(10, 3, 10)
+    print(mut t, "1ABCD\n2EFGH")
+    feed(mut t, "\x1b[22J")
+    assert plain_string(t) == ""
+    feed(mut t, "\x1b[H")
+    print(mut t, "3ABCD\n")
+    assert plain_string(t) == "3ABCD"
+    feed(mut t, "\x1b[22J")
+    assert plain_string(t) == ""
+    feed(mut t, "\x1b[HX")
+    assert screen_string(t) == "1ABCD\n2EFGH\n3ABCD\nX"
+}
+
+test "Screen: scroll above same page" {
+    let t = terminal_with(10, 3, 10)
+    feed(mut t, "\x1b[48;2;155;0;0m")
+    print(mut t, "1ABCD\n2EFGH\n3IJKL")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[2;1H\x1b[H\x1b[M\x1b[2;1H\x1b[L")
+    assert term3_dirty(mut t, mut frame, 0)
+    assert term3_dirty(mut t, mut frame, 1)
+    assert !term3_dirty(mut t, mut frame, 2)
+    assert plain_string(t) == "2EFGH\n\n3IJKL"
+    assert screen_bg_rgb_cell(t, 0, 1, 0x9B0000)
+}
+
+test "Screen: scroll above same page but cursor on previous page" {
+    let t = terminal_with(10, 5, 10)
+    feed(mut t, "\x1b[48;2;155;0;0m")
+    print(mut t, "1A\n2B\n3C\n4D\n5E")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[2;1H\x1b[H\x1b[M\x1b[2;1H\x1b[L")
+    assert term3_dirty(mut t, mut frame, 0)
+    assert term3_dirty(mut t, mut frame, 1)
+    assert plain_string(t) == "2B\n\n3C\n4D\n5E"
+    assert screen_bg_rgb_cell(t, 0, 1, 0x9B0000)
+}
+
+test "Screen: scroll above same page but cursor on previous page last row" {
+    let t = terminal_with(10, 5, 10)
+    feed(mut t, "\x1b[48;2;155;0;0m")
+    print(mut t, "1A\n2B\n3C\n4D\n5E")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[2;1H\x1b[H\x1b[M\x1b[2;1H\x1b[L")
+    assert term3_dirty(mut t, mut frame, 0)
+    assert term3_dirty(mut t, mut frame, 1)
+    assert plain_string(t) == "2B\n\n3C\n4D\n5E"
+    assert screen_bg_rgb_cell(t, 0, 1, 0x9B0000)
+}
+
+test "Screen: scroll above creates new page" {
+    let t = terminal_with(10, 3, 10)
+    feed(mut t, "\x1b[48;2;155;0;0m")
+    print(mut t, "1ABCD\n2EFGH\n3IJKL")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[2;1H\x1b[H\x1b[M\x1b[2;1H\x1b[L")
+    assert term3_dirty(mut t, mut frame, 0)
+    assert term3_dirty(mut t, mut frame, 1)
+    assert plain_string(t) == "2EFGH\n\n3IJKL"
+    assert screen_bg_rgb_cell(t, 0, 1, 0x9B0000)
+}
+
+test "Screen: scroll above with cursor on non-final row" {
+    let t = terminal_with(10, 4, 10)
+    feed(mut t, "\x1b[48;2;155;0;0m")
+    print(mut t, "1AB\n2BC\n3DE\n4FG")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[2;1H\x1b[H\x1b[M\x1b[2;1H\x1b[L")
+    assert term3_dirty(mut t, mut frame, 0)
+    assert term3_dirty(mut t, mut frame, 1)
+    assert plain_string(t) == "2BC\n\n3DE\n4FG"
+    assert screen_bg_rgb_cell(t, 0, 1, 0x9B0000)
+}
+
+test "Screen: scroll above no scrollback bottom of page" {
+    let t = terminal_with(10, 3, 0)
+    feed(mut t, "\x1b[48;2;155;0;0m")
+    print(mut t, "1ABCD\n2EFGH\n3IJKL")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[2;1H\x1b[H\x1b[M\x1b[2;1H\x1b[L")
+    assert term3_dirty(mut t, mut frame, 0)
+    assert term3_dirty(mut t, mut frame, 1)
+    assert plain_string(t) == "2EFGH\n\n3IJKL"
+    assert screen_bg_rgb_cell(t, 0, 1, 0x9B0000)
+}
+
+test "Screen: scroll above hyperlink-dense row to fresh page" {
+    let t = terminal_with(10, 5, 10)
+    print(mut t, "\n\n\n\n")
+    for i in 0..10 {
+        feed(mut t, "\x1b]8;;http://example.com/$i\x1b\\A\x1b]8;;\x1b\\")
+    }
+    feed(mut t, "\x1b[2;1H\x1b[H\x1b[M\x1b[2;1H\x1b[L")
+    for x in 0..10 {
+        let link = t.link(style_at(t, active_at(t, x, 4)).link)
+        assert link.is_some()
+        let .Some(l) = link else { return }
+        assert std.text.from_utf8_lossy(l.uri.view_of()) == "http://example.com/$x"
+    }
+}
+
+test "Screen: scroll above hyperlink-dense row to existing page" {
+    let t = terminal_with(10, 5, 10)
+    print(mut t, "\n\n\n\n")
+    for i in 0..10 {
+        feed(mut t, "\x1b]8;;http://example.com/$i\x1b\\A\x1b]8;;\x1b\\")
+    }
+    print(mut t, "\n\n")
+    feed(mut t, "\x1b[2;1H\x1b[H\x1b[M\x1b[2;1H\x1b[L")
+    let linked: u64 = 0
+    for y in 0..t.rows() {
+        for x in 0..t.cols() {
+            let link = style_at(t, active_at(t, x, y)).link
+            if link != 0 {
+                linked += 1
+                assert t.link(link).is_some()
+            }
+        }
+    }
+    assert linked == 10
+}
+
+test "Screen: clear history with no history" {
+    let t = terminal_with(10, 3, 10)
+    print(mut t, "4ABCD\n5EFGH\n6IJKL")
+    feed(mut t, "\x1b[3J")
+    assert screen_view(t, t.scrollback_rows()) == "4ABCD\n5EFGH\n6IJKL"
+    assert screen_string(t) == "4ABCD\n5EFGH\n6IJKL"
+}
+
+test "Screen: clear history" {
+    let t = terminal_with(10, 3, 10)
+    print(mut t, "1ABCD\n2EFGH\n3IJKL\n4ABCD\n5EFGH\n6IJKL")
+    assert screen_view(t, 0) == "1ABCD\n2EFGH\n3IJKL"
+    feed(mut t, "\x1b[3J")
+    assert screen_view(t, t.scrollback_rows()) == "4ABCD\n5EFGH\n6IJKL"
+    assert screen_string(t) == "4ABCD\n5EFGH\n6IJKL"
+}
+
+test "Screen: clear above cursor" {
+    let t = terminal_with(10, 10, 10)
+    print(mut t, "4ABCD\n5EFGH\n6IJKL")
+    feed(mut t, "\x1b[1;1H\x1b[2K\x1b[2;1H\x1b[2K\x1b[3;6H")
+    assert screen_view(t, t.scrollback_rows()) == "\n\n6IJKL"
+    assert screen_string(t) == "\n\n6IJKL"
+    assert t.cursor().x == 5 && t.cursor().y == 2
+}
+
+test "Screen: clear above cursor with history" {
+    let t = terminal_with(10, 3, 10)
+    print(mut t, "1ABCD\n2EFGH\n3IJKL\n")
+    print(mut t, "4ABCD\n5EFGH\n6IJKL")
+    feed(mut t, "\x1b[1;1H\x1b[2K\x1b[2;1H\x1b[2K\x1b[3;6H")
+    assert screen_view(t, t.scrollback_rows()) == "\n\n6IJKL"
+    assert screen_string(t) == "1ABCD\n2EFGH\n3IJKL\n\n\n6IJKL"
+    assert t.cursor().x == 5 && t.cursor().y == 2
+}
+
+test "Screen: resize (no reflow) more rows" {
+    let t = terminal_with(10, 3, 0)
+    print(mut t, "1ABCD\n2EFGH\n3IJKL")
+    t.resize(10, 10)
+    assert screen_string(t) == "1ABCD\n2EFGH\n3IJKL"
+}
+
+test "Screen: resize (no reflow) less rows" {
+    let t = terminal_with(10, 3, 0)
+    print(mut t, "1ABCD\n2EFGH\n3IJKL")
+    assert t.cursor().x == 5 && t.cursor().y == 2
+    t.resize(10, 2)
+    assert t.cursor().x == 5 && t.cursor().y == 1
+    assert screen_view(t, t.scrollback_rows()) == "2EFGH\n3IJKL"
+}
+
+test "Screen: resize (no reflow) less rows trims blank lines" {
+    let t = terminal_with(10, 3, 0)
+    print(mut t, "1ABCD")
+    feed(mut t, "\x1b[48;2;255;0;0m\r\n\x1b[1X\r\n\x1b[1X\x1b[1;6H")
+    t.resize(6, 2)
+    assert t.cursor().x == 5 && t.cursor().y == 0
+    assert screen_string(t) == "1ABCD"
+}
+
+test "Screen: resize (no reflow) more rows trims blank lines" {
+    let t = terminal_with(10, 3, 0)
+    print(mut t, "1ABCD")
+    feed(mut t, "\x1b[48;2;255;0;0m\r\n\x1b[1X\r\n\x1b[1X\x1b[1;6H")
+    t.resize(10, 7)
+    assert t.cursor().x == 5 && t.cursor().y == 0
+    assert screen_string(t) == "1ABCD"
+}
+
+test "Screen: resize (no reflow) more cols" {
+    let t = terminal_with(10, 3, 0)
+    print(mut t, "1ABCD\n2EFGH\n3IJKL")
+    feed(mut t, "\x1b[?7l")
+    t.resize(20, 3)
+    assert screen_string(t) == "1ABCD\n2EFGH\n3IJKL"
+}
+
+test "Screen: resize (no reflow) less cols" {
+    let t = terminal_with(10, 3, 0)
+    print(mut t, "1ABCD\n2EFGH\n3IJKL")
+    feed(mut t, "\x1b[?7l")
+    t.resize(4, 3)
+    assert screen_string(t) == "1ABC\n2EFG\n3IJK"
+}
+
+test "Screen: resize (no reflow) more rows with scrollback cursor end" {
+    let t = terminal_with(7, 3, 10)
+    print(mut t, "1ABCD\n2EFGH\n3IJKL\n4ABCD\n5EFGH")
+    t.resize(7, 10)
+    assert screen_string(t) == "1ABCD\n2EFGH\n3IJKL\n4ABCD\n5EFGH"
+}
+
+test "Screen: resize (no reflow) less rows with scrollback" {
+    let t = terminal_with(7, 3, 10)
+    print(mut t, "1ABCD\n2EFGH\n3IJKL\n4ABCD\n5EFGH")
+    t.resize(7, 2)
+    assert screen_view(t, t.scrollback_rows()) == "4ABCD\n5EFGH"
+}
+
+test "Screen: resize (no reflow) less rows with empty trailing" {
+    let t = terminal_with(5, 3, 5)
+    print(mut t, "1\n2\n3\n4\n5\n6\n7\n8")
+    feed(mut t, "\x1b[22J\x1b[H")
+    print(mut t, "A\nB")
+    let before = t.cursor()
+    t.resize(5, 2)
+    assert t.cursor().x == before.x && t.cursor().y == before.y
+    assert screen_view(t, t.scrollback_rows()) == "A\nB"
+}
+
+test "Screen: resize (no reflow) more rows with soft wrapping" {
+    let t = terminal_with(2, 3, 3)
+    print(mut t, "1A2B\n3C4E\n5F6G")
+    for y in 0..6 {
+        let row = tsvt.Row.new()
+        assert t.read_row(y, mut row)
+        assert (row.flags & tsvt.ROW_WRAP != 0) == (y % 2 == 0)
+    }
+    t.resize(2, 10)
+    assert screen_string(t) == "1A\n2B\n3C\n4E\n5F\n6G"
+    for y in 0..6 {
+        let row = tsvt.Row.new()
+        assert t.read_row(y, mut row)
+        assert (row.flags & tsvt.ROW_WRAP != 0) == (y % 2 == 0)
+    }
+}
+
+test "Screen: resize more rows no scrollback" {
+    let t = terminal_with(5, 3, 0)
+    print(mut t, "1ABCD\n2EFGH\n3IJKL")
+    let before = t.cursor()
+    t.resize(5, 10)
+    assert t.cursor().x == before.x && t.cursor().y == before.y
+    assert screen_string(t) == "1ABCD\n2EFGH\n3IJKL"
+}
+
+test "Screen: resize more rows with empty scrollback" {
+    let t = terminal_with(5, 3, 10)
+    print(mut t, "1ABCD\n2EFGH\n3IJKL")
+    let before = t.cursor()
+    t.resize(5, 10)
+    assert t.cursor().x == before.x && t.cursor().y == before.y
+    assert screen_string(t) == "1ABCD\n2EFGH\n3IJKL"
+}
+
+test "Screen: resize more rows with populated scrollback" {
+    let t = terminal_with(5, 3, 10)
+    print(mut t, "1ABCD\n2EFGH\n3IJKL\n4ABCD\n5EFGH")
+    assert plain_string(t) == "3IJKL\n4ABCD\n5EFGH"
+    feed(mut t, "\x1b[2;1H")
+    assert codepoints(t, active_at(t, 0, 1)) == [52]
+    t.resize(5, 10)
+    assert codepoints(t, active_at(t, t.cursor().x, t.cursor().y)) == [52]
+    assert plain_string(t) == "3IJKL\n4ABCD\n5EFGH"
+}
+
+test "Screen: resize more cols no reflow" {
+    let t = terminal_with(5, 3, 0)
+    print(mut t, "1ABCD\n2EFGH\n3IJKL")
+    let before = t.cursor()
+    t.resize(10, 3)
+    assert !t.cursor().pending_wrap
+    assert t.cursor().x == before.x + 1 && t.cursor().y == before.y
+    assert plain_string(t) == "1ABCD\n2EFGH\n3IJKL"
+    assert screen_string(t) == "1ABCD\n2EFGH\n3IJKL"
+}
+
+test "Screen: resize more cols perfect split" {
+    let t = terminal_with(5, 3, 0)
+    print(mut t, "1ABCD2EFGH3IJKL")
+    t.resize(10, 3)
+    assert screen_string(t) == "1ABCD2EFGH\n3IJKL"
+}
+
+test "Screen: resize (no reflow) more cols with scrollback scrolled up" {
+    let t = terminal_with(5, 3, 10)
+    print(mut t, "1\n2\n3\n4\n5\n6\n7\n8")
+    assert t.cursor().x == 1 && t.cursor().y == 2
+    assert screen_view(t, t.scrollback_rows() - 4) == "2\n3\n4"
+    t.resize(8, 3)
+    assert screen_string(t) == "1\n2\n3\n4\n5\n6\n7\n8"
+    assert t.cursor().x == 1 && t.cursor().y == 2
+}
+
+test "Screen: resize (no reflow) less cols with scrollback scrolled up" {
+    let t = terminal_with(5, 3, 10)
+    print(mut t, "1\n2\n3\n4\n5\n6\n7\n8")
+    assert t.cursor().x == 1 && t.cursor().y == 2
+    assert screen_view(t, t.scrollback_rows() - 4) == "2\n3\n4"
+    t.resize(4, 3)
+    assert screen_string(t) == "1\n2\n3\n4\n5\n6\n7\n8"
+    assert plain_string(t) == "6\n7\n8"
+    assert t.cursor().x == 1 && t.cursor().y == 2
+}
+
+test "Screen: resize more cols no reflow preserves semantic prompt" {
+    let t = terminal_with(5, 3, 0)
+    feed(mut t, "\x1b]133;C\x07")
+    print(mut t, "1ABCD\n")
+    feed(mut t, "\x1b]133;P;k=i\x07")
+    print(mut t, "2EFGH")
+    feed(mut t, "\x1b]133;C\x07")
+    print(mut t, "\n3IJKL")
+    feed(mut t, "\x1b[?7l")
+    t.resize(10, 3)
+    assert screen_string(t) == "1ABCD\n2EFGH\n3IJKL"
+    for y in 0..3 {
+        let want: u64 = if y == 1 { tsvt.ROW_PROMPT } else { 0 }
+        assert screen_flags(t, y) & tsvt.ROW_PROMPT_MASK == want
+    }
+}
+
+test "Screen: resize more cols with bounded scrollback keeps the active rows" {
+    let t = terminal_with(2, 10, 100)
+    print(mut t, times("A", 80))
+    assert t.scrollback_rows() == 30
+    t.resize(4, 10)
+    assert t.scrollback_rows() == 10
+    assert plain_string(t) == "${times("AAAA\n", 9)}AAAA"
+}
+
+test "Screen: resize more cols with reflow that fits full width" {
+    let t = terminal_with(5, 3, 0)
+    print(mut t, "1ABCD2EFGH\n3IJKL")
+    assert plain_string(t) == "1ABCD\n2EFGH\n3IJKL"
+    feed(mut t, "\x1b[2;1H")
+    assert codepoints(t, active_at(t, 0, 1)) == [50]
+    t.resize(10, 3)
+    assert plain_string(t) == "1ABCD2EFGH\n3IJKL"
+    assert t.cursor().x == 5 && t.cursor().y == 0
+}
+
+test "Screen: resize more cols with reflow that ends in newline" {
+    let t = terminal_with(6, 3, 0)
+    print(mut t, "1ABCD2EFGH\n3IJKL")
+    assert plain_string(t) == "1ABCD2\nEFGH\n3IJKL"
+    feed(mut t, "\x1b[3;1H")
+    assert codepoints(t, active_at(t, 0, 2)) == [51]
+    t.resize(10, 3)
+    assert plain_string(t) == "1ABCD2EFGH\n3IJKL"
+    assert codepoints(t, active_at(t, t.cursor().x, t.cursor().y)) == [51]
+}
+
+test "Screen: resize more cols with reflow that forces more wrapping" {
+    let t = terminal_with(5, 3, 0)
+    print(mut t, "1ABCD2EFGH\n3IJKL")
+    feed(mut t, "\x1b[2;1H")
+    assert codepoints(t, active_at(t, 0, 1)) == [50]
+    assert plain_string(t) == "1ABCD\n2EFGH\n3IJKL"
+    t.resize(7, 3)
+    assert plain_string(t) == "1ABCD2E\nFGH\n3IJKL"
+    assert t.cursor().x == 5 && t.cursor().y == 0
+}
+
+test "Screen: resize more cols with reflow that unwraps multiple times" {
+    let t = terminal_with(5, 3, 0)
+    print(mut t, "1ABCD2EFGH3IJKL")
+    feed(mut t, "\x1b[3;1H")
+    assert codepoints(t, active_at(t, 0, 2)) == [51]
+    assert plain_string(t) == "1ABCD\n2EFGH\n3IJKL"
+    t.resize(15, 3)
+    assert plain_string(t) == "1ABCD2EFGH3IJKL"
+    assert t.cursor().x == 10 && t.cursor().y == 0
+}
+
+test "Screen: resize more cols with populated scrollback" {
+    let t = terminal_with(5, 3, 10)
+    print(mut t, "1ABCD\n2EFGH\n3IJKL\n4ABCD5EFGH")
+    assert plain_string(t) == "3IJKL\n4ABCD\n5EFGH"
+    feed(mut t, "\x1b[3;1H")
+    assert codepoints(t, active_at(t, 0, 2)) == [53]
+    t.resize(10, 3)
+    assert plain_string(t) == "2EFGH\n3IJKL\n4ABCD5EFGH"
+    assert codepoints(t, active_at(t, t.cursor().x, t.cursor().y)) == [53]
+}
+
+test "Screen: resize more cols with reflow" {
+    let t = terminal_with(2, 3, 10)
+    print(mut t, "1ABC\n2DEF\n3ABC\n4DEF")
+    feed(mut t, "\x1b[3;1H")
+    assert codepoints(t, active_at(t, 0, 2)) == [69]
+    assert plain_string(t) == "BC\n4D\nEF"
+    t.resize(7, 3)
+    assert screen_string(t) == "1ABC\n2DEF\n3ABC\n4DEF"
+    assert t.cursor().x == 2 && t.cursor().y == 2
+}
+
+test "Screen: resize cursor references when node survives" {
+    let t = terminal_with(5, 3, 10)
+    feed(mut t, "\x1b[1m\x1b]8;id=resize;https://example.com/\x1b\\abc")
+    t.resize(5, 4)
+    assert screen_bold(t.cursor().style)
+    assert t.cursor().style.link != 0
+}
+
+test "Screen: resize cursor references when node is replaced" {
+    let t = terminal_with(5, 3, 10)
+    feed(mut t, "\x1b[1m\x1b]8;id=resize;https://example.com/\x1b\\abc")
+    t.resize(10, 3)
+    assert screen_bold(t.cursor().style)
+    assert t.cursor().style.link != 0
+}
+
+test "Screen: resize more rows and cols with wrapping" {
+    let t = terminal_with(2, 4, 0)
+    print(mut t, "1A2B\n3C4D")
+    assert plain_string(t) == "1A\n2B\n3C\n4D"
+    t.resize(5, 10)
+    assert !t.cursor().pending_wrap
+    assert t.cursor().x == 4 && t.cursor().y == 1
+    assert plain_string(t) == "1A2B\n3C4D"
+    assert screen_string(t) == "1A2B\n3C4D"
+}
+
+test "Screen: resize less rows no scrollback" {
+    let t = terminal_with(5, 3, 0)
+    print(mut t, "1ABCD\n2EFGH\n3IJKL")
+    feed(mut t, "\x1b[1;1H")
+    let before = t.cursor()
+    t.resize(5, 1)
+    assert t.cursor().x == before.x && t.cursor().y == before.y
+    assert plain_string(t) == "3IJKL"
+    assert screen_string(t) == "3IJKL"
+}
+
+test "Screen: resize less rows moving cursor" {
+    let t = terminal_with(5, 3, 0)
+    print(mut t, "1ABCD\n2EFGH\n3IJKL")
+    feed(mut t, "\x1b[3;2H")
+    assert codepoints(t, active_at(t, 1, 2)) == [73]
+    t.resize(5, 1)
+    assert plain_string(t) == "3IJKL"
+    assert screen_string(t) == "3IJKL"
+    assert t.cursor().x == 1 && t.cursor().y == 0
+}
+
+test "Screen: resize less rows with empty scrollback" {
+    let t = terminal_with(5, 3, 10)
+    print(mut t, "1ABCD\n2EFGH\n3IJKL")
+    t.resize(5, 1)
+    assert screen_string(t) == "1ABCD\n2EFGH\n3IJKL"
+    assert plain_string(t) == "3IJKL"
+}
+
+test "Screen: resize less rows with populated scrollback" {
+    let t = terminal_with(5, 3, 10)
+    print(mut t, "1ABCD\n2EFGH\n3IJKL\n4ABCD\n5EFGH")
+    assert plain_string(t) == "3IJKL\n4ABCD\n5EFGH"
+    t.resize(5, 1)
+    assert screen_string(t) == "1ABCD\n2EFGH\n3IJKL\n4ABCD\n5EFGH"
+    assert plain_string(t) == "5EFGH"
+}
+
+test "Screen: resize less rows with full scrollback" {
+    let t = terminal_with(5, 3, 10)
+    print(mut t, "00000\n1ABCD\n2EFGH\n3IJKL\n4ABCD\n5EFGH")
+    assert plain_string(t) == "3IJKL\n4ABCD\n5EFGH"
+    assert t.cursor().x == 4 && t.cursor().y == 2
+    t.resize(5, 2)
+    assert t.cursor().x == 4 && t.cursor().y == 1
+    assert screen_string(t) == "00000\n1ABCD\n2EFGH\n3IJKL\n4ABCD\n5EFGH"
+    assert plain_string(t) == "4ABCD\n5EFGH"
+}
+
+test "Screen: resize less cols no reflow" {
+    let t = terminal_with(5, 3, 0)
+    print(mut t, "1AB\n2EF\n3IJ")
+    feed(mut t, "\x1b[1;1H")
+    let before = t.cursor()
+    t.resize(3, 3)
+    assert t.cursor().x == before.x && t.cursor().y == before.y
+    assert plain_string(t) == "1AB\n2EF\n3IJ"
+    assert screen_string(t) == "1AB\n2EF\n3IJ"
+}
+
+test "Screen: resize less cols with reflow but row space" {
+    let t = terminal_with(5, 3, 10)
+    print(mut t, "1ABCD")
+    feed(mut t, "\x1b[1;5H")
+    assert codepoints(t, active_at(t, 4, 0)) == [68]
+    t.resize(3, 3)
+    assert plain_string(t) == "1AB\nCD"
+    assert screen_string(t) == "1AB\nCD"
+    assert t.cursor().x == 1 && t.cursor().y == 1
+}
+
+test "Screen: resize less cols with reflow with trimmed rows" {
+    let t = terminal_with(5, 3, 0)
+    print(mut t, "3IJKL\n4ABCD\n5EFGH")
+    t.resize(3, 3)
+    assert plain_string(t) == "CD\n5EF\nGH"
+    assert screen_string(t) == "CD\n5EF\nGH"
+}
+
+test "Screen: resize less cols with reflow with trimmed rows and scrollback" {
+    let t = terminal_with(5, 3, 10)
+    print(mut t, "3IJKL\n4ABCD\n5EFGH")
+    t.resize(3, 3)
+    assert plain_string(t) == "CD\n5EF\nGH"
+    assert screen_string(t) == "3IJ\nKL\n4AB\nCD\n5EF\nGH"
+}
+
+test "Screen: resize less cols with reflow previously wrapped" {
+    let t = terminal_with(5, 3, 0)
+    print(mut t, "3IJKL4ABCD5EFGH")
+    assert screen_string(t) == "3IJKL\n4ABCD\n5EFGH"
+    t.resize(3, 3)
+    assert screen_string(t) == "ABC\nD5E\nFGH"
+}
+
+test "Screen: resize less cols with reflow and scrollback" {
+    let t = terminal_with(5, 3, 10)
+    print(mut t, "1A\n2B\n3C\n4D\n5E")
+    feed(mut t, "\x1b[3;2H")
+    assert codepoints(t, active_at(t, 1, 2)) == [69]
+    t.resize(3, 3)
+    assert plain_string(t) == "3C\n4D\n5E"
+    assert t.cursor().x == 1 && t.cursor().y == 2
+}
+
+test "Screen: resize less cols with reflow previously wrapped and scrollback" {
+    let t = terminal_with(5, 3, 10)
+    print(mut t, "1ABCD2EFGH3IJKL4ABCD5EFGH")
+    assert plain_string(t) == "3IJKL\n4ABCD\n5EFGH"
+    feed(mut t, "\x1b[3;5H")
+    assert codepoints(t, active_at(t, 4, 2)) == [72]
+    t.resize(3, 3)
+    assert plain_string(t) == "CD5\nEFG\nH"
+    assert screen_string(t) == "1AB\nCD2\nEFG\nH3I\nJKL\n4AB\nCD5\nEFG\nH"
+    assert t.cursor().x == 0 && t.cursor().y == 2
+    assert codepoints(t, active_at(t, t.cursor().x, t.cursor().y)) == [72]
+}
+
+test "Screen: resize less cols with scrollback keeps cursor row" {
+    let t = terminal_with(5, 3, 10)
+    print(mut t, "1A\n2B\n3C\n4D\n5E")
+    feed(mut t, "\x1b[22J\x1b[H")
+    t.resize(3, 3)
+    assert plain_string(t) == ""
+    assert t.cursor().x == 0 && t.cursor().y == 0
+}
+
+test "Screen: resize more rows, less cols with reflow with scrollback" {
+    let t = terminal_with(5, 3, 10)
+    print(mut t, "1ABCD\n2EFGH3IJKL\n4MNOP")
+    assert screen_string(t) == "1ABCD\n2EFGH\n3IJKL\n4MNOP"
+    assert plain_string(t) == "2EFGH\n3IJKL\n4MNOP"
+    t.resize(2, 10)
+    assert plain_string(t) == "BC\nD\n2E\nFG\nH3\nIJ\nKL\n4M\nNO\nP"
+    assert screen_string(t) == "1A\nBC\nD\n2E\nFG\nH3\nIJ\nKL\n4M\nNO\nP"
+}
+
+test "Screen: resize more rows, less cols pulls scrollback like separate resizes" {
+    let t = terminal_with(5, 2, 10)
+    print(mut t, "1A\n2B\n3C\n")
+    assert plain_string(t) == "3C"
+    assert t.cursor().y == 1
+    t.resize(4, 4)
+    assert plain_string(t) == "1A\n2B\n3C"
+    assert t.cursor().y == 3
+}
+
+test "Screen: resize more rows then shrink again" {
+    let t = terminal_with(5, 3, 10)
+    print(mut t, "1ABC")
+    t.resize(5, 10)
+    assert plain_string(t) == "1ABC"
+    assert screen_string(t) == "1ABC"
+    t.resize(5, 3)
+    assert screen_string(t) == "1ABC"
+    assert plain_string(t) == "1ABC"
+    t.resize(5, 10)
+    assert plain_string(t) == "1ABC"
+    assert screen_string(t) == "1ABC"
+}
+
+test "Screen: resize less cols to eliminate wide char" {
+    let t = terminal_with(2, 1, 0)
+    print(mut t, "\u{1F600}")
+    assert screen_string(t) == "\u{1F600}"
+    assert width_at(t, screen_at(t, 0, 0)) == tsvt.WIDTH_WIDE
+    assert codepoints(t, screen_at(t, 0, 0)) == [0x1F600]
+    t.resize(1, 1)
+    assert screen_string(t) == ""
+    assert width_at(t, screen_at(t, 0, 0)) == 0
+    assert codepoints(t, screen_at(t, 0, 0)) == []
+}
+
+test "Screen: resize less cols to wrap wide char" {
+    let t = terminal_with(3, 3, 0)
+    print(mut t, "x\u{1F600}")
+    assert screen_string(t) == "x\u{1F600}"
+    assert width_at(t, screen_at(t, 1, 0)) == tsvt.WIDTH_WIDE
+    assert width_at(t, screen_at(t, 2, 0)) == tsvt.WIDTH_TAIL
+    t.resize(2, 3)
+    assert screen_string(t) == "x\n\u{1F600}"
+    assert width_at(t, screen_at(t, 1, 0)) == tsvt.WIDTH_HEAD
+    let row = tsvt.Row.new()
+    assert t.read_row(0, mut row)
+    assert row.flags & tsvt.ROW_WRAP != 0
+}
+
+test "Screen: resize less cols to eliminate wide char with row space" {
+    let t = terminal_with(2, 2, 0)
+    print(mut t, "\u{1F600}")
+    assert screen_string(t) == "\u{1F600}"
+    assert width_at(t, screen_at(t, 0, 0)) == tsvt.WIDTH_WIDE
+    assert width_at(t, screen_at(t, 1, 0)) == tsvt.WIDTH_TAIL
+    t.resize(1, 2)
+    assert screen_string(t) == ""
+}
+
+test "Screen: resize less cols reflows cursor after wrapped text" {
+    let t = terminal_with(50, 7, 0)
+    for i in 0..30 {
+        feed(mut t, "a")
+    }
+    assert t.cursor().y == 0 && t.cursor().x == 30
+    t.resize(25, 7)
+    assert t.cursor().y == 1 && t.cursor().x == 5
+}
+
+test "Screen: resize less cols reflows cursor after empty cells" {
+    let t = terminal_with(10, 3, 0)
+    feed(mut t, "abc\x1b[6C")
+    assert t.cursor().y == 0 && t.cursor().x == 9
+    t.resize(5, 3)
+    assert t.cursor().y == 1 && t.cursor().x == 4
+}
+
+test "Screen: resize more cols with wide spacer head" {
+    let t = terminal_with(3, 2, 0)
+    print(mut t, "  \u{1F600}")
+    assert screen_string(t) == "  \n\u{1F600}"
+    assert width_at(t, screen_at(t, 2, 0)) == tsvt.WIDTH_HEAD
+    assert width_at(t, screen_at(t, 0, 1)) == tsvt.WIDTH_WIDE
+    assert width_at(t, screen_at(t, 1, 1)) == tsvt.WIDTH_TAIL
+    t.resize(4, 2)
+    assert screen_string(t) == "  \u{1F600}"
+    assert width_at(t, screen_at(t, 2, 0)) == tsvt.WIDTH_WIDE
+    assert codepoints(t, screen_at(t, 2, 0)) == [0x1F600]
+    assert width_at(t, screen_at(t, 3, 0)) == tsvt.WIDTH_TAIL
+}
+
+test "Screen: resize more cols with wide spacer head multiple lines" {
+    let t = terminal_with(3, 3, 0)
+    print(mut t, "xxxyy\u{1F600}")
+    assert screen_string(t) == "xxx\nyy\n\u{1F600}"
+    assert width_at(t, screen_at(t, 2, 1)) == tsvt.WIDTH_HEAD
+    assert width_at(t, screen_at(t, 0, 2)) == tsvt.WIDTH_WIDE
+    assert width_at(t, screen_at(t, 1, 2)) == tsvt.WIDTH_TAIL
+    t.resize(8, 2)
+    assert screen_string(t) == "xxxyy\u{1F600}"
+    assert width_at(t, screen_at(t, 5, 0)) == tsvt.WIDTH_WIDE
+    assert codepoints(t, screen_at(t, 5, 0)) == [0x1F600]
+    assert width_at(t, screen_at(t, 6, 0)) == tsvt.WIDTH_TAIL
+}
+
+test "Screen: resize more cols requiring a wide spacer head" {
+    let t = terminal_with(2, 2, 0)
+    print(mut t, "xx\u{1F600}")
+    assert screen_string(t) == "xx\n\u{1F600}"
+    assert width_at(t, screen_at(t, 0, 1)) == tsvt.WIDTH_WIDE
+    assert width_at(t, screen_at(t, 1, 1)) == tsvt.WIDTH_TAIL
+    t.resize(3, 2)
+    assert screen_string(t) == "xx\n\u{1F600}"
+    assert width_at(t, screen_at(t, 2, 0)) == tsvt.WIDTH_HEAD
+    assert width_at(t, screen_at(t, 0, 1)) == tsvt.WIDTH_WIDE
+    assert codepoints(t, screen_at(t, 0, 1)) == [0x1F600]
+    assert width_at(t, screen_at(t, 1, 1)) == tsvt.WIDTH_TAIL
+}
+
+test "Screen: resize more cols with cursor at prompt" {
+    let t = terminal_with(10, 3, 5)
+    print(mut t, "ABCDE\n")
+    feed(mut t, "\x1b]133;A;redraw=1\x07> \x1b]133;I\x07echo")
+    assert screen_string(t) == "ABCDE\n> echo"
+    t.resize(20, 3)
+    assert t.cursor().x == 6 && t.cursor().y == 1
+    assert screen_string(t) == "ABCDE"
+}
+
+test "Screen: resize more cols with cursor not at prompt" {
+    let t = terminal_with(10, 3, 5)
+    print(mut t, "ABCDE\n")
+    feed(mut t, "\x1b]133;A;redraw=1\x07> \x1b]133;I\x07echo\r\noutput")
+    assert screen_string(t) == "ABCDE\n> echo\noutput"
+    t.resize(20, 3)
+    assert t.cursor().x == 6 && t.cursor().y == 2
+    assert screen_string(t) == "ABCDE\n> echo\noutput"
+}
+
+test "Screen: resize with prompt_redraw last clears only one line" {
+    let t = terminal_with(10, 4, 5)
+    print(mut t, "ABCDE\n")
+    feed(mut t, "\x1b]133;A;redraw=last\x07> \x1b]133;B\x07hello\r\nworld")
+    assert screen_string(t) == "ABCDE\n> hello\nworld"
+    t.resize(20, 4)
+    assert screen_string(t) == "ABCDE\n> hello"
+}
+
+test "Screen: resize with prompt_redraw last multiline prompt clears only last line" {
+    let t = terminal_with(20, 5, 5)
+    feed(mut t, "\x1b]133;A;redraw=last\x07line1\r\n\x1b]133;P;k=c\x07line2\r\n\x1b]133;P;k=c\x07line3")
+    assert screen_string(t) == "line1\nline2\nline3"
+    t.resize(30, 5)
+    assert screen_string(t) == "line1\nline2"
+}
+
+test "Screen: reselecting tracked selection preserves its pins" {
+    let t = terminal_with(10, 2, 0)
+    assert select_range(active_at(t, 1, 0), active_at(t, 3, 0)).order() == tsvt.SelectionOrder.Forward
+}
+
+test "Screen: selectAll" {
+    let t = terminal_with(10, 10, 0)
+    print(mut t, "ABC  DEF\n 123\n456")
+    assert t.select_all() == selected(screen_at(t, 0, 0), screen_at(t, 2, 2))
+    print(mut t, "\nFOO\n BAR\n BAZ\n QWERTY\n 12345678")
+    assert t.select_all() == selected(screen_at(t, 0, 0), screen_at(t, 8, 7))
+}
+
+test "Screen: selectLine" {
+    let t = terminal_with(10, 10, 0)
+    print(mut t, "ABC  DEF\n 123\n456")
+    assert t.select_line(screen_at(t, 0, 0), true) == selected(screen_at(t, 0, 0), screen_at(t, 7, 0))
+    assert t.select_line(screen_at(t, 7, 0), true) == selected(screen_at(t, 0, 0), screen_at(t, 7, 0))
+    assert t.select_line(screen_at(t, 3, 0), true) == selected(screen_at(t, 0, 0), screen_at(t, 7, 0))
+    assert t.select_line(screen_at(t, 9, 0), true) == selected(screen_at(t, 0, 0), screen_at(t, 7, 0))
+}
+
+test "Screen: selectLine across soft-wrap" {
+    let t = terminal_with(5, 10, 0)
+    print(mut t, " 12 34012   \n 123")
+    assert t.select_line(screen_at(t, 1, 0), true) == selected(screen_at(t, 1, 0), screen_at(t, 3, 1))
+}
+
+test "Screen: selectLine across full soft-wrap" {
+    let t = terminal_with(5, 5, 0)
+    print(mut t, "1ABCD2EFGH\n3IJKL")
+    assert t.select_line(screen_at(t, 2, 1), true) == selected(screen_at(t, 0, 0), screen_at(t, 4, 1))
+}
+
+test "Screen: selectLine across soft-wrap ignores blank lines" {
+    let t = terminal_with(5, 10, 0)
+    print(mut t, " 12 34012             \n 123")
+    assert t.select_line(screen_at(t, 1, 0), true) == selected(screen_at(t, 1, 0), screen_at(t, 3, 1))
+    assert t.select_line(screen_at(t, 1, 1), true) == selected(screen_at(t, 1, 0), screen_at(t, 3, 1))
+    assert t.select_line(screen_at(t, 3, 0), true) == selected(screen_at(t, 1, 0), screen_at(t, 3, 1))
+}
+
+test "Screen: selectLine disabled whitespace trimming" {
+    let t = terminal_with(5, 10, 0)
+    print(mut t, " 12 34012   \n 123")
+    assert t.select_line(screen_at(t, 1, 0), false) == selected(screen_at(t, 0, 0), screen_at(t, 4, 2))
+    assert t.select_line(screen_at(t, 1, 3), false) == selected(screen_at(t, 0, 3), screen_at(t, 4, 3))
+}
+
+test "Screen: selectLine with scrollback" {
+    let t = terminal_with(2, 3, 10)
+    print(mut t, "1A\n2B\n3C\n4D\n5E")
+    assert t.select_line(active_at(t, 0, 0), true) == selected(active_at(t, 0, 0), active_at(t, 1, 0))
+    assert t.select_line(active_at(t, 0, 2), true) == selected(active_at(t, 0, 2), active_at(t, 1, 2))
+}
+
+test "Screen: selectLine semantic prompt boundary" {
+    let t = terminal_with(5, 10, 0)
+    feed(mut t, "ABCDE\r\n\x1b]133;P;k=i\x07A    \x1b]133;C\x07> ")
+    assert screen_string(t) == "ABCDE\nA    \n> "
+    assert select_text(t, t.select_line(screen_at(t, 1, 1), true), false) == "A"
+    assert t.select_line(screen_at(t, 1, 2), true) == selected(screen_at(t, 0, 2), screen_at(t, 0, 2))
+}
+
+test "Screen: selectLine semantic boundary around unwritten cells" {
+    let t = terminal_with(5, 1, 0)
+    feed(mut t, "\x1b]133;P;k=i\x07x\x1b[2Cm")
+    for x in 1..3 { assert t.select_line(active_at(t, x, 0), true) == .None }
+}
+
+test "Screen: selectLine semantic prompt to input boundary" {
+    let t = terminal_with(10, 5, 0)
+    feed(mut t, "\x1b]133;P;k=i\x07$$>\x1b]133;B\x07command")
+    assert t.select_line(active_at(t, 0, 0), true) == selected(active_at(t, 0, 0), active_at(t, 1, 0))
+    assert t.select_line(active_at(t, 5, 0), true) == selected(active_at(t, 2, 0), active_at(t, 8, 0))
+}
+
+test "Screen: selectLine semantic input to output boundary" {
+    let t = terminal_with(10, 5, 0)
+    feed(mut t, "\x1b]133;B\x07ls -la\r\n\x1b]133;C\x07file.txt")
+    assert select_text(t, t.select_line(active_at(t, 2, 0), true), false) == "ls -la"
+    assert select_text(t, t.select_line(active_at(t, 2, 1), true), false) == "file.txt"
+}
+
+test "Screen: selectLine semantic mid-row boundary" {
+    let t = terminal_with(10, 5, 0)
+    feed(mut t, "\x1b]133;C\x07out\x1b]133;P;k=i\x07$$>\x1b]133;B\x07cmd")
+    assert t.select_line(active_at(t, 1, 0), true) == selected(active_at(t, 0, 0), active_at(t, 2, 0))
+    assert t.select_line(active_at(t, 3, 0), true) == selected(active_at(t, 3, 0), active_at(t, 4, 0))
+    assert t.select_line(active_at(t, 6, 0), true) == selected(active_at(t, 5, 0), active_at(t, 7, 0))
+}
+
+test "Screen: selectLine semantic boundary soft-wrap with mid-row transition" {
+    let t = terminal_with(5, 5, 0)
+    feed(mut t, "\x1b]133;P;k=i\x07$$ \x1b]133;B\x07cmd12\x1b]133;C\x07out")
+    assert screen_string(t) == "$$ cmd\n12out"
+    assert select_text(t, t.select_line(active_at(t, 3, 0), true), false) == "cmd12"
+    assert select_text(t, t.select_line(active_at(t, 0, 1), true), false) == "cmd12"
+    assert select_text(t, t.select_line(active_at(t, 3, 1), true), false) == "out"
+}
+
+test "Screen: selectLine semantic boundary first cell of row" {
+    let t = terminal_with(5, 5, 0)
+    feed(mut t, "\x1b]133;B\x07")
+    feed(mut t, "12345\x1b]133;C\x07ABCDE")
+    assert (t.row_flags(0) & tsvt.ROW_WRAP) != 0
+    assert t.select_line(active_at(t, 2, 0), true) == selected(active_at(t, 0, 0), active_at(t, 4, 0))
+    assert t.select_line(active_at(t, 2, 1), true) == selected(active_at(t, 0, 1), active_at(t, 4, 1))
+}
+
+test "Screen: selectLine semantic all same content" {
+    let t = terminal_with(5, 5, 0)
+    feed(mut t, "\x1b]133;P;k=i\x07prompt text")
+    assert screen_string(t) == "promp\nt tex\nt"
+    assert select_text(t, t.select_line(active_at(t, 2, 1), true), false) == "prompt text"
+}
+
+test "Screen: selectWord" {
+    let t = terminal_with(10, 10, 0)
+    print(mut t, "ABC  DEF\n 123\n456")
+    assert t.select_word(active_at(t, 0, 0), SELECT_WORD_BOUNDARIES) == selected(screen_at(t, 0, 0), screen_at(t, 2, 0))
+    assert t.select_word(active_at(t, 2, 0), SELECT_WORD_BOUNDARIES) == selected(screen_at(t, 0, 0), screen_at(t, 2, 0))
+    assert t.select_word(active_at(t, 1, 0), SELECT_WORD_BOUNDARIES) == selected(screen_at(t, 0, 0), screen_at(t, 2, 0))
+    assert t.select_word(active_at(t, 3, 0), SELECT_WORD_BOUNDARIES) == selected(screen_at(t, 3, 0), screen_at(t, 4, 0))
+    assert t.select_word(active_at(t, 0, 1), SELECT_WORD_BOUNDARIES) == selected(screen_at(t, 0, 1), screen_at(t, 0, 1))
+    assert t.select_word(active_at(t, 1, 2), SELECT_WORD_BOUNDARIES) == selected(screen_at(t, 0, 2), screen_at(t, 2, 2))
+}
+
+test "Screen: selectWord at hard line breaks" {
+    for (cols, text) in [(5u64, "abcde\nfghij"), (5, "     \n     "), (1, "a\nb"), (1, " \n ")] {
+        let t = terminal_with(cols, 2, 0)
+        print(mut t, text)
+        for y in 0..2u64 {
+            for x in 0..cols {
+                assert t.select_word(active_at(t, x, y), [0, ' ']) == selected(screen_at(t, 0, y), screen_at(t, cols - 1, y))
+            }
+        }
+    }
+}
+
+test "Screen: selectWord across soft-wrap at right edge" {
+    let t = terminal_with(5, 3, 0)
+    print(mut t, "abcdefghij\nklmno")
+    for y in 0..2 {
+        for x in 0..5 {
+            assert t.select_word(active_at(t, x, y), [0, ' ']) == selected(screen_at(t, 0, 0), screen_at(t, 4, 1))
+        }
+    }
+}
+
+test "Screen: selectWord wide characters" {
+    check_select_word_cases("日本語", 10, [0, ' '], 0, 5, "日本語")
+    check_select_word_cases("日本語", 10, [' '], 0, 5, "日本語")
+    check_select_word_cases("a日b語c", 10, [0, ' '], 0, 6, "a日b語c")
+    check_select_word_cases(" 日本語 ", 10, [0, ' '], 1, 6, "日本語")
+    check_select_word_cases("日本語", 4, [0, ' '], 0, 5, "日本語")
+    check_select_word_cases("日本語", 5, [0, ' '], 0, 6, "日本語")
+    check_select_word_cases("日本\n語文", 4, [0, ' '], 0, 3, "日本")
+    check_select_word_cases("日本\n語文", 4, [0, ' '], 4, 7, "語文")
+    check_select_word_cases("a語b", 10, [0, '語'], 0, 0, "a")
+    check_select_word_cases("a語b", 10, [0, '語'], 1, 2, "語")
+    check_select_word_cases("a語b", 10, [0, '語'], 3, 3, "b")
+    check_select_word_cases("abcd語ef", 5, [0, '語'], 0, 3, "abcd")
+    check_select_word_cases("abcd語ef", 5, [0, '語'], 4, 6, "語")
+    check_select_word_cases("abcd語ef", 5, [0, '語'], 7, 8, "ef")
+}
+
+test "Screen: selectWord across soft-wrap" {
+    let t = terminal_with(5, 10, 0)
+    print(mut t, " 1234012\n 123")
+    assert screen_string(t) == " 1234\n012\n 123"
+    assert t.select_word(active_at(t, 1, 0), SELECT_WORD_BOUNDARIES) == selected(screen_at(t, 1, 0), screen_at(t, 2, 1))
+    assert t.select_word(active_at(t, 1, 1), SELECT_WORD_BOUNDARIES) == selected(screen_at(t, 1, 0), screen_at(t, 2, 1))
+    assert t.select_word(active_at(t, 3, 0), SELECT_WORD_BOUNDARIES) == selected(screen_at(t, 1, 0), screen_at(t, 2, 1))
+}
+
+test "Screen: selectWord whitespace across soft-wrap" {
+    let t = terminal_with(5, 10, 0)
+    print(mut t, "1       1\n 123")
+    assert t.select_word(active_at(t, 1, 0), SELECT_WORD_BOUNDARIES) == selected(screen_at(t, 1, 0), screen_at(t, 2, 1))
+    assert t.select_word(active_at(t, 1, 1), SELECT_WORD_BOUNDARIES) == selected(screen_at(t, 1, 0), screen_at(t, 2, 1))
+    assert t.select_word(active_at(t, 3, 0), SELECT_WORD_BOUNDARIES) == selected(screen_at(t, 1, 0), screen_at(t, 2, 1))
+}
+
+test "Screen: selectWord with character boundary" {
+    for text in [" 'abc' \n123", " \"abc\" \n123", " \u{2502}abc\u{2502} \n123", " `abc` \n123", " |abc| \n123", " :abc: \n123", " ;abc; \n123", " ,abc, \n123", " (abc( \n123", " )abc) \n123", " [abc[ \n123", " ]abc] \n123", " {abc{ \n123", " }abc} \n123", " <abc< \n123", " >abc> \n123", " $$abc$$ \n123"] {
+        let t = terminal_with(20, 10, 0)
+        print(mut t, text)
+        assert t.select_word(active_at(t, 2, 0), SELECT_WORD_BOUNDARIES) == selected(screen_at(t, 2, 0), screen_at(t, 4, 0))
+        assert t.select_word(active_at(t, 4, 0), SELECT_WORD_BOUNDARIES) == selected(screen_at(t, 2, 0), screen_at(t, 4, 0))
+        assert t.select_word(active_at(t, 3, 0), SELECT_WORD_BOUNDARIES) == selected(screen_at(t, 2, 0), screen_at(t, 4, 0))
+        assert t.select_word(active_at(t, 1, 0), SELECT_WORD_BOUNDARIES) == selected(screen_at(t, 0, 0), screen_at(t, 1, 0))
+    }
+}
+
+test "Screen: selectOutput" {
+    let t = terminal_with(10, 15, 0)
+    feed(mut t, "\x1b]133;C\x07output1\r\noutput1\r\n\x1b]133;P;k=i\x07prompt2\r\n\x1b]133;B\x07input2\r\n\x1b]133;C\x07output2output2output2output2\r\noutput2\r\n\x1b]133;P;k=i\x07$$ \x1b]133;B\x07input3\r\n\x1b]133;C\x07output3\r\noutput3\r\noutput3")
+    assert select_text(t, t.select_output(active_at(t, 1, 1)), false) == "output1\noutput1"
+    assert select_text(t, t.select_output(active_at(t, 3, 7)), false) == "output2output2output2output2\noutput2"
+    assert t.select_output(active_at(t, 2, 10)) == selected(active_at(t, 0, 9), active_at(t, 6, 11))
+    assert t.select_output(active_at(t, 1, 8)) == .None
+    assert t.select_output(active_at(t, 5, 8)) == .None
+}
+
+test "Screen: selectionString basic" {
+    let t = terminal_with(5, 3, 0)
+    print(mut t, "1ABCD\n2EFGH\n3IJKL")
+    assert selection_string(t, tsvt.Selection { start: screen_at(t, 0, 1), end: screen_at(t, 2, 2), rectangle: false }, true) == "2EFGH\n3IJ"
+}
+
+test "Screen: selectionString start outside of written area" {
+    let t = terminal_with(5, 10, 0)
+    print(mut t, "1ABCD\n2EFGH\n3IJKL")
+    assert selection_string(t, tsvt.Selection { start: screen_at(t, 0, 5), end: screen_at(t, 2, 6), rectangle: false }, true) == ""
+}
+
+test "Screen: selectionString end outside of written area" {
+    let t = terminal_with(5, 10, 0)
+    print(mut t, "1ABCD\n2EFGH\n3IJKL")
+    assert selection_string(t, tsvt.Selection { start: screen_at(t, 0, 2), end: screen_at(t, 2, 6), rectangle: false }, true) == "3IJKL"
+}
+
+test "Screen: selectionString trim space" {
+    let t = terminal_with(5, 3, 0)
+    print(mut t, "1AB  \n2EFGH\n3IJKL")
+    let s = tsvt.Selection { start: screen_at(t, 0, 0), end: screen_at(t, 2, 1), rectangle: false }
+    assert selection_string(t, s, true) == "1AB\n2EF"
+    assert selection_string(t, s, false) == "1AB  \n2EF"
+}
+
+test "Screen: selectionString trim empty line" {
+    let t = terminal_with(5, 5, 0)
+    print(mut t, "1AB  \n\n2EFGH\n3IJKL")
+    let s = tsvt.Selection { start: screen_at(t, 0, 0), end: screen_at(t, 2, 2), rectangle: false }
+    assert selection_string(t, s, true) == "1AB\n\n2EF"
+    assert selection_string(t, s, false) == "1AB  \n\n2EF"
+}
+
+test "Screen: selectionString soft wrap" {
+    let t = terminal_with(5, 3, 0)
+    feed(mut t, "1ABCD2EFGH3IJKL")
+    assert selection_string(t, tsvt.Selection { start: screen_at(t, 0, 1), end: screen_at(t, 2, 2), rectangle: false }, true) == "2EFGH3IJ"
+}
+
+test "Screen: selectionString wide char" {
+    let t = terminal_with(5, 3, 0)
+    feed(mut t, "1A\u{26a1}")
+    assert selection_string(t, tsvt.Selection { start: screen_at(t, 0, 0), end: screen_at(t, 3, 0), rectangle: false }, true) == "1A\u{26a1}"
+    assert selection_string(t, tsvt.Selection { start: screen_at(t, 0, 0), end: screen_at(t, 2, 0), rectangle: false }, true) == "1A\u{26a1}"
+    assert selection_string(t, tsvt.Selection { start: screen_at(t, 3, 0), end: screen_at(t, 3, 0), rectangle: false }, true) == "\u{26a1}"
+}
+
+test "Screen: selectionString wide char with header" {
+    let t = terminal_with(5, 3, 0)
+    feed(mut t, "1ABC\u{26a1}")
+    assert selection_string(t, tsvt.Selection { start: screen_at(t, 0, 0), end: screen_at(t, 4, 0), rectangle: false }, true) == "1ABC\u{26a1}"
+}
+
+test "Screen: selectionString empty with soft wrap" {
+    let t = terminal_with(5, 2, 0)
+    feed(mut t, "\u{1F468}")
+    feed(mut t, "      ")
+    assert selection_string(t, tsvt.Selection { start: screen_at(t, 1, 0), end: screen_at(t, 2, 0), rectangle: false }, true) == "\u{1F468}"
+}
+
+test "Screen: selectionString with zero width joiner" {
+    let t = terminal_with(10, 1, 0)
+    feed(mut t, "\u{1F468}\u{200d}")
+    assert codepoints(t, screen_at(t, 0, 0)) == [0x1F468, 0x200D]
+    assert width_at(t, screen_at(t, 0, 0)) == tsvt.WIDTH_WIDE
+    assert selection_string(t, tsvt.Selection { start: screen_at(t, 0, 0), end: screen_at(t, 1, 0), rectangle: false }, true) == "\u{1F468}\u{200d}"
+}
+
+test "Screen: selectionString, rectangle, basic" {
+    let t = terminal_with(30, 5, 0)
+    print(mut t, "Lorem ipsum dolor\nsit amet, consectetur\nadipiscing elit, sed do\neiusmod tempor incididunt\nut labore et dolore")
+    assert selection_string(t, tsvt.Selection { start: screen_at(t, 2, 1), end: screen_at(t, 6, 3), rectangle: true }, true) == "t ame\nipisc\nusmod"
+}
+
+test "Screen: selectionString, rectangle, w/EOL" {
+    let t = terminal_with(30, 5, 0)
+    print(mut t, "Lorem ipsum dolor\nsit amet, consectetur\nadipiscing elit, sed do\neiusmod tempor incididunt\nut labore et dolore")
+    assert selection_string(t, tsvt.Selection { start: screen_at(t, 12, 0), end: screen_at(t, 26, 4), rectangle: true }, true) == "dolor\nnsectetur\nlit, sed do\nor incididunt\n dolore"
+}
+
+test "Screen: selectionString, rectangle, more complex w/breaks" {
+    let t = terminal_with(30, 8, 0)
+    print(mut t, "Lorem ipsum dolor\nsit amet, consectetur\nadipiscing elit, sed do\neiusmod tempor incididunt\nut labore et dolore\n\nmagna aliqua. Ut enim\nad minim veniam, quis")
+    assert selection_string(t, tsvt.Selection { start: screen_at(t, 11, 2), end: screen_at(t, 26, 7), rectangle: true }, true) == "elit, sed do\npor incididunt\nt dolore\n\na. Ut enim\nniam, quis"
+}
+
+test "Screen: selectionString multi-page" {
+    let t = terminal_with(10, 3, 16)
+    print(mut t, times("\n", 20))
+    print(mut t, "123456789\n!@#$%^&*(\n123456789")
+    assert selection_string(t, tsvt.Selection { start: active_at(t, 0, 0), end: active_at(t, 2, 2), rectangle: false }, true) == "123456789\n!@#$%^&*(\n123"
+    let blank = times("\n", 16)
+    assert selection_string(t, tsvt.Selection { start: screen_at(t, 0, 0), end: active_at(t, 2, 2), rectangle: false }, true) == "${blank}123456789\n!@#$%^&*(\n123"
+}
+
+test "Screen: lineIterator" {
+    let t = terminal_with(5, 5, 0)
+    print(mut t, "1ABCD\n2EFGH")
+    let first = t.select_line(active_at(t, 0, 0), false)
+    assert first.is_some()
+    let .Some(a) = first else { return }
+    assert selection_string(t, a, false) == "1ABCD"
+    let second = t.select_line(active_at(t, 0, 1), false)
+    assert second.is_some()
+    let .Some(b) = second else { return }
+    assert selection_string(t, b, false) == "2EFGH"
+}
+
+test "Screen: lineIterator soft wrap" {
+    let t = terminal_with(5, 5, 0)
+    print(mut t, "1ABCD2EFGH\n3ABCD")
+    let first = t.select_line(active_at(t, 0, 0), false)
+    assert first.is_some()
+    let .Some(a) = first else { return }
+    assert selection_string(t, a, false) == "1ABCD2EFGH"
+    let second = t.select_line(active_at(t, 0, 2), false)
+    assert second.is_some()
+    let .Some(b) = second else { return }
+    assert selection_string(t, b, false) == "3ABCD"
+}
+
+test "Screen: hyperlink start/end" {
+    let t = terminal_with(5, 5, 0)
+    assert t.cursor().style.link == 0
+    feed(mut t, "\x1b]8;;http://example.com\x1b\\")
+    assert t.cursor().style.link != 0
+    feed(mut t, "\x1b]8;;\x1b\\")
+    assert t.cursor().style.link == 0
+}
+
+test "Screen: hyperlink accepts its current values" {
+    let t = terminal_with(5, 5, 0)
+    feed(mut t, "\x1b]8;id=current;http://example.com\x1b\\")
+    let before = t.cursor().style.link
+    feed(mut t, "\x1b]8;id=current;http://example.com\x1b\\")
+    assert t.cursor().style.link == before
+    let .Some(l) = t.link(t.cursor().style.link) else { return }
+    assert std.text.from_utf8_lossy(l.uri.view_of()) == "http://example.com"
+    assert std.text.from_utf8_lossy(l.id.view_of()) == "current"
+}
+
+test "Screen: hyperlink reuse" {
+    let t = terminal_with(5, 5, 0)
+    assert t.cursor().style.link == 0
+    feed(mut t, "\x1b]8;;http://example.com\x1b\\")
+    assert t.cursor().style.link != 0
+    feed(mut t, "\x1b]8;;http://example.com\x1b\\")
+    assert t.cursor().style.link != 0
+    let .Some(l) = t.link(t.cursor().style.link) else { return }
+    assert std.text.from_utf8_lossy(l.uri.view_of()) == "http://example.com"
+    feed(mut t, "\x1b]8;;\x1b\\")
+    assert t.cursor().style.link == 0
+}
+
+test "Screen: hyperlink cursor state on resize" {
+    let t = terminal_with(5, 10, 0)
+    feed(mut t, "\x1b]8;;http://example.com\x1b\\")
+    assert t.cursor().style.link != 0
+    t.resize(10, 10)
+    assert t.cursor().style.link != 0
+    feed(mut t, "\x1b]8;;\x1b\\")
+    assert t.cursor().style.link == 0
+}
+
+test "Screen: cursorScrollRegionUp recycled row has default metadata" {
+    let t = terminal_with(5, 5, 0)
+    print(mut t, "1ABCD\n2EFGH\n3IJKL\n4MNOP\n5QRST")
+    feed(mut t, "\x1b[1;1H\x1b]133;P;k=i\x07")
+    feed(mut t, "\x1b[1;3r\x1b[3;2H\x1b[S")
+    assert screen_flags(t, 2) & tsvt.ROW_PROMPT_MASK == 0
+    assert screen_string(t) == "2EFGH\n3IJKL\n\n4MNOP\n5QRST"
+}
+
+test "Screen: cursorScrollRegionUp cross-page recycled row has default metadata" {
+    let t = terminal_with(10, 5, 10)
+    print(mut t, "1A\n2B\n3C\n4D\n5E")
+    feed(mut t, "\x1b[4;1H\x1b]133;P;k=i\x07")
+    feed(mut t, "\x1b[2;4r\x1b[4;1H\x1b[S")
+    assert screen_flags(t, 3) & tsvt.ROW_PROMPT_MASK == 0
+    assert screen_string(t) == "1A\n3C\n4D\n\n5E"
+}
+
+test "Screen: cursorScrollAbove cross-page recycled row has default metadata" {
+    let t = terminal_with(10, 5, 10)
+    print(mut t, "1A\n2B\n3C\n4D\n5E")
+    feed(mut t, "\x1b[3;1H\x1b]133;P;k=i\x07")
+    feed(mut t, "\x1b[2;1H\x1b[H\x1b[M\x1b[2;1H\x1b[L")
+    assert screen_flags(t, 1) & tsvt.ROW_PROMPT_MASK == 0
+    assert screen_string(t) == "2B\n\n3C\n4D\n5E"
+}
+
+test "Screen: cursorDownScroll no scrollback recycled row has default metadata" {
+    let t = terminal_with(5, 3, 0)
+    feed(mut t, "\x1b]133;A\x07\x1b]133;B\x07AAAAAAAAAA\x1b]133;C\x07")
+    feed(mut t, "\x1b[3;1H\n")
+    assert screen_flags(t, 0) & tsvt.ROW_CONTINUED == tsvt.ROW_CONTINUED
+    assert (screen_flags(t, 2) & (tsvt.ROW_WRAP | tsvt.ROW_CONTINUED | tsvt.ROW_PROMPT_MASK)) == 0
+}
+
+test "Screen: selectLine does not join lines across a recycled row" {
+    let t = terminal_with(6, 5, 0)
+    feed(mut t, "AAAAAAA")
+    feed(mut t, "\x1b[1;3r\x1b[1;1H\x1b[M")
+    feed(mut t, "\x1b[3;1Hworld")
+    feed(mut t, "\x1b[4;1Hhello")
+    assert select_text(t, t.select_line(active_at(t, 0, 2), true), false) == "world"
+}
+
+test "Screen: scrollClear cursor page pruned keeps per-page style id" {
+    let t = terminal_with(10, 3, 0)
+    for i in 0..4 {
+        print(mut t, "x\n")
+    }
+    print(mut t, "x")
+    feed(mut t, "\x1b[H\x1b[1m")
+    assert screen_bold(t.cursor().style)
+    feed(mut t, "\x1b[22J")
+    assert screen_bold(t.cursor().style)
+    feed(mut t, "y")
+    assert screen_bold(style_at(t, active_at(t, 0, 0)))
+}
+
+test "Screen: scrollClear cursor page pruned keeps per-page hyperlink id" {
+    let t = terminal_with(10, 3, 0)
+    for i in 0..4 {
+        print(mut t, "x\n")
+    }
+    print(mut t, "x")
+    feed(mut t, "\x1b[H\x1b]8;;http://example.com\x1b\\")
+    assert t.cursor().style.link != 0
+    feed(mut t, "\x1b[22J")
+    assert t.cursor().style.link != 0
+    feed(mut t, "y")
+    assert style_at(t, active_at(t, 0, 0)).link != 0
+}

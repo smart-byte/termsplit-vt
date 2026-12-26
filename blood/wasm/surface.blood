@@ -1,0 +1,284 @@
+/// Terminals that are shown next to each other on one canvas. Each has a run of cells for the GPU in the memory of its surface.
+namespace tsvt_wasm
+
+/// A terminal on a surface.
+@derive(Copy)
+priv struct Spot {
+    /// The slot of the terminal, or `NO_SPOT`.
+    index: u32
+    /// `Browser.serial` of the terminal. Another one may get its slot.
+    serial: u64
+    /// The size that it has cells for, the first of them, and the first of its `Surface.keys`.
+    cols: u32
+    rows: u32
+    at: u32
+    key_at: u32
+    font: u32
+    cursor: bool
+    width: f64
+}
+
+priv const NO_SPOT: u32 = 0xFFFF_FFFF
+
+priv struct Surface {
+    spots: buf<Spot>
+    /// For each row of a terminal, what its cells show, and `KEY_BLINKS`.
+    keys: buf<u64>
+    /// Cells up to here have been given to terminals, and so many of them were given back.
+    end: u64 = 0
+    unused: u64 = 0
+    /// The parts of a view that `view_row` needs. The only piece that lies over a row is the cursor.
+    view: View
+    /// `Tiles.asked` and `Tiles.epoch` of the last picture. The answers may come after another surface has asked.
+    asked: buf<u64>
+    epoch: u64 = 0
+}
+
+/// Marks the key of a row with a character that blinks.
+priv const KEY_BLINKS: u64 = 0x8000_0000_0000_0000
+
+priv fn surface_new() -> Surface {
+    let view = view_new()
+    view.heads.push(0)
+    view.links.push(0)
+    Surface { spots: std.buf.new<Spot>(), keys: std.buf.new<u64>(), view: move view, asked: std.buf.new<u64>() }
+}
+
+/// Words of the answer of `tsvt_surface_pack`: how many words of requests have to be answered, how many ranges of cells follow,
+/// whether a character blinks, whether terminals got other cells, and how many cells and rows there are in all. A range has its
+/// first cell and its end.
+priv const PACK_REQUESTS: u64 = 0
+priv const PACK_RANGES: u64 = 1
+priv const PACK_BLINKS: u64 = 2
+priv const PACK_MOVED: u64 = 3
+priv const PACK_CELLS: u64 = 4
+priv const PACK_ROWS: u64 = 5
+priv const PACK_HEAD: u64 = 6
+/// Ranges with fewer cells between them become one, since a copy costs more than so many cells.
+priv const PACK_GAP: u64 = 64
+
+@export("tsvt_surface_new")
+pub fn tsvt_surface_new(low: u32, high: u32) -> u32 {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    let surface = surface_new()
+    for i in 0..tables[0].surfaces.len() {
+        if tables[0].surfaces[i].len() == 0 {
+            tables[0].surfaces[i].push(move surface)
+            return i.to_u32()
+        }
+    }
+    tables[0].surfaces.push([move surface])
+    (tables[0].surfaces.len() - 1).to_u32()
+}
+
+@export("tsvt_surface_free")
+pub fn tsvt_surface_free(low: u32, high: u32, number: u32) {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    tables[0].surfaces[number.to_u64()] = []
+}
+
+/// Shows terminal `index` at spot `at`, or nothing for `NO_SPOT`. `font` is the number that the page gave to the font and `width`
+/// the width of a cell in device pixels.
+@export("tsvt_surface_set")
+pub fn tsvt_surface_set(low: u32, high: u32, number: u32, at: u32, index: u32, font: u32, width: f64, cursor: bool) {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    let live = index.to_u64() < tables[0].slots.len() && tables[0].slots[index.to_u64()].len() != 0
+    let serial = if live { tables[0].slots[index.to_u64()][0].serial } else { 0 }
+    surface_set(mut tables[0].surfaces[number.to_u64()][0], at.to_u64(), Spot { index, serial, cols: 0, rows: 0, at: 0, key_at: 0, font, cursor, width })
+}
+
+priv fn surface_set(mut s: Surface, at: u64, wanted: Spot) {
+    let spot = wanted
+    while s.spots.len() <= at { s.spots.push(Spot { index: NO_SPOT, serial: 0, cols: 0, rows: 0, at: 0, key_at: 0, font: 0, cursor: false, width: 1.0 }) }
+    let before = s.spots.get(at)
+    if spot.index == NO_SPOT {
+        s.unused += before.cols.to_u64() * before.rows.to_u64()
+    } else {
+        spot.cols = before.cols
+        spot.rows = before.rows
+        spot.at = before.at
+        spot.key_at = before.key_at
+        // A view that only moves keeps its cells.
+        if spot.serial != before.serial || spot.index != before.index || spot.font != before.font || spot.width != before.width || spot.cursor != before.cursor {
+            for y in 0..spot.rows.to_u64() { s.keys.set(spot.key_at.to_u64() + y, KEY_NONE) }
+        }
+    }
+    s.spots.set(at, spot)
+}
+
+/// First cell, columns and rows of each spot.
+@export("tsvt_surface_spots")
+pub fn tsvt_surface_spots(low: u32, high: u32, number: u32, mut out: [u32]) {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    for i in 0..std.num.min(tables[0].surfaces[number.to_u64()][0].spots.len(), out.len() / 3) {
+        let spot = tables[0].surfaces[number.to_u64()][0].spots.get(i)
+        out[i * 3] = spot.at
+        out[i * 3 + 1] = spot.cols
+        out[i * 3 + 2] = spot.rows
+    }
+}
+
+/// Gives a terminal the cells behind all others.
+priv fn surface_place(mut s: Surface, mut spot: Spot) {
+    spot.at = s.end.to_u32()
+    spot.key_at = s.keys.len().to_u32()
+    s.end += spot.cols.to_u64() * spot.rows.to_u64()
+    for _ in 0..spot.rows { s.keys.push(KEY_NONE) }
+}
+
+/// Gives every terminal new cells, without gaps.
+priv fn surface_tidy(mut s: Surface) {
+    s.end = 0
+    s.unused = 0
+    s.keys.clear()
+    for i in 0..s.spots.len() {
+        let spot = s.spots.get(i)
+        if spot.index == NO_SPOT { continue }
+        surface_place(mut s, mut spot)
+        s.spots.set(i, spot)
+    }
+}
+
+/// How `tsvt_surface_pack` ends: with the answer; without room for all cells or a range for each row, of which `PACK_CELLS` and
+/// `PACK_ROWS` tell how much is needed; or because a terminal was freed.
+priv const PACK_DONE: u32 = 0
+priv const PACK_ROOM: u32 = 1
+priv const PACK_GONE: u32 = 2
+
+/// Brings the terminals up to date and packs the rows that changed into `cells`, which has to have what was packed before unless
+/// `all` is set. `out` gets `PACK_*` and the ranges of cells that were written.
+///
+/// Rows with a character that the page has to draw first are left out: take the requests with `tsvt_tile_requests`, answer them with
+/// `tsvt_surface_answer` and pack again. For `REQUESTS_FULL` there is nothing to answer.
+@export("tsvt_surface_pack")
+pub fn tsvt_surface_pack(low: u32, high: u32, number: u32, all: bool, mut cells: [u32], mut out: [u32]) -> u32 {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    let (room, len) = (cells.len(), out.len())
+    surface_pack(mut tables[0], number.to_u64(), all, mut cells[0..room], mut out[0..len])
+}
+
+/// `tsvt_tile_answer` for a request of the last `tsvt_surface_pack` of this surface.
+@export("tsvt_surface_answer")
+pub fn tsvt_surface_answer(low: u32, high: u32, number: u32, at: u32, answer: u32, place: u32, extent: u32, page: u32, tint: bool) {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    surface_answer(mut tables[0], number.to_u64(), at.to_u64(), answer, tile_new(place, extent, page, tint))
+}
+
+priv fn surface_answer(mut table: Table, number: u64, at: u64, answer: u32, tile: Tile) {
+    if table.surfaces[number][0].epoch != table.tiles.epoch || at >= table.surfaces[number][0].asked.len() { return }
+    tiles_store(mut table.tiles, table.surfaces[number][0].asked.get(at), answer, tile)
+}
+
+@overflow(wrap)
+priv fn surface_pack(mut table: Table, number: u64, all: bool, mut cells: [u32], mut out: [u32]) -> u32 {
+    if out.len() < PACK_HEAD { return PACK_ROOM }
+    if all { for i in 0..table.surfaces[number][0].keys.len() { table.surfaces[number][0].keys.set(i, KEY_NONE) } }
+    let moved = false
+    if table.surfaces[number][0].unused * 2 > table.surfaces[number][0].end {
+        surface_tidy(mut table.surfaces[number][0])
+        moved = true
+    }
+    let picture = [NO_COLOR; 15]
+    picture[VIEW_LINK] = 0
+    picture[VIEW_OVER] = 0
+    picture[VIEW_OVER + 3] = OVER_CURSOR
+    let (ranges, origin, to, blinks, short, stop) = (0u64, 0u64, 0u64, 0u32, false, false)
+    tiles_begin(mut table.tiles)
+    for i in 0..table.surfaces[number][0].spots.len() {
+        let spot = table.surfaces[number][0].spots.get(i)
+        if spot.index == NO_SPOT { continue }
+        let slot = spot.index.to_u64()
+        if slot >= table.slots.len() || table.slots[slot].len() == 0 || table.slots[slot][0].serial != spot.serial { return PACK_GONE }
+        let _ = browser_update(mut table.slots[slot][0])
+        let (width, height) = (table.slots[slot][0].t.cols(), table.slots[slot][0].t.rows())
+        if spot.cols.to_u64() != width || spot.rows.to_u64() != height {
+            table.surfaces[number][0].unused += spot.cols.to_u64() * spot.rows.to_u64()
+            spot.cols = width.to_u32()
+            spot.rows = height.to_u32()
+            surface_place(mut table.surfaces[number][0], mut spot)
+            table.surfaces[number][0].spots.set(i, spot)
+            moved = true
+        }
+        short = short || cells.len() < table.surfaces[number][0].end * GPU_WORDS || out.len() < PACK_HEAD + table.surfaces[number][0].keys.len() * 2
+        if short || stop { continue }
+        let cursor = table.slots[slot][0].t.cursor()
+        let shown = spot.cursor && cursor.visible
+        for y in 0..height {
+            let key = table.slots[slot][0].frame.row_revision(y)
+            if shown && cursor.y == y { key = key ^ ((cursor.x + 1) << 40) }
+            let key_at = spot.key_at.to_u64() + y
+            let before = table.surfaces[number][0].keys.get(key_at)
+            if before & ~KEY_BLINKS == key {
+                if before != key { blinks = 1 }
+                continue
+            }
+            let at = spot.at.to_u64() + y * width
+            table.surfaces[number][0].keys.set(key_at, KEY_NONE)
+            let block = if shown && cursor.y == y { cursor.x } else { width }
+            let flags = surface_row(mut table, number, spot, y, block, mut picture, mut cells[at * GPU_WORDS..(at + width) * GPU_WORDS])
+            // Without room for another tile this row is void, and the rest waits for the next picture. With too many requests
+            // it waits for the answers, so that every picture finishes some rows before the room ends.
+            stop = table.tiles.full || table.tiles.requests.len() > REQUESTS_LIMIT
+            if table.tiles.full { break }
+            if flags & ROW_BLINK != 0 { blinks = 1 }
+            if flags & ROW_LATER != 0 {
+                if stop { break }
+                continue
+            }
+            table.surfaces[number][0].keys.set(key_at, if flags & ROW_BLINK != 0 { key | KEY_BLINKS } else { key })
+            if to != 0 && at >= origin && at <= to + PACK_GAP {
+                to = std.num.max(to, at + width)
+                continue
+            }
+            if to != 0 { surface_range(mut ranges, origin, to, mut out) }
+            origin = at
+            to = at + width
+        }
+    }
+    if to != 0 { surface_range(mut ranges, origin, to, mut out) }
+    table.surfaces[number][0].epoch = table.tiles.epoch
+    table.surfaces[number][0].asked.clear()
+    for i in 0..table.tiles.asked.len() { table.surfaces[number][0].asked.push(table.tiles.asked.get(i)) }
+    out[PACK_REQUESTS] = if table.tiles.full { REQUESTS_FULL } else { table.tiles.requests.len().to_u32() }
+    out[PACK_RANGES] = ranges.to_u32()
+    out[PACK_BLINKS] = blinks
+    out[PACK_MOVED] = if moved { 1 } else { 0 }
+    out[PACK_CELLS] = table.surfaces[number][0].end.to_u32()
+    out[PACK_ROWS] = table.surfaces[number][0].keys.len().to_u32()
+    if short { PACK_ROOM } else { PACK_DONE }
+}
+
+priv fn surface_range(mut ranges: u64, first: u64, end: u64, mut out: [u32]) {
+    out[PACK_HEAD + ranges * 2] = first.to_u32()
+    out[PACK_HEAD + ranges * 2 + 1] = end.to_u32()
+    ranges += 1
+}
+
+/// Packs row `y` of the terminal at a spot, with the cursor in column `block` if there is one, and returns its `ROW_*`.
+priv fn surface_row(mut table: Table, number: u64, spot: Spot, y: u64, block: u64, mut picture: [u32], mut cells: [u32]) -> u32 {
+    let slot = spot.index.to_u64()
+    let width = std.f64.to_bits(spot.width)
+    picture[VIEW_FONT] = spot.font
+    picture[VIEW_WIDTH] = (width & 0xFFFF_FFFF).to_u32()
+    picture[VIEW_WIDTH + 1] = (width >> 32).to_u32()
+    table.surfaces[number][0].view.cols = spot.cols.to_u64()
+    let kept = table.slots[slot][0].t.scrollback_rows()
+    let _ = table.slots[slot][0].t.read_row(kept + y, mut table.row)
+    let cursor = block < spot.cols.to_u64()
+    table.surfaces[number][0].view.heads.set(0, if cursor { 1 } else { 0 })
+    if cursor {
+        let x = block
+        // The block covers the whole of a wide character.
+        if x > 0 && x < table.row.cells.len() && table.row.cells.get(x) & tsvt.CELL_WIDTH == WIDTH_TAIL { x -= 1 }
+        picture[VIEW_OVER + 1] = x.to_u32()
+        picture[VIEW_OVER + 2] = x.to_u32() + 1
+        picture[VIEW_SELECTED] = if table.slots[slot][0].t.color(.Cursor) is .Some(c) { rgb_pack(c) } else { default_color(table.slots[slot][0].t, true) }
+    }
+    view_row(table.surfaces[number][0].view, mut table.slots[slot][0], mut table.tiles, table.row, mut table.scalars, table.key, picture, 0, mut cells)
+}

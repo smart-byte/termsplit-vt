@@ -1,0 +1,467 @@
+/// Tests of reading input: sequences and text cut at arbitrary bytes, control characters inside
+/// sequences, parameters, SGR colors and attributes, text at the edges of the 64 byte windows,
+/// malformed and combined Unicode, and character set switches.
+namespace tsvt
+
+/// A terminal after `pieces`, each one a separate write.
+priv fn parse_test_pieces(cols: u64, rows: u64, pieces: [str]) -> Terminal {
+    let t = Terminal.new(Config { cols, rows })
+    for piece in pieces { test_feed(mut t, piece) }
+    t
+}
+
+/// A terminal after `head` as text followed by the raw bytes `tail`.
+priv fn parse_test_joined(cols: u64, rows: u64, head: str, tail: [u8]) -> Terminal {
+    let t = Terminal.new(Config { cols, rows })
+    let input = std.bytes.Bytes.new()
+    input.push_str(head)
+    input.push_bytes(tail)
+    test_write(mut t, input.view_of())
+    t
+}
+
+/// The style of the cell at column `x` of visible row `y`.
+priv fn parse_test_style(t: Terminal, x: u64, y: u64) -> Style {
+    let row = Row.new()
+    let _ = t.read_row(t.scrollback_rows() + y, mut row)
+    t.row_style(row, x)
+}
+
+/// The underline style of a style: 0 for none, 1 single, 2 double, 3 curly, and so on.
+priv fn parse_test_underline(style: Style) -> u32 {
+    (style.attrs & ATTR_UNDERLINE) >> ATTR_UNDERLINE_SHIFT
+}
+
+/// Checks that `tail` after `head` bytes of text prints `expected` after that text on row 0.
+priv fn parse_test_malformed(head: u64, tail: [u8], expected: str) {
+    let prefix = test_repeat("a", head)
+    let t = parse_test_joined(80, 2, prefix, tail)
+    assert test_row(t, 0) == "${prefix}${expected}"
+}
+
+test "a write that ends after ESC continues the sequence in the next write" {
+    let t = parse_test_pieces(5, 2, ["a\x1b", "[1;3Hb"])
+    assert test_screen(t) == "a b"
+    assert t.cursor().x == 3 && t.cursor().y == 0
+}
+
+test "a write that ends after ESC [ continues the sequence in the next write" {
+    let t = parse_test_pieces(5, 2, ["a\x1b[", "1;3Hb"])
+    assert test_screen(t) == "a b"
+    assert t.cursor().x == 3 && t.cursor().y == 0
+}
+
+test "a write that ends inside the parameters of a sequence continues them" {
+    let t = parse_test_pieces(5, 2, ["a\x1b[1", "2;3Hb"])
+    assert test_screen(t) == "a\n  b"
+    assert t.cursor().x == 3 && t.cursor().y == 1
+}
+
+test "a write that ends between the parameters and the final byte continues the sequence" {
+    let t = parse_test_pieces(5, 2, ["a\x1b[1;3", "Hb"])
+    assert test_screen(t) == "a b"
+    assert t.cursor().x == 3 && t.cursor().y == 0
+}
+
+test "a sequence cut into three writes is executed once" {
+    let t = parse_test_pieces(5, 2, ["a\x1b", "[1;", "3Hb"])
+    assert test_screen(t) == "a b"
+    assert t.cursor().x == 3 && t.cursor().y == 0
+}
+
+test "a write that ends inside an OSC string continues the title" {
+    let t = parse_test_pieces(5, 2, ["\x1b]2;ti", "tle\x07ab"])
+    assert std.text.from_utf8_lossy(t.title()) == "title"
+    assert test_screen(t) == "ab"
+}
+
+test "a write that ends inside a DCS request continues it and answers once" {
+    let t = parse_test_pieces(5, 2, ["\x1bP$$q", "m\x1b\\"])
+    assert test_replies(mut t) == "\x1bP1$$r0m\x1b\\"
+}
+
+test "a write that ends inside an APC string continues it and prints nothing from it" {
+    let t = parse_test_pieces(5, 2, ["a\x1b_Gx", "yz\x1b\\b"])
+    assert test_screen(t) == "ab"
+}
+
+test "a UTF-8 character split over three writes is printed once" {
+    let t = Terminal.new(Config { cols: 5, rows: 2 })
+    test_write(mut t, b"\xe7")
+    test_write(mut t, b"\x95")
+    test_write(mut t, b"\x8c")
+    assert test_screen(t) == "界"
+    assert t.cursor().x == 2
+}
+
+test "a sequence cut in front of a sequence longer than 38 bytes is completed by the next write" {
+    let t = parse_test_pieces(5, 2, ["x", "\x1b[0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;3mb"])
+    assert test_screen(t) == "xb"
+    assert parse_test_style(t, 0, 0).attrs == 0
+    assert parse_test_style(t, 1, 0).attrs == ATTR_ITALIC
+}
+
+test "every split of a CSI sequence with colons and SGR gives the state of the uncut run" {
+    assert test_cut_effect(8, 2, 100, "ab\x1b[1;38:2::1:2:3;4:3mX\x1b[2;3Hc") == ""
+}
+
+test "every split of an OSC and a DCS string gives the state of the uncut run" {
+    assert test_cut_effect(10, 2, 100, "a\x1b]2;title\x07b\x1bP$$qm\x1b\\c\x1b]8;;http://x\x07d\x1b]8;;\x1b\\") == ""
+}
+
+test "every split of text with 2, 3 and 4 byte characters gives the state of the uncut run" {
+    assert test_cut_effect(12, 2, 100, "a\u{e9}\u{4e00}\u{1f600}b\u{301}c") == ""
+}
+
+test "every split of an APC string gives the state of the uncut run" {
+    assert test_cut_effect(8, 2, 100, "a\x1b_Gxyz\x1b\\b\x1b_unknown\x1b\\c") == ""
+}
+
+test "every split of a charset switch in the middle of text gives the state of the uncut run" {
+    assert test_cut_effect(10, 1, 100, "a\x1b(0qq\x1b(Bq\x0eq\x0f\x1b+0\x1bOq") == ""
+}
+
+test "every split of text that scrolls gives the state of the uncut run" {
+    assert test_cut_effect(8, 3, 100, "abcdefghijklmnopqrstuvwxyz0123") == ""
+}
+
+test "a backspace inside a CSI is executed before the final byte" {
+    let t = test_terminal(5, 2, "ab\x1b[\x08HX")
+    assert test_screen(t) == "Xb"
+    assert t.cursor().x == 1
+}
+
+test "a bell inside a CSI rings and the sequence still runs" {
+    let t = test_terminal(5, 2, "ab\x1b[\x07HX")
+    assert t.next_event() is .Some(.Bell)
+    assert test_screen(t) == "Xb"
+}
+
+test "a SUB byte inside a CSI cancels it and the text after it is printed" {
+    let t = test_terminal(5, 2, "\x1b[1\x1aX")
+    assert test_screen(t) == "X"
+}
+
+test "an unknown final byte ends a CSI without an effect" {
+    let t = test_terminal(5, 2, "ab\x1b[5QX")
+    assert test_screen(t) == "abX"
+}
+
+test "a private marker makes a CSI H something other than a cursor move" {
+    let t = test_terminal(5, 2, "ab\x1b[?5HX")
+    assert test_screen(t) == "abX"
+    assert t.cursor().x == 3 && t.cursor().y == 0
+}
+
+test "a sequence with 24 parameters applies all of them" {
+    let t = test_terminal(5, 2, "\x1b[0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;3mX")
+    assert parse_test_style(t, 0, 0).attrs == ATTR_ITALIC
+}
+
+test "a sequence with more than 24 parameters is ignored wherever it is cut" {
+    let input = "\x1b[0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;3mX"
+    assert parse_test_style(test_terminal(5, 2, input), 0, 0).attrs == 0
+    assert test_cut_effect(5, 2, 100, input) == ""
+}
+
+test "only semicolons and colons separate the numbers of a direct color" {
+    let good: [str; 3] = ["12;34;56", "12:34;56", "12;34:56"]
+    for numbers in good {
+        assert parse_test_style(test_terminal(5, 2, "\x1b[38;2;${numbers}mX"), 0, 0).fg == COLOR_RGB | 0x0C2238
+    }
+    let bad: [str; 4] = ["12+34;56", "12 34;56", "12<34;56", "12;34!56"]
+    for numbers in bad {
+        assert parse_test_style(test_terminal(5, 2, "\x1b[38;2;${numbers}mX"), 0, 0).fg == COLOR_NONE
+    }
+}
+
+test "numbers far beyond the screen move the cursor to its last cell" {
+    let t = test_terminal(5, 3, "\x1b[99999999999;99999999999H")
+    assert t.cursor().x == 4 && t.cursor().y == 2
+}
+
+test "an empty CUP parameter takes its default and an empty SGR parameter is zero" {
+    let t = test_terminal(5, 2, "\x1b[;5H")
+    assert t.cursor().x == 4 && t.cursor().y == 0
+    test_feed(mut t, "\x1b[1;;mX")
+    assert parse_test_style(t, 4, 0).attrs & ATTR_BOLD == 0
+}
+
+test "CUP takes one to four digits with leading zeros as their value" {
+    let t = test_terminal(5, 3, "\x1b[0002;0003H")
+    assert t.cursor().x == 2 && t.cursor().y == 1
+    test_feed(mut t, "\x1b[00;0H")
+    assert t.cursor().x == 0 && t.cursor().y == 0
+}
+
+test "SGR 38 and 48 with 5 select palette colors when separated by semicolons" {
+    let t = test_terminal(5, 2, "\x1b[38;5;196;48;5;7mX")
+    assert parse_test_style(t, 0, 0).fg == COLOR_PALETTE | 196
+    assert parse_test_style(t, 0, 0).bg == COLOR_PALETTE | 7
+}
+
+test "SGR 38 with 2 selects an RGB color whose components may have leading zeros" {
+    let t = test_terminal(5, 2, "\x1b[38;2;01;002;0003mX")
+    assert parse_test_style(t, 0, 0).fg == COLOR_RGB | 0x010203
+}
+
+test "SGR 38 and 48 with colons select RGB colors with and without the color space" {
+    let with_space = test_terminal(5, 2, "\x1b[38:2::10:20:30mX")
+    assert parse_test_style(with_space, 0, 0).fg == COLOR_RGB | 0x0a141e
+    let without = test_terminal(5, 2, "\x1b[38:2:1:2:3mX")
+    assert parse_test_style(without, 0, 0).fg == COLOR_RGB | 0x010203
+}
+
+test "SGR colon forms of 38 and 48 with 5 select palette colors" {
+    let t = test_terminal(5, 2, "\x1b[38:5:9;48:5:200mX")
+    assert parse_test_style(t, 0, 0).fg == COLOR_PALETTE | 9
+    assert parse_test_style(t, 0, 0).bg == COLOR_PALETTE | 200
+}
+
+test "an incomplete SGR 38 sets no color and its parameters act as attributes" {
+    let t = test_terminal(5, 2, "\x1b[38;2;1;2mX")
+    assert parse_test_style(t, 0, 0).fg == COLOR_NONE
+    assert parse_test_style(t, 0, 0).attrs & ATTR_BOLD != 0
+    assert parse_test_style(t, 0, 0).attrs & ATTR_FAINT != 0
+}
+
+test "several extended colors in one sequence all apply" {
+    let t = test_terminal(5, 2, "\x1b[38;5;1;48;2;1;2;3mX")
+    assert parse_test_style(t, 0, 0).fg == COLOR_PALETTE | 1
+    assert parse_test_style(t, 0, 0).bg == COLOR_RGB | 0x010203
+}
+
+test "an extended color keeps the other attributes of its sequence" {
+    let t = test_terminal(5, 2, "\x1b[1;38;5;2;4mX")
+    assert parse_test_style(t, 0, 0).attrs & ATTR_BOLD != 0
+    assert parse_test_style(t, 0, 0).fg == COLOR_PALETTE | 2
+    assert parse_test_underline(parse_test_style(t, 0, 0)) == 1
+}
+
+test "an extended color whose digits cross the 64 byte window is applied" {
+    let t = test_terminal(70, 1, "${test_repeat("a", 60)}\x1b[38;2;10;20;30mX")
+    assert parse_test_style(t, 59, 0).fg == COLOR_NONE
+    assert parse_test_style(t, 60, 0).fg == COLOR_RGB | 0x0a141e
+}
+
+test "every SGR attribute is set by its code and cleared by its reset" {
+    let t = test_terminal(5, 2, "\x1b[1;2;3;4;5;7;8;9;53mX\x1b[22;23;24;25;27;28;29;55mY")
+    let on = parse_test_style(t, 0, 0)
+    assert on.attrs & (ATTR_BOLD | ATTR_FAINT | ATTR_ITALIC | ATTR_BLINK | ATTR_INVERSE) == ATTR_BOLD | ATTR_FAINT | ATTR_ITALIC | ATTR_BLINK | ATTR_INVERSE
+    assert on.attrs & (ATTR_INVISIBLE | ATTR_STRIKETHROUGH | ATTR_OVERLINE) == ATTR_INVISIBLE | ATTR_STRIKETHROUGH | ATTR_OVERLINE
+    assert parse_test_underline(on) == 1
+    let off = parse_test_style(t, 1, 0)
+    assert off.attrs == 0
+    assert parse_test_underline(off) == 0
+}
+
+test "SGR 0 in the middle resets the codes before it and keeps the ones after it" {
+    let t = test_terminal(5, 2, "\x1b[1;31;0;3mX")
+    assert parse_test_style(t, 0, 0).fg == COLOR_NONE
+    assert parse_test_style(t, 0, 0).attrs == ATTR_ITALIC
+}
+
+test "an SGR parameter that is left out at the end is zero" {
+    for (short, full) in [
+        ("\x1b[1m\x1b[4;m", "\x1b[0m"), ("\x1b[4m\x1b[4:m", "\x1b[0m"), ("\x1b[38;5;m", "\x1b[38;5;0m"),
+        ("\x1b[38;2;255;0;m", "\x1b[38;2;255;0;0m"), ("\x1b[38:2::255:0:m", "\x1b[38;2;255;0;0m"),
+    ] {
+        let wanted = test_terminal(5, 1, full)
+        for cut in 0..=short.len() {
+            let t = test_terminal(5, 1, "")
+            test_write(mut t, std.bytes.of_str(short)[0..cut])
+            test_write(mut t, std.bytes.of_str(short)[cut..])
+            assert pen_style(t.screen.pen) == pen_style(wanted.screen.pen)
+        }
+    }
+}
+
+test "what follows an SGR color after colons is never an attribute" {
+    for input in ["38:2", "38:5", "48:1", "58:3", "38:4", "38:7", "38:2:1:2"] {
+        assert pen_style(test_terminal(5, 1, "\x1b[${input}m").screen.pen) == Style {}
+        assert pen_style(test_terminal(5, 1, "\x1b[$input;3m").screen.pen) == pen_style(test_terminal(5, 1, "\x1b[3m").screen.pen)
+    }
+    assert pen_style(test_terminal(5, 1, "\x1b[38:5:1:2m").screen.pen) == pen_style(test_terminal(5, 1, "\x1b[38;5;1m").screen.pen)
+}
+
+test "SGR 4:3 selects a curly underline and 4:0 turns underline off" {
+    let t = test_terminal(5, 2, "\x1b[4:3mX\x1b[4:0mY")
+    assert parse_test_underline(parse_test_style(t, 0, 0)) == 3
+    assert parse_test_underline(parse_test_style(t, 1, 0)) == 0
+}
+
+test "SGR 21 selects a double underline" {
+    let t = test_terminal(5, 2, "\x1b[21mX")
+    assert parse_test_underline(parse_test_style(t, 0, 0)) == 2
+}
+
+test "text of 62 to 66 and 126 to 130 characters before a sequence keeps its place" {
+    for n in 62..67 {
+        let t = test_terminal(140, 2, "${test_repeat("a", n)}\x1b[1;2HZ")
+        assert test_row(t, 0) == "aZ${test_repeat("a", n - 2)}"
+    }
+    for n in 126..131 {
+        let t = test_terminal(140, 2, "${test_repeat("a", n)}\x1b[1;2HZ")
+        assert test_row(t, 0) == "aZ${test_repeat("a", n - 2)}"
+    }
+}
+
+test "text of 62 to 66 characters before a tab stops at the next tab stop" {
+    for n in 62..67 {
+        let stop = (n / 8 + 1) * 8
+        let t = test_terminal(140, 2, "${test_repeat("a", n)}\tb")
+        assert test_row(t, 0) == "${test_repeat("a", n)}${test_repeat(" ", stop - n)}b"
+    }
+}
+
+test "text of 62 to 66 characters before CR LF starts the next row at the left margin" {
+    for n in 62..67 {
+        let t = test_terminal(140, 2, "${test_repeat("a", n)}\r\nb")
+        assert test_row(t, 0) == test_repeat("a", n)
+        assert test_row(t, 1) == "b"
+    }
+}
+
+test "text of 62 to 66 characters before a bare LF keeps the column" {
+    for n in 62..67 {
+        let t = test_terminal(140, 2, "${test_repeat("a", n)}\nb")
+        assert test_row(t, 1) == "${test_repeat(" ", n)}b"
+    }
+}
+
+test "a row filled exactly by text stays on its row until one more character arrives" {
+    let t = test_terminal(64, 2, test_repeat("a", 64))
+    assert test_row(t, 0) == test_repeat("a", 64)
+    assert t.row_flags(0) & ROW_WRAP == 0
+    assert t.cursor().x == 63 && t.cursor().pending_wrap
+    test_feed(mut t, "b")
+    assert t.row_flags(0) & ROW_WRAP != 0
+    assert test_row(t, 1) == "b"
+}
+
+test "text longer than several rows keeps the last rows in order" {
+    let t = test_terminal(8, 3, "abcdefghijklmnopqrstuvwxyz0123")
+    assert test_screen(t) == "ijklmnop\nqrstuvwx\nyz0123"
+    assert t.scrollback_rows() == 1
+    assert test_row(t, 0) == "abcdefgh"
+}
+
+test "a tab that finds no stop left moves to the right margin" {
+    let t = test_terminal(10, 2, "abcdefgh\tX")
+    assert test_screen(t) == "abcdefgh X"
+}
+
+test "a tab from the last column keeps the cursor in the last column" {
+    let t = test_terminal(10, 2, "abcdefghi\tX")
+    assert test_screen(t) == "abcdefghiX"
+}
+
+test "2, 3 and 4 byte characters across a 64 byte window are printed in order" {
+    let t = test_terminal(80, 2, "${test_repeat("a", 63)}\u{e9}\u{754c}\u{1f600}b")
+    assert test_row(t, 0) == "${test_repeat("a", 63)}\u{e9}\u{754c}\u{1f600}b"
+    assert t.cursor().x == 69
+}
+
+test "a malformed byte at the start of a window is replaced and the text after it is kept" {
+    parse_test_malformed(64, b"\x80b", "\u{fffd}b")
+    parse_test_malformed(63, b"\x80b", "\u{fffd}b")
+}
+
+test "malformed UTF-8 is replaced by one replacement character per maximal invalid part" {
+    let heads: [u64; 3] = [0, 63, 64]
+    for head in heads {
+        parse_test_malformed(head, b"\x80b", "\u{fffd}b")
+        parse_test_malformed(head, b"\xc0\xafb", "\u{fffd}\u{fffd}b")
+        parse_test_malformed(head, b"\xed\xa0\x80b", "\u{fffd}\u{fffd}\u{fffd}b")
+        parse_test_malformed(head, b"\xf4\x90\x80\x80b", "\u{fffd}\u{fffd}\u{fffd}\u{fffd}b")
+        parse_test_malformed(head, b"\xf0\x9f\x98x", "\u{fffd}x")
+        parse_test_malformed(head, b"\xff\xfe", "\u{fffd}\u{fffd}")
+    }
+}
+
+test "a truncated character followed by ASCII in the next write is replaced and the ASCII kept" {
+    let t = Terminal.new(Config { cols: 6, rows: 2 })
+    test_write(mut t, b"\xe6\x9d")
+    assert t.cursor().x == 0
+    test_write(mut t, b"x")
+    assert test_screen(t) == "\u{fffd}x"
+}
+
+test "a combining mark after a character at the end of a window joins it" {
+    let t = test_terminal(80, 2, "${test_repeat("a", 63)}e\u{301}")
+    assert test_row(t, 0) == "${test_repeat("a", 63)}e\u{301}"
+    assert t.cursor().x == 64
+}
+
+test "a combining mark after a character that fills the last column joins it" {
+    let t = test_terminal(4, 2, "abcd\u{301}")
+    assert test_row(t, 0) == "abcd\u{301}"
+    assert t.cursor().x == 3 && t.cursor().pending_wrap
+}
+
+test "a combining mark at the start of the input is not printed" {
+    let t = test_terminal(4, 2, "\u{301}a")
+    assert test_screen(t) == "a"
+    assert t.cursor().x == 1
+}
+
+test "a wide character that does not fit at a window edge wraps and leaves its column blank" {
+    let t = test_terminal(64, 2, "${test_repeat("a", 63)}\u{754c}b")
+    assert test_row(t, 0) == test_repeat("a", 63)
+    assert test_row(t, 1) == "\u{754c}b"
+}
+
+test "a ZWJ sequence without mode 2027 keeps each emoji of the sequence" {
+    let t = test_terminal(6, 1, "\u{2764}\u{200d}\u{1f525}")
+    assert test_row(t, 0) == "\u{2764}\u{200d}\u{1f525}"
+    assert t.cursor().x == 3
+}
+
+test "a flag is one wide character with mode 2027 and two wide characters without it" {
+    let on = test_terminal(6, 1, "\x1b[?2027h\u{1f1fa}\u{1f1f8}")
+    assert (on.cell(0, 0) & CELL_WIDTH) == WIDTH_WIDE
+    assert on.cursor().x == 2
+    let off = test_terminal(6, 1, "\u{1f1fa}\u{1f1f8}")
+    assert off.cursor().x == 4
+}
+
+test "a flag split over two writes is one wide character with mode 2027" {
+    let t = parse_test_pieces(6, 1, ["\x1b[?2027h\u{1f1fa}", "\u{1f1f8}"])
+    assert test_screen(t) == "\u{1f1fa}\u{1f1f8}"
+    assert t.cursor().x == 2
+}
+
+test "every split of a flag and a variation selector gives the state of the uncut run" {
+    assert test_cut_effect(6, 1, 100, "\x1b[?2027h\u{1f1fa}\u{1f1f8}\u{2764}\u{fe0f}x") == ""
+}
+
+test "a text variation selector keeps a heart narrow with mode 2027 on" {
+    let t = test_terminal(5, 1, "\x1b[?2027h\u{2764}\u{fe0e}")
+    assert t.cursor().x == 1
+    assert (t.cell(0, 0) & CELL_WIDTH) == 0
+}
+
+test "Unicode text followed by a short ASCII tail at the end of a write keeps both" {
+    let tails: [u64; 3] = [1, 2, 15]
+    for k in tails {
+        let tail = test_repeat("x", k)
+        let t = test_terminal(40, 2, "\u{754c}\u{754c}${tail}")
+        assert test_row(t, 0) == "\u{754c}\u{754c}${tail}"
+        assert t.cursor().x == 4 + k
+    }
+}
+
+test "a designation in the middle of text switches the set for the characters after it" {
+    let t = test_terminal(6, 1, "ab\x1b(0qq\x1b(Bq")
+    assert test_screen(t) == "ab\u{2500}\u{2500}q"
+}
+
+test "SO and SI in the middle of a window of text switch G1 for the characters between them" {
+    let t = test_terminal(80, 1, "${test_repeat("a", 62)}\x1b)0\x0eqqq\x0fq")
+    assert test_row(t, 0) == "${test_repeat("a", 62)}\u{2500}\u{2500}\u{2500}q"
+}
+
+test "a single shift 3 prints one character from G3 and the next character is from G0" {
+    let t = test_terminal(6, 1, "\x1b+0\x1bOqq")
+    assert test_screen(t) == "\u{2500}q"
+}

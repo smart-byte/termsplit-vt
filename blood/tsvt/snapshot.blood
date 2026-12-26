@@ -1,0 +1,718 @@
+/// Saving a terminal as bytes and restoring it.
+///
+/// The bytes hold both screens, the scrollback, everything a program can set and a sequence that is
+/// still incomplete. Images, extra cursors and registered glyphs are left out, and what belongs to
+/// the embedder stays with the terminal that restores: `Config`, `Host`, the default colors, and the
+/// events and replies that wait to be taken.
+///
+/// Numbers are LEB128 and rows are runs of text, so the format does not follow changes of how cells
+/// are stored. A style or link is written where it is used first and referred to by number after.
+namespace tsvt
+
+priv const SNAPSHOT_MAGIC: str = "TSVT"
+priv const SNAPSHOT_VERSION: u64 = 1
+/// Largest screen to restore, in cells.
+priv const SNAPSHOT_CELLS_LIMIT: u64 = 0x40_0000
+
+/// Why `Terminal.restore` refused the bytes.
+@derive(Copy, Eq, Show)
+pub enum SnapshotError {
+    /// Not a snapshot, or one of a later version.
+    Unknown
+    /// The content makes no sense.
+    Damaged
+}
+
+/// Saves the terminal to the end of `out`. `Terminal.restore` refuses the snapshot of a screen with more than
+/// 4,194,304 cells.
+pub fn Terminal.snapshot(mut t: Terminal, mut out: std.bytes.Bytes) {
+    let c = Coder { bytes: std.mem.replace(mut out, std.bytes.Bytes.new()), reading: false, styles: StyleTable.new(), words: std.buf.new<u32>() }
+    let hidden = t.other.rows != 0
+    let cols = t.cols
+    let rows = t.rows
+    code_header(mut c, mut cols, mut rows, mut hidden)
+    c.words = std.buf.filled<u32>(t.links.items.len() + 1, 0)
+    code_terminal(mut c, mut t)
+    let cells = std.buf.filled<u64>(t.cols, 0)
+    {
+        let h = if t.alternate { t.other.history } else { t.screen.history }
+        let unseen = history_unseen(h)
+        encode_number(mut c.bytes, unseen)
+        encode_number(mut c.bytes, unseen + history_count(h))
+        for i in 0..unseen + history_count(h) {
+            let index = i.wrapping_sub(unseen)
+            let page = history_page(h, index)
+            encode_stored(mut c, page, history_line(h, index), mut cells, page.styles, page.clusters, t.links)
+        }
+    }
+    encode_screen(mut c, t.screen, mut cells, t.styles.items, t.links)
+    if hidden { encode_screen(mut c, t.other, mut cells, t.styles.items, t.links) }
+    let unfinished = parser_input(t.parser)
+    code_bytes(mut c, mut unfinished)
+    out = move c.bytes
+}
+
+/// Columns and rows of the terminal in a snapshot, or `None` for bytes that do not begin like one. A caller
+/// with limits of its own checks them before `Terminal.restore`.
+pub fn snapshot_size(data: [u8]) -> Option<(u64, u64)> {
+    let c = Coder { bytes: std.bytes.Bytes.new(), reading: true, styles: StyleTable.new(), words: std.buf.new<u32>() }
+    c.bytes.push_bytes(data[0..std.num.min(data.len(), 64)])
+    let cols: u64 = 0
+    let rows: u64 = 0
+    let hidden = false
+    if !code_header(mut c, mut cols, mut rows, mut hidden) || c.failed { return .None }
+    .Some((cols, rows))
+}
+
+/// Replaces the terminal's state by a saved one, including its size. The rows get new numbers, from
+/// zero for the oldest saved one, and `Terminal.resizes` goes up. On an error nothing changes. A screen of
+/// more than 4,194,304 cells is an error.
+pub fn Terminal.restore(mut t: Terminal, data: [u8]) -> Result<(), SnapshotError> {
+    let c = Coder { bytes: std.bytes.Bytes.new(), reading: true, styles: StyleTable.new(), words: std.buf.new<u32>() }
+    c.bytes.push_bytes(data)
+    let cols: u64 = 0
+    let rows: u64 = 0
+    let hidden = false
+    if !code_header(mut c, mut cols, mut rows, mut hidden) { return .Err(.Unknown) }
+    if c.failed || cols == 0 || rows == 0 || cols * rows > SNAPSHOT_CELLS_LIMIT { return .Err(.Damaged) }
+    let config = t.config
+    let next = Terminal.new(Config { cols, rows, ..config })
+    if hidden { next.other = screen_new(cols, rows, 0, 0) }
+    code_terminal(mut c, mut next)
+
+    let cells = std.buf.filled<u64>(cols, 0)
+    let shown_rows = grid_take(mut next.screen)
+    let hidden_rows = grid_take(mut next.other)
+    let hidden_history = decode_number(mut c)
+    let count = decode_number(mut c)
+    if hidden_history > count { return .Err(.Damaged) }
+    if next.screen.history.row_limit != 0 { next.screen.history.hidden = hidden_history }
+    let clusters = std.buf.new<u32>()
+    for _ in 0..count {
+        let line = decode_row(mut c, mut cells, mut next.styles, mut clusters, mut next.links)
+        // After an error the row can hold cells of another one.
+        if c.failed { return .Err(.Damaged) }
+        history_push(mut next.screen.history, line, std.buf.slice(cells, 0, row_used(line)), next.styles.items, clusters)
+        clusters.clear()
+    }
+    decode_screen(mut c, mut shown_rows, mut cells, mut next.styles, mut next.links)
+    decode_screen(mut c, mut hidden_rows, mut cells, mut next.styles, mut next.links)
+    if c.failed { return .Err(.Damaged) }
+    // The scrollback belongs to the primary screen.
+    if next.alternate { std.mem.swap(mut next.screen.history, mut next.other.history) }
+    grid_give(mut next.screen, shown_rows)
+    grid_give(mut next.other, hidden_rows)
+    let unfinished = std.bytes.Bytes.new()
+    code_bytes(mut c, mut unfinished)
+    if c.failed || c.at != c.bytes.len() || (next.alternate && !hidden) { return .Err(.Damaged) }
+    if next.alternate { next.other.scrolled = history_count(next.other.history) } else { next.screen.scrolled = history_count(next.screen.history) }
+    next.links.live = next.links.items.len()
+    next.links.limit = std.num.max(LINK_LIMIT_MIN, next.links.live * 2)
+    links_rehash(mut next.links)
+    styles_collect(mut next)
+    print_flags_restore(mut next)
+    let _ = next.write(unfinished.view_of())
+
+    std.mem.swap(mut next.host, mut t.host)
+    std.mem.swap(mut next.colors.base, mut t.colors.base)
+    next.colors.base_dynamic = t.colors.base_dynamic
+    std.mem.swap(mut next.events, mut t.events)
+    std.mem.swap(mut next.replies, mut t.replies)
+    next.holding = t.holding
+    next.blocked = t.blocked
+    next.glyph_revision = t.glyph_revision + 1
+    if t.extras.len() != 0 {
+        extras_need(mut next)
+        graphics_count_on(mut next, graphics_newest(t))
+    }
+    next.revision = t.revision
+    next.epoch = t.epoch + 1
+    next.resizes = t.resizes + 1
+    t = move next
+    .Ok(())
+}
+
+/// Passes values in one direction or the other, so that one list of them serves both.
+priv struct Coder {
+    bytes: std.bytes.Bytes
+    at: u64 = 0
+    reading: bool
+    /// Set by the first value that makes no sense. Reading goes on, but the result is not used.
+    failed: bool = false
+    /// Styles in the order they were defined, from 1 on.
+    styles: StyleTable
+    /// Writing: the number of each of the terminal's links, zero for one not written yet.
+    /// Reading: the style word of each style.
+    words: buf<u32>
+    links: u32 = 0
+}
+
+@overflow(wrap)
+priv fn encode_number(mut out: std.bytes.Bytes, value: u64) {
+    let rest = value
+    while rest >= 0x80 {
+        out.push_byte((rest & 0x7F).to_u8() | 0x80)
+        rest >>= 7
+    }
+    out.push_byte(rest.to_u8())
+}
+
+@overflow(wrap)
+priv fn decode_number(mut c: Coder) -> u64 {
+    let value: u64 = 0
+    let shift: u64 = 0
+    while c.at < c.bytes.len() && shift < 64 {
+        let b = c.bytes.byte(c.at)
+        c.at += 1
+        value |= (b & 0x7F).to_u64() << shift
+        if b < 0x80 { return value }
+        shift += 7
+    }
+    c.failed = true
+    0
+}
+
+/// Writes `v`, or replaces it by a number of at most `max`.
+priv fn code(mut c: Coder, mut v: u64, max: u64) {
+    if !c.reading {
+        encode_number(mut c.bytes, v)
+        return
+    }
+    let n = decode_number(mut c)
+    if n > max { c.failed = true } else { v = n }
+}
+
+priv fn code_u32(mut c: Coder, mut v: u32, max: u32) {
+    let n = v.to_u64()
+    code(mut c, mut n, max.to_u64())
+    v = n.to_u32()
+}
+
+priv fn code_bool(mut c: Coder, mut v: bool) {
+    let n: u64 = if v { 1 } else { 0 }
+    code(mut c, mut n, 1)
+    v = n == 1
+}
+
+priv fn code_bytes(mut c: Coder, mut v: std.bytes.Bytes) {
+    let count = v.len()
+    code(mut c, mut count, if c.reading { c.bytes.len() } else { 0 })
+    if !c.reading {
+        c.bytes.push_bytes(v.view_of())
+        return
+    }
+    v.clear()
+    if count > c.bytes.len() - c.at {
+        c.failed = true
+        return
+    }
+    v.push_bytes(c.bytes.view_range(c.at, c.at + count))
+    c.at += count
+}
+
+/// One of a few values, by its position in `all`.
+priv fn code_choice<T: std.Clone + std.Eq>(mut c: Coder, mut v: T, all: [T]) {
+    let n: u64 = 0
+    while !c.reading && n + 1 < all.len() && !(all[n] == v) { n += 1 }
+    code(mut c, mut n, all.len() - 1)
+    v = all[n].clone()
+}
+
+/// Returns false for something that is not a snapshot this can read.
+priv fn code_header(mut c: Coder, mut cols: u64, mut rows: u64, mut hidden: bool) -> bool {
+    if !c.reading {
+        c.bytes.push_str(SNAPSHOT_MAGIC)
+    } else if c.bytes.len() >= 4 && c.bytes.view_range(0, 4).eq(std.bytes.of_str(SNAPSHOT_MAGIC)) {
+        c.at = 4
+    } else {
+        return false
+    }
+    let version = SNAPSHOT_VERSION
+    code(mut c, mut version, std.u64.MAX)
+    if c.failed || version != SNAPSHOT_VERSION { return false }
+    code(mut c, mut cols, 0xFFFF)
+    code(mut c, mut rows, 0xFFFF)
+    code_bool(mut c, mut hidden)
+    true
+}
+
+/// Everything but the rows. Changing this list needs a new version.
+priv fn code_terminal(mut c: Coder, mut t: Terminal) {
+    let cols = t.cols
+    let rows = t.rows
+    code(mut c, mut t.top, rows - 1)
+    code(mut c, mut t.bottom, rows - 1)
+    code(mut c, mut t.left, cols - 1)
+    code(mut c, mut t.right, cols - 1)
+    if t.top > t.bottom || (t.top == t.bottom && rows != 1) || t.left > t.right || (t.left == t.right && cols != 1) { c.failed = true }
+    code(mut c, mut t.modes, MODE_PASTE_EVENTS * 2 - 1)
+    code(mut c, mut t.saved_modes, MODE_PASTE_EVENTS * 2 - 1)
+    code_u32(mut c, mut t.previous, 0x10_FFFF)
+    if !scalar_is_text(t.previous.to_u64()) { c.failed = true }
+    code_bool(mut c, mut t.alternate)
+    let status_line = t.print_flags & PRINT_STATUS_LINE != 0
+    code_bool(mut c, mut status_line)
+    print_flag(mut t, PRINT_STATUS_LINE, status_line)
+    code_choice(mut c, mut t.mouse_shape, SHAPE_ALL)
+    code_choice(mut c, mut t.mouse_events, [.None, .X10, .Normal, .Button, .Any])
+    code_choice(mut c, mut t.mouse_format, [.X10, .Utf8, .Sgr, .Urxvt, .SgrPixels])
+    code_choice(mut c, mut t.saved_events, [.None, .X10, .Normal, .Button, .Any])
+    code_choice(mut c, mut t.saved_format, [.X10, .Utf8, .Sgr, .Urxvt, .SgrPixels])
+    code_choice(mut c, mut t.mouse_shift_capture, [.None, .Some(false), .Some(true)])
+    code_choice(mut c, mut t.prompt_redraw, [.False, .True, .Last])
+    code_bool(mut c, mut t.modify_other_keys)
+    code_bool(mut c, mut t.cursor_default)
+    code_bool(mut c, mut t.rectangle_extent)
+    code_bytes(mut c, mut t.title)
+    code_bytes(mut c, mut t.pwd)
+    let titles = t.title_stack.len()
+    code(mut c, mut titles, TITLE_STACK_LIMIT)
+    if c.reading {
+        for _ in 0..titles { t.title_stack.push(std.bytes.Bytes.new()) }
+    }
+    for i in 0..titles { code_bytes(mut c, mut t.title_stack[i]) }
+    code_words(mut c, mut t.tabs, (cols + 63) >> 6)
+    for i in 0..3 { code_color(mut c, mut t.colors.set_dynamic[i]) }
+    let palette = t.colors.set.len() != 0
+    code_bool(mut c, mut palette)
+    if palette {
+        if c.reading { t.colors.set = std.buf.filled<u32>(256, 0) }
+        for i in 0..256 {
+            let color = t.colors.set.get(i)
+            code_color(mut c, mut color)
+            t.colors.set.set(i, color)
+        }
+    }
+    code_screen(mut c, mut t.screen, mut t.links, cols, rows)
+    code_screen(mut c, mut t.other, mut t.links, cols, rows)
+}
+
+/// `count` words, or none.
+priv fn code_words(mut c: Coder, mut words: buf<u64>, count: u64) {
+    let present = words.len() != 0
+    code_bool(mut c, mut present)
+    if !present { return }
+    if c.reading { words = std.buf.filled<u64>(count, 0) }
+    for i in 0..count {
+        let word = words.get(i)
+        code(mut c, mut word, std.u64.MAX)
+        words.set(i, word)
+    }
+}
+
+priv fn code_color(mut c: Coder, mut color: u32) {
+    code_u32(mut c, mut color, COLOR_RGB | 0xFF_FFFF)
+    let kind = color >> 24
+    if (kind == 0 && color != COLOR_NONE) || (kind == 1 && color & 0xFF_FF00 != 0) { c.failed = true }
+}
+
+/// Cursor and pen of a screen.
+priv fn code_screen(mut c: Coder, mut s: Screen, mut links: LinkTable, cols: u64, rows: u64) {
+    code(mut c, mut s.x, cols - 1)
+    code(mut c, mut s.y, rows - 1)
+    code_bool(mut c, mut s.pending_wrap)
+    code_bool(mut c, mut s.clear_eol)
+    code_bool(mut c, mut s.prompt_seen)
+    let protection = s.protection.to_u64()
+    code(mut c, mut protection, PROTECT_DEC.to_u64())
+    s.protection = protection.to_u8()
+    code_choice(mut c, mut s.cursor_shape, [.Bar, .Block, .Underline, .HollowBlock])
+    code_choice(mut c, mut s.prompt_click, [
+        .Off, .Keys(.Line), .Keys(.Multiple), .Keys(.ConservativeVertical), .Keys(.SmartVertical), .Events(.Absolute), .Events(.Relative),
+    ])
+    let top = s.keyboard_top.to_u64()
+    code(mut c, mut top, 7)
+    s.keyboard_top = top.to_u8()
+    code(mut c, mut s.keyboard, 0x1F1F_1F1F_1F1F_1F1F)
+    code_charset(mut c, mut s.charset)
+    code(mut c, mut s.marks, CELL_PROTECTED | CELL_SEMANTIC)
+    if s.marks & CELL_PAYLOAD != 0 || s.marks & (CELL_TAG | CELL_WIDTH) != 0 { c.failed = true }
+    code_pen(mut c, mut s.pen, mut links)
+    code_bool(mut c, mut s.has_saved)
+    if !s.has_saved { return }
+    code(mut c, mut s.saved.x, 0xFFFF)
+    code(mut c, mut s.saved.y, 0xFFFF)
+    code_bool(mut c, mut s.saved.pending_wrap)
+    code_bool(mut c, mut s.saved.origin)
+    code_bool(mut c, mut s.saved.protected)
+    code_charset(mut c, mut s.saved.charset)
+    code_pen(mut c, mut s.saved.pen, mut links)
+}
+
+priv fn code_charset(mut c: Coder, mut charset: u32) {
+    code_u32(mut c, mut charset, 0x4FFF)
+}
+
+priv fn code_pen(mut c: Coder, mut pen: Pen, mut links: LinkTable) {
+    if c.reading {
+        let id = decode_style(mut c, mut links)
+        pen = if id == 0 { Pen {} } else { pen_of(c.styles.items.get(id)) }
+    } else {
+        encode_style(mut c, pen_style(pen), links)
+    }
+}
+
+/// Set in styles that the writer looks up, so that none of them has an inline word.
+priv const STYLE_SEEN: u32 = 0x8000_0000
+
+@overflow(wrap)
+priv fn encode_style(mut c: Coder, style: Style, links: LinkTable) {
+    let plain = Style {}
+    if style == plain {
+        encode_number(mut c.bytes, 0)
+        return
+    }
+    let known = c.styles.items.len()
+    let id = (c.styles.intern(Style { underline: style.underline | STYLE_SEEN, ..style }) >> 2).to_u64()
+    encode_number(mut c.bytes, id)
+    if id < known { return }
+    encode_number(mut c.bytes, style.fg.to_u64())
+    encode_number(mut c.bytes, style.bg.to_u64())
+    encode_number(mut c.bytes, style.underline.to_u64())
+    encode_number(mut c.bytes, style.attrs.to_u64())
+    let link = style.link.to_u64()
+    if link == 0 || c.words.get(link) != 0 {
+        encode_number(mut c.bytes, if link == 0 { 0 } else { c.words.get(link).to_u64() })
+        return
+    }
+    c.links += 1
+    c.words.set(link, c.links)
+    encode_number(mut c.bytes, c.links.to_u64())
+    encode_number(mut c.bytes, links.items[link - 1].id.len())
+    c.bytes.push_bytes(links.items[link - 1].id.view_of())
+    encode_number(mut c.bytes, links.items[link - 1].uri.len())
+    c.bytes.push_bytes(links.items[link - 1].uri.view_of())
+}
+
+/// Returns the number of the style, zero for the default. `c.styles` has it.
+@overflow(wrap)
+priv fn decode_style(mut c: Coder, mut links: LinkTable) -> u64 {
+    if c.styles.items.len() == 0 { c.styles.items.push(Style {}) }
+    let id = decode_number(mut c)
+    if id < c.styles.items.len() { return id }
+    if id != c.styles.items.len() { c.failed = true }
+    if c.failed { return 0 }
+    let style = Style {}
+    code_color(mut c, mut style.fg)
+    code_color(mut c, mut style.bg)
+    code_color(mut c, mut style.underline)
+    code_u32(mut c, mut style.attrs, 0x5FF)
+    code_u32(mut c, mut style.link, links.items.len().to_u32() + 1)
+    if style.link.to_u64() > links.items.len() {
+        let link = Link { id: std.bytes.Bytes.new(), uri: std.bytes.Bytes.new() }
+        code_bytes(mut c, mut link.id)
+        code_bytes(mut c, mut link.uri)
+        links.items.push(move link)
+    }
+    c.styles.items.push(style)
+    id
+}
+
+/// Header of a row: `ROW_WRAP`, `ROW_CONTINUED` and the prompt mark in bits 0-3, `LINE_TEXT`, then the
+/// number of cells up to the last that is not blank. With `LINE_TEXT` the cells are default-style
+/// characters up to U+00FF, one byte each; zero for a blank.
+priv const LINE_TEXT: u64 = 16
+priv const LINE_USED_SHIFT: u64 = 5
+
+/// Header of a run of cells that differ only in their characters: the tag as in `CELL_TAG` in bits
+/// 0-1, `RUN_*` in bits 2-4, protected in bit 5, the semantic content in bits 6-7, then the count.
+priv const RUN_NARROW: u64 = 0
+/// Wide characters, each with its second half.
+priv const RUN_PAIRS: u64 = 4
+/// First halves whose second half differs in style, and those halves.
+priv const RUN_WIDE: u64 = 8
+priv const RUN_TAIL: u64 = 12
+priv const RUN_HEAD: u64 = 16
+priv const RUN_SHAPE: u64 = 28
+priv const RUN_MARKS_SHIFT: u64 = 23
+priv const RUN_COUNT_SHIFT: u64 = 8
+
+@overflow(wrap)
+priv fn encode_line(mut c: Coder, line: u64, used: u64, text: u64) {
+    encode_number(mut c.bytes, (used << LINE_USED_SHIFT) | text | ((line & (ROW_WRAP | ROW_CONTINUED | ROW_PROMPT_MASK)) >> 48))
+}
+
+@overflow(wrap)
+priv fn encode_text(mut c: Coder, line: u64, text: [u8]) {
+    let count = text.len()
+    while count != 0 && text[count - 1] == 0 { count -= 1 }
+    encode_line(mut c, line, count, LINE_TEXT)
+    c.bytes.push_bytes(text[0..count])
+}
+
+/// Writes a row that is stored in a page.
+priv fn encode_stored(mut c: Coder, page: Page, line: u64, mut cells: buf<u64>, styles: buf<Style>, clusters: buf<u32>, links: LinkTable) {
+    if line & ROW_TEXT != 0 {
+        encode_text(mut c, line, row_text(page, line))
+    } else {
+        row_unpack(page, line, mut cells)
+        encode_row(mut c, line, std.buf.slice(cells, 0, row_used(line)), styles, clusters, links)
+    }
+}
+
+priv fn encode_screen(mut c: Coder, s: Screen, mut cells: buf<u64>, styles: buf<Style>, links: LinkTable) {
+    for y in 0..s.rows {
+        let line = line_at(s, y)
+        if line & ROW_STORED != 0 {
+            encode_stored(mut c, s.history.page, line, mut cells, styles, s.history.page.clusters, links)
+        } else {
+            let at = line & ROW_OFFSET
+            encode_row(mut c, line, std.buf.slice(s.cells, at, at + row_used(line)), styles, s.history.page.clusters, links)
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn encode_row(mut c: Coder, line: u64, row: [u64], styles: buf<Style>, clusters: buf<u32>, links: LinkTable) {
+    let count = row.len()
+    while count != 0 && row[count - 1] == 0 { count -= 1 }
+    let cells = row[0..count]
+    let bits: u64 = 0
+    for cell in cells { bits |= cell }
+    if bits & ~0xFF == 0 {
+        encode_line(mut c, line, cells.len(), LINE_TEXT)
+        for cell in cells { c.bytes.push_byte(cell.to_u8()) }
+        return
+    }
+    encode_line(mut c, line, cells.len(), 0)
+    let x: u64 = 0
+    while x < cells.len() {
+        let cell = cells[x]
+        let shape = cell_shape(cells, x)
+        let step: u64 = if shape == RUN_PAIRS { 2 } else { 1 }
+        let blank = cell & TAG_BG_PALETTE != 0
+        let end = x + step
+        while end < cells.len() && looks_same(cells[end], cell, styles) && cell_shape(cells, end) == shape && (!blank || cells[end] & CELL_PAYLOAD == cell & CELL_PAYLOAD) { end += step }
+        encode_number(mut c.bytes, (((end - x) / step) << RUN_COUNT_SHIFT) | ((cell & (CELL_PROTECTED | CELL_SEMANTIC)) >> RUN_MARKS_SHIFT) | shape | ((cell & CELL_TAG) >> 24))
+        let word = (cell >> 32).to_u32()
+        encode_style(mut c, if word & WORD_TABLE == 0 { style_from_inline(word) } else { styles.get((word >> 2).to_u64()) }, links)
+        if blank {
+            encode_number(mut c.bytes, cell & CELL_PAYLOAD)
+            x = end
+            continue
+        }
+        while x < end {
+            let value = cells[x] & CELL_PAYLOAD
+            if cell & CELL_TAG == TAG_CLUSTER {
+                let scalars = clusters.get(value).to_u64()
+                encode_number(mut c.bytes, scalars)
+                for k in 0..scalars { encode_number(mut c.bytes, clusters.get(value + 1 + k).to_u64()) }
+            } else {
+                encode_number(mut c.bytes, value)
+            }
+            x += step
+        }
+    }
+}
+
+/// Whether two cells differ in nothing but their characters. A page can have a style twice.
+@inline
+priv fn looks_same(a: u64, b: u64, styles: buf<Style>) -> bool {
+    let differs = (a ^ b) & ~CELL_PAYLOAD
+    differs == 0 || (differs & CELL_CONTENT == 0 && a & b & CELL_TABLE != 0 && styles.get(a >> 34) == styles.get(b >> 34))
+}
+
+@inline
+@overflow(wrap)
+priv fn cell_shape(cells: [u64], x: u64) -> u64 {
+    let cell = cells[x]
+    match cell & CELL_WIDTH {
+        0 => RUN_NARROW
+        WIDTH_WIDE => if x + 1 < cells.len() && cells[x + 1] == (cell & ~(CELL_PAYLOAD | CELL_TAG | CELL_WIDTH)) | WIDTH_TAIL { RUN_PAIRS } else { RUN_WIDE }
+        WIDTH_TAIL => RUN_TAIL
+        _ => RUN_HEAD
+    }
+}
+
+priv fn decode_screen(mut c: Coder, mut g: Grid, mut cells: buf<u64>, mut styles: StyleTable, mut links: LinkTable) {
+    for y in 0..g.rows {
+        if c.failed { return }
+        let line = decode_row(mut c, mut cells, mut styles, mut g.clusters, mut links)
+        let at = y * g.cols
+        g.cells.copy_from_slice(at, std.buf.view_of(cells), 0, row_used(line))
+        g.lines.set(y, line | at)
+    }
+}
+
+/// Reads a row into `cells` and returns its header without an offset.
+@overflow(wrap)
+priv fn decode_row(mut c: Coder, mut cells: buf<u64>, mut styles: StyleTable, mut clusters: buf<u32>, mut links: LinkTable) -> u64 {
+    let header = decode_number(mut c)
+    let used = header >> LINE_USED_SHIFT
+    if used > cells.len() || (header & LINE_TEXT != 0 && used > c.bytes.len() - c.at) { c.failed = true }
+    if c.failed { return 0 }
+    let line = ((header & 0xF) << 48) | (used << ROW_USED_SHIFT)
+    if header & LINE_TEXT != 0 {
+        for x in 0..used {
+            let scalar = c.bytes.byte(c.at + x).to_u64()
+            if !scalar_is_text(scalar) { c.failed = true }
+            cells.set(x, scalar)
+        }
+        c.at += used
+        return line
+    }
+    let x: u64 = 0
+    while x < used && !c.failed {
+        let run = decode_number(mut c)
+        let tag = (run & 3) << 24
+        let shape = run & RUN_SHAPE
+        let count = run >> RUN_COUNT_SHIFT
+        let step: u64 = if shape == RUN_PAIRS { 2 } else { 1 }
+        let id = decode_style(mut c, mut links)
+        if count == 0 || count > (used - x) / step || shape > RUN_HEAD || (shape != RUN_NARROW && tag & TAG_BG_PALETTE != 0) { c.failed = true }
+        if c.failed { break }
+        while c.words.len() <= id { c.words.push(styles.intern(c.styles.items.get(c.words.len()))) }
+        let marks = ((run << RUN_MARKS_SHIFT) & (CELL_PROTECTED | CELL_SEMANTIC)) | (c.words.get(id).to_u64() << 32)
+        let look = marks | tag | (match shape {
+            RUN_NARROW => 0
+            RUN_TAIL => WIDTH_TAIL
+            RUN_HEAD => WIDTH_HEAD
+            _ => WIDTH_WIDE
+        })
+        if shape != RUN_NARROW { line |= ROW_WIDE }
+        let fixed: u64 = 0
+        if tag & TAG_BG_PALETTE != 0 { code(mut c, mut fixed, if tag == TAG_BG_RGB { 0xFF_FFFF } else { 0xFF }) }
+        for i in 0..count {
+            let payload = fixed
+            if tag == TAG_CLUSTER {
+                payload = clusters.len()
+                line |= decode_cluster(mut c, mut clusters)
+            } else if tag == 0 {
+                payload = decode_number(mut c)
+                if !scalar_is_text(payload) || (shape > RUN_WIDE && payload != 0) { c.failed = true }
+                if payload == PLACEHOLDER.to_u64() { line |= ROW_PLACEHOLDER }
+            }
+            if c.failed { return 0 }
+            cells.set(x + i * step, look | payload)
+            if step == 2 { cells.set(x + i * 2 + 1, marks | WIDTH_TAIL) }
+        }
+        x += count * step
+    }
+    if line & ROW_WIDE != 0 && !row_is_sound(std.buf.slice(cells, 0, used), cells.len()) { c.failed = true }
+    line
+}
+
+/// Appends a cluster and returns `ROW_PLACEHOLDER` if the row needs that flag.
+@overflow(wrap)
+priv fn decode_cluster(mut c: Coder, mut clusters: buf<u32>) -> u64 {
+    let count = decode_number(mut c)
+    if count == 0 || count > CLUSTER_SUFFIXES.to_u64() + 1 { c.failed = true }
+    if c.failed { return 0 }
+    let at = clusters.len()
+    clusters.push(count.to_u32())
+    for _ in 0..count {
+        let scalar = decode_number(mut c)
+        if scalar == 0 || !scalar_is_text(scalar) { c.failed = true }
+        clusters.push(scalar.to_u32())
+    }
+    if clusters.get(at + 1) == PLACEHOLDER { ROW_PLACEHOLDER } else { 0 }
+}
+
+/// Whether a cell can hold `scalar`: zero for a blank, or a character that is not a control.
+@inline
+priv fn scalar_is_text(scalar: u64) -> bool {
+    scalar == 0 || (scalar >= 0x20 && scalar < 0x80) || (scalar >= 0xA0 && scalar < 0xD800) || (scalar >= 0xE000 && scalar <= 0x10_FFFF)
+}
+
+/// Whether every wide character has both halves and spacer heads are only in the last column.
+@overflow(wrap)
+priv fn row_is_sound(cells: [u64], cols: u64) -> bool {
+    let half = false
+    for x in 0..cells.len() {
+        let width = cells[x] & CELL_WIDTH
+        if (width == WIDTH_TAIL) != half || (width == WIDTH_HEAD && x + 1 != cols) { return false }
+        half = width == WIDTH_WIDE
+    }
+    !half
+}
+
+/// The input that brings a parser in ground state to the state of `p`.
+@overflow(wrap)
+priv fn parser_input(p: Parser) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    match p.state {
+        STATE_GROUND => {}
+        STATE_CUT => out.push_bytes(p.capture.view_of())
+        STATE_UTF8 => utf8_input(p, mut out)
+        STATE_ESCAPE | STATE_ESCAPE_INTERMEDIATE => {
+            out.push_byte(0x1B)
+            parser_input_marks(p, false, mut out)
+        }
+        STATE_CSI_IGNORE => out.push_str("\x1b[:")
+        STATE_DCS_IGNORE => out.push_str("\x1bP:")
+        STATE_CSI_ENTRY | STATE_CSI_PARAM | STATE_CSI_INTERMEDIATE => {
+            out.push_str("\x1b[")
+            parser_input_header(p, mut out)
+        }
+        STATE_DCS_ENTRY | STATE_DCS_PARAM | STATE_DCS_INTERMEDIATE => {
+            out.push_str("\x1bP")
+            parser_input_header(p, mut out)
+        }
+        _ => {
+            // A string that is not kept is as good as any other of its kind that is too long.
+            if p.state == STATE_DCS_STRING {
+                out.push_str("\x1bP")
+                if !p.overflow { parser_input_header(p, mut out) }
+                out.push_byte('q')
+            } else {
+                out.push_str(if p.state == STATE_OSC_STRING { "\x1b]" } else { "\x1b_" })
+                if p.overflow {
+                    for _ in 0..STRING_SLACK + 1 { out.push_byte('9') }
+                }
+            }
+            out.push_bytes(p.capture.view_of())
+            // Inside of a character: any other of its length does.
+            match p.scalar_need {
+                1 => out.push_byte(0xC3)
+                2 => out.push_byte(0xE1)
+                3 => out.push_byte(0xF1)
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// Private markers, parameters and intermediates.
+@overflow(wrap)
+priv fn parser_input_header(p: Parser, mut out: std.bytes.Bytes) {
+    parser_input_marks(p, true, mut out)
+    for i in 0..p.param_count {
+        out.push_u64(p.params[i].to_u64())
+        // A string header has no separator after its last parameter.
+        if i + 1 < p.param_count || p.state != STATE_DCS_STRING { out.push_byte(if (p.colons >> i.to_u32()) & 1 != 0 { ':' } else { ';' }) }
+    }
+    if p.digits && p.state != STATE_DCS_STRING { out.push_u64(p.value.to_u64()) }
+    parser_input_marks(p, false, mut out)
+}
+
+@overflow(wrap)
+priv fn parser_input_marks(p: Parser, private_use: bool, mut out: std.bytes.Bytes) {
+    for i in 0..p.intermediate_count.to_u32() {
+        let b = (p.intermediates >> ((p.intermediate_count.to_u32() - 1 - i) * 8)).to_u8()
+        if (b >= 0x3C) == private_use { out.push_byte(b) }
+    }
+}
+
+/// The bytes seen of a character. How many follows from the bits, since longer forms start higher.
+@overflow(wrap)
+priv fn utf8_input(p: Parser, mut out: std.bytes.Bytes) {
+    let bits = p.scalar
+    if p.scalar_need == 1 && bits < 0x20 {
+        out.push_byte(0xC0 | bits.to_u8())
+    } else if p.scalar_need == 1 && bits < 0x400 {
+        out.push_byte(0xE0 | (bits >> 6).to_u8())
+        out.push_byte(0x80 | (bits & 0x3F).to_u8())
+    } else if p.scalar_need == 1 {
+        out.push_byte(0xF0 | (bits >> 12).to_u8())
+        out.push_byte(0x80 | ((bits >> 6) & 0x3F).to_u8())
+        out.push_byte(0x80 | (bits & 0x3F).to_u8())
+    } else if p.scalar_need == 2 && bits < 0x10 {
+        out.push_byte(0xE0 | bits.to_u8())
+    } else if p.scalar_need == 2 {
+        out.push_byte(0xF0 | (bits >> 6).to_u8())
+        out.push_byte(0x80 | (bits & 0x3F).to_u8())
+    } else {
+        out.push_byte(0xF0 | bits.to_u8())
+    }
+}

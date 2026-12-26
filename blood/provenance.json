@@ -1,0 +1,2094 @@
+{
+  "schema": "termsplit.vt-blood-provenance.v1",
+  "engine": "TermSplit VT for Blood (tsvt): a terminal engine that began as a port of Ghostty's terminal core.",
+  "origins": {
+    "port": "ported from an earlier version of this engine",
+    "new": "written for the Blood engine",
+    "original": "written for this repository",
+    "tests": "tests",
+    "generated": "written by a program",
+    "package": "package or workspace file"
+  },
+  "ghostty": {
+    "upstream_project": "ghostty-org/ghostty",
+    "license": "MIT",
+    "license_file": "blood/licenses/Ghostty-MIT.txt",
+    "revisions_cited": [
+      "8867c37c55b578b9eb4cfaba41cb9023e557176d",
+      "b2fa2931b6599f7e32a7c547b3f5520ac3333881",
+      "c7cbc9bfd44cb11a9c7eae00f1166624671e363b",
+      "44d45fd828674ec65077366c9aa725a7e4741c71"
+    ],
+    "checked_against_revision": "44d45fd828674ec65077366c9aa725a7e4741c71",
+    "note": "Revisions are the upstream commits each file adapts. The behavior of the engine was compared with libghostty-vt at checked_against_revision; what differs is listed in blood/DIFFERENCES.md."
+  },
+  "entries": [
+    {
+      "id": "blood-tsvt-apc",
+      "destination_path": "blood/tsvt/apc.blood",
+      "origin": "port",
+      "ghostty_sources": ["src/terminal/apc.zig", "src/terminal/apc/glyph/request.zig"],
+      "upstream_revisions": ["b2fa2931b6599f7e32a7c547b3f5520ac3333881"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources."
+    },
+    {
+      "id": "blood-tsvt-base64",
+      "destination_path": "blood/tsvt/base64.blood",
+      "origin": "port",
+      "ghostty_sources": ["src/simd/base64.zig", "src/simd/base64_scalar.zig"],
+      "upstream_revisions": [
+        "b2fa2931b6599f7e32a7c547b3f5520ac3333881",
+        "44d45fd828674ec65077366c9aa725a7e4741c71"
+      ],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine. It implements RFC 4648 on its own; which padding it accepts follows the files in ghostty_sources."
+    },
+    {
+      "id": "blood-tsvt-cell",
+      "destination_path": "blood/tsvt/cell.blood",
+      "origin": "new",
+      "ghostty_sources": [
+        "src/terminal/Screen.zig",
+        "src/terminal/page.zig",
+        "src/terminal/style.zig"
+      ],
+      "upstream_revisions": ["44d45fd828674ec65077366c9aa725a7e4741c71"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Written for the Blood engine. Ghostty behavior is the reference."
+    },
+    {
+      "id": "blood-tsvt-charset",
+      "destination_path": "blood/tsvt/charset.blood",
+      "origin": "port",
+      "ghostty_sources": ["src/terminal/charsets.zig"],
+      "upstream_revisions": ["44d45fd828674ec65077366c9aa725a7e4741c71"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources."
+    },
+    {
+      "id": "blood-tsvt-charsets",
+      "destination_path": "blood/tsvt/charsets.blood",
+      "origin": "port",
+      "ghostty_sources": ["src/terminal/Screen.zig", "src/terminal/Terminal.zig"],
+      "upstream_revisions": ["44d45fd828674ec65077366c9aa725a7e4741c71"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources."
+    },
+    {
+      "id": "blood-tsvt-color",
+      "destination_path": "blood/tsvt/color.blood",
+      "origin": "port",
+      "ghostty_sources": [
+        "src/terminal/color.zig",
+        "src/terminal/fraction.zig",
+        "src/terminal/x11_color.zig"
+      ],
+      "upstream_revisions": [
+        "b2fa2931b6599f7e32a7c547b3f5520ac3333881",
+        "44d45fd828674ec65077366c9aa725a7e4741c71"
+      ],
+      "license": "MIT",
+      "notice_files": [
+        "blood/THIRD_PARTY_NOTICES.md",
+        "blood/licenses/Ghostty-MIT.txt",
+        "blood/licenses/X11-rgb.txt"
+      ],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources. The color names and their values come from the rgb.txt of X.Org."
+    },
+    {
+      "id": "blood-tsvt-colors",
+      "destination_path": "blood/tsvt/colors.blood",
+      "origin": "port",
+      "ghostty_sources": [
+        "src/terminal/Terminal.zig",
+        "src/terminal/color.zig",
+        "src/terminal/stream_terminal.zig"
+      ],
+      "upstream_revisions": ["8867c37c55b578b9eb4cfaba41cb9023e557176d"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources."
+    },
+    {
+      "id": "blood-tsvt-dcs",
+      "destination_path": "blood/tsvt/dcs.blood",
+      "origin": "port",
+      "ghostty_sources": [
+        "src/terminal/Screen.zig",
+        "src/terminal/Terminal.zig",
+        "src/terminal/color.zig",
+        "src/terminal/dcs.zig",
+        "src/terminal/modes.zig",
+        "src/terminal/stream.zig",
+        "src/terminal/stream_terminal.zig",
+        "src/terminal/style.zig",
+        "src/terminfo/Source.zig",
+        "src/terminfo/ghostty.zig"
+      ],
+      "upstream_revisions": [
+        "8867c37c55b578b9eb4cfaba41cb9023e557176d",
+        "b2fa2931b6599f7e32a7c547b3f5520ac3333881"
+      ],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources. The table of terminfo capabilities holds the names and values of Ghostty's terminfo source."
+    },
+    {
+      "id": "blood-tsvt-device",
+      "destination_path": "blood/tsvt/device.blood",
+      "origin": "port",
+      "ghostty_sources": ["src/terminal/device_attributes.zig", "src/terminal/device_status.zig"],
+      "upstream_revisions": ["b2fa2931b6599f7e32a7c547b3f5520ac3333881"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources."
+    },
+    {
+      "id": "blood-tsvt-dispatch",
+      "destination_path": "blood/tsvt/dispatch.blood",
+      "origin": "port",
+      "ghostty_sources": [
+        "src/terminal/Terminal.zig",
+        "src/terminal/kitty/key.zig",
+        "src/terminal/stream.zig",
+        "src/terminal/stream_terminal.zig"
+      ],
+      "upstream_revisions": [
+        "8867c37c55b578b9eb4cfaba41cb9023e557176d",
+        "44d45fd828674ec65077366c9aa725a7e4741c71"
+      ],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources."
+    },
+    {
+      "id": "blood-tsvt-events",
+      "destination_path": "blood/tsvt/events.blood",
+      "origin": "port",
+      "ghostty_sources": ["src/terminal/Terminal.zig", "src/terminal/stream_terminal.zig"],
+      "upstream_revisions": [
+        "8867c37c55b578b9eb4cfaba41cb9023e557176d",
+        "c7cbc9bfd44cb11a9c7eae00f1166624671e363b"
+      ],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine. What it reports follows the files in ghostty_sources; the bounded queues have no counterpart there."
+    },
+    {
+      "id": "blood-tsvt-extras",
+      "destination_path": "blood/tsvt/extras.blood",
+      "origin": "new",
+      "ghostty_sources": [
+        "src/terminal/apc/glyph/execute.zig",
+        "src/terminal/osc/parsers/program_status.zig"
+      ],
+      "upstream_revisions": [
+        "b2fa2931b6599f7e32a7c547b3f5520ac3333881",
+        "c7cbc9bfd44cb11a9c7eae00f1166624671e363b"
+      ],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Written for the Blood engine. The Glyph Protocol and OSC 7501 follow the behavior of the files in ghostty_sources; no code is copied from them."
+    },
+    {
+      "id": "blood-tsvt-feed",
+      "destination_path": "blood/tsvt/feed.blood",
+      "origin": "port",
+      "ghostty_sources": [
+        "src/terminal/Parser.zig",
+        "src/terminal/UTF8Decoder.zig",
+        "src/terminal/parse_table.zig",
+        "src/terminal/stream.zig"
+      ],
+      "upstream_revisions": [
+        "8867c37c55b578b9eb4cfaba41cb9023e557176d",
+        "b2fa2931b6599f7e32a7c547b3f5520ac3333881",
+        "44d45fd828674ec65077366c9aa725a7e4741c71"
+      ],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources."
+    },
+    {
+      "id": "blood-tsvt-format",
+      "destination_path": "blood/tsvt/format.blood",
+      "origin": "port",
+      "ghostty_sources": ["src/terminal/formatter.zig", "src/terminal/style.zig"],
+      "upstream_revisions": ["44d45fd828674ec65077366c9aa725a7e4741c71"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources. Option names and the rules for blank rows are Ghostty's."
+    },
+    {
+      "id": "blood-tsvt-gesture",
+      "destination_path": "blood/tsvt/gesture.blood",
+      "origin": "port",
+      "ghostty_sources": ["src/terminal/PageList.zig", "src/terminal/SelectionGesture.zig"],
+      "upstream_revisions": ["44d45fd828674ec65077366c9aa725a7e4741c71"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources."
+    },
+    {
+      "id": "blood-tsvt-glyph_glossary",
+      "destination_path": "blood/tsvt/glyph_glossary.blood",
+      "origin": "port",
+      "ghostty_sources": [
+        "src/font/Glyph.zig",
+        "src/terminal/apc/glyph/Glossary.zig",
+        "src/terminal/apc/glyph/execute.zig",
+        "src/terminal/apc/glyph/request.zig",
+        "src/terminal/apc/glyph/response.zig"
+      ],
+      "upstream_revisions": [
+        "b2fa2931b6599f7e32a7c547b3f5520ac3333881",
+        "44d45fd828674ec65077366c9aa725a7e4741c71"
+      ],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources."
+    },
+    {
+      "id": "blood-tsvt-glyph_payload",
+      "destination_path": "blood/tsvt/glyph_payload.blood",
+      "origin": "port",
+      "ghostty_sources": ["src/font/opentype/glyf.zig", "src/terminal/apc/glyph/request.zig"],
+      "upstream_revisions": ["b2fa2931b6599f7e32a7c547b3f5520ac3333881"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources."
+    },
+    {
+      "id": "blood-tsvt-glyph_request",
+      "destination_path": "blood/tsvt/glyph_request.blood",
+      "origin": "port",
+      "ghostty_sources": ["src/terminal/apc/glyph/request.zig"],
+      "upstream_revisions": ["b2fa2931b6599f7e32a7c547b3f5520ac3333881"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources."
+    },
+    {
+      "id": "blood-tsvt-history",
+      "destination_path": "blood/tsvt/history.blood",
+      "origin": "new",
+      "ghostty_sources": ["src/terminal/PageList.zig", "src/terminal/page.zig"],
+      "upstream_revisions": ["44d45fd828674ec65077366c9aa725a7e4741c71"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Written for the Blood engine. Using the memory of the oldest page again and numbering styles per page follow the files in ghostty_sources."
+    },
+    {
+      "id": "blood-tsvt-images",
+      "destination_path": "blood/tsvt/images.blood",
+      "origin": "port",
+      "ghostty_sources": [
+        "src/terminal/kitty/graphics_render.zig",
+        "src/terminal/kitty/graphics_storage.zig",
+        "src/terminal/kitty/graphics_unicode.zig",
+        "src/terminal/render.zig"
+      ],
+      "upstream_revisions": ["44d45fd828674ec65077366c9aa725a7e4741c71"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources. KGFX_DIACRITICS holds the 297 row and column diacritics of the Kitty graphics protocol, which is data of the protocol; Ghostty's graphics_unicode.zig has the same table."
+    },
+    {
+      "id": "blood-tsvt-input",
+      "destination_path": "blood/tsvt/input.blood",
+      "origin": "port",
+      "ghostty_sources": [
+        "src/input/config.zig",
+        "src/input/function_keys.zig",
+        "src/input/key.zig",
+        "src/input/key_encode.zig",
+        "src/input/key_mods.zig",
+        "src/input/kitty.zig",
+        "src/input/mouse.zig",
+        "src/input/mouse_encode.zig",
+        "src/input/paste.zig",
+        "src/renderer/size.zig",
+        "src/terminal/focus.zig",
+        "src/terminal/kitty/key.zig",
+        "src/terminal/mouse.zig"
+      ],
+      "upstream_revisions": ["b2fa2931b6599f7e32a7c547b3f5520ac3333881"],
+      "license": "MIT",
+      "notice_files": [
+        "blood/THIRD_PARTY_NOTICES.md",
+        "blood/licenses/Ghostty-MIT.txt",
+        "blood/licenses/foot-MIT.txt"
+      ],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources. Ghostty's key tables are based on those of foot (keymap.h and kitty-keymap.h)."
+    },
+    {
+      "id": "blood-tsvt-kclip",
+      "destination_path": "blood/tsvt/kclip.blood",
+      "origin": "port",
+      "ghostty_sources": [
+        "src/terminal/kitty/clipboard.zig",
+        "src/terminal/kitty/clipboard_command.zig",
+        "src/terminal/kitty/clipboard_grants.zig",
+        "src/terminal/kitty/clipboard_response.zig",
+        "src/terminal/kitty/clipboard_write.zig",
+        "src/terminal/osc/parsers/kitty_clipboard_protocol.zig",
+        "src/terminal/stream_terminal.zig"
+      ],
+      "upstream_revisions": ["44d45fd828674ec65077366c9aa725a7e4741c71"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources."
+    },
+    {
+      "id": "blood-tsvt-kdnd",
+      "destination_path": "blood/tsvt/kdnd.blood",
+      "origin": "port",
+      "ghostty_sources": [
+        "src/terminal/kitty/dnd.zig",
+        "src/terminal/kitty/dnd_command.zig",
+        "src/terminal/kitty/dnd_drop.zig",
+        "src/terminal/kitty/dnd_response.zig",
+        "src/terminal/kitty/dnd_state.zig"
+      ],
+      "upstream_revisions": ["44d45fd828674ec65077366c9aa725a7e4741c71"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources."
+    },
+    {
+      "id": "blood-tsvt-kgfx_animation",
+      "destination_path": "blood/tsvt/kgfx_animation.blood",
+      "origin": "port",
+      "ghostty_sources": [
+        "src/terminal/kitty/graphics_animation.zig",
+        "src/terminal/kitty/graphics_exec.zig",
+        "src/terminal/kitty/graphics_pixel.zig",
+        "src/terminal/kitty/graphics_storage.zig"
+      ],
+      "upstream_revisions": ["44d45fd828674ec65077366c9aa725a7e4741c71"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources. The gap of 40 ms between frames that name none is Kitty's."
+    },
+    {
+      "id": "blood-tsvt-kgfx_command",
+      "destination_path": "blood/tsvt/kgfx_command.blood",
+      "origin": "port",
+      "ghostty_sources": ["src/terminal/kitty/graphics_command.zig"],
+      "upstream_revisions": ["b2fa2931b6599f7e32a7c547b3f5520ac3333881"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources."
+    },
+    {
+      "id": "blood-tsvt-kgfx_execute",
+      "destination_path": "blood/tsvt/kgfx_execute.blood",
+      "origin": "port",
+      "ghostty_sources": [
+        "src/terminal/kitty/graphics_command.zig",
+        "src/terminal/kitty/graphics_exec.zig",
+        "src/terminal/kitty/graphics_image.zig"
+      ],
+      "upstream_revisions": ["44d45fd828674ec65077366c9aa725a7e4741c71"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources."
+    },
+    {
+      "id": "blood-tsvt-kgfx_png",
+      "destination_path": "blood/tsvt/kgfx_png.blood",
+      "origin": "new",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for the Blood engine. Ghostty behavior is the reference."
+    },
+    {
+      "id": "blood-tsvt-kgfx_store",
+      "destination_path": "blood/tsvt/kgfx_store.blood",
+      "origin": "port",
+      "ghostty_sources": [
+        "src/terminal/kitty/graphics_image.zig",
+        "src/terminal/kitty/graphics_storage.zig",
+        "src/terminal/kitty/graphics_unicode.zig",
+        "src/terminal/render.zig"
+      ],
+      "upstream_revisions": ["44d45fd828674ec65077366c9aa725a7e4741c71"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources."
+    },
+    {
+      "id": "blood-tsvt-lines",
+      "destination_path": "blood/tsvt/lines.blood",
+      "origin": "new",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for the Blood engine. Ghostty behavior is the reference."
+    },
+    {
+      "id": "blood-tsvt-links",
+      "destination_path": "blood/tsvt/links.blood",
+      "origin": "new",
+      "ghostty_sources": ["src/terminal/Screen.zig", "src/terminal/hyperlink.zig"],
+      "upstream_revisions": ["44d45fd828674ec65077366c9aa725a7e4741c71"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Written for the Blood engine. Ghostty behavior is the reference."
+    },
+    {
+      "id": "blood-tsvt-mixed",
+      "destination_path": "blood/tsvt/mixed.blood",
+      "origin": "port",
+      "ghostty_sources": ["src/terminal/Terminal.zig"],
+      "upstream_revisions": ["8867c37c55b578b9eb4cfaba41cb9023e557176d"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine. Filling rows with narrow and wide characters follows printSliceMixed of Ghostty's Terminal.zig; decoding follows \"Validating UTF-8 in less than one instruction per byte\" by Keiser and Lemire."
+    },
+    {
+      "id": "blood-tsvt-modes",
+      "destination_path": "blood/tsvt/modes.blood",
+      "origin": "new",
+      "ghostty_sources": [
+        "src/terminal/Terminal.zig",
+        "src/terminal/modes.zig",
+        "src/terminal/stream_terminal.zig"
+      ],
+      "upstream_revisions": [
+        "8867c37c55b578b9eb4cfaba41cb9023e557176d",
+        "44d45fd828674ec65077366c9aa725a7e4741c71"
+      ],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Written for the Blood engine. Setting a mode and changing between 80 and 132 columns follow the files in ghostty_sources case by case; for the rest Ghostty behavior is the reference."
+    },
+    {
+      "id": "blood-tsvt-mouse_shape",
+      "destination_path": "blood/tsvt/mouse_shape.blood",
+      "origin": "port",
+      "ghostty_sources": ["src/terminal/mouse.zig"],
+      "upstream_revisions": ["b2fa2931b6599f7e32a7c547b3f5520ac3333881"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources."
+    },
+    {
+      "id": "blood-tsvt-multi_cursor",
+      "destination_path": "blood/tsvt/multi_cursor.blood",
+      "origin": "port",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Ported from an earlier version of this engine. It follows Kitty's specification of the multiple cursors protocol."
+    },
+    {
+      "id": "blood-tsvt-ops",
+      "destination_path": "blood/tsvt/ops.blood",
+      "origin": "port",
+      "ghostty_sources": [
+        "src/terminal/PageList.zig",
+        "src/terminal/Screen.zig",
+        "src/terminal/Terminal.zig",
+        "src/terminal/page.zig"
+      ],
+      "upstream_revisions": [
+        "8867c37c55b578b9eb4cfaba41cb9023e557176d",
+        "44d45fd828674ec65077366c9aa725a7e4741c71"
+      ],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources."
+    },
+    {
+      "id": "blood-tsvt-osc",
+      "destination_path": "blood/tsvt/osc.blood",
+      "origin": "port",
+      "ghostty_sources": [
+        "src/terminal/osc.zig",
+        "src/terminal/osc/parsers/change_window_icon.zig",
+        "src/terminal/osc/parsers/change_window_title.zig",
+        "src/terminal/osc/parsers/clipboard_operation.zig",
+        "src/terminal/osc/parsers/hyperlink.zig",
+        "src/terminal/osc/parsers/iterm2.zig",
+        "src/terminal/osc/parsers/kitty_clipboard_protocol.zig",
+        "src/terminal/osc/parsers/kitty_dnd_protocol.zig",
+        "src/terminal/osc/parsers/mouse_shape.zig",
+        "src/terminal/osc/parsers/osc9.zig",
+        "src/terminal/osc/parsers/program_status.zig",
+        "src/terminal/osc/parsers/report_pwd.zig",
+        "src/terminal/osc/parsers/rxvt_extension.zig",
+        "src/terminal/osc/parsers/semantic_prompt.zig"
+      ],
+      "upstream_revisions": [
+        "b2fa2931b6599f7e32a7c547b3f5520ac3333881",
+        "44d45fd828674ec65077366c9aa725a7e4741c71"
+      ],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources."
+    },
+    {
+      "id": "blood-tsvt-osc_color",
+      "destination_path": "blood/tsvt/osc_color.blood",
+      "origin": "port",
+      "ghostty_sources": [
+        "src/terminal/color.zig",
+        "src/terminal/kitty/color.zig",
+        "src/terminal/osc/parsers/color.zig",
+        "src/terminal/osc/parsers/kitty_color.zig"
+      ],
+      "upstream_revisions": ["b2fa2931b6599f7e32a7c547b3f5520ac3333881"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources."
+    },
+    {
+      "id": "blood-tsvt-osc_prompt",
+      "destination_path": "blood/tsvt/osc_prompt.blood",
+      "origin": "port",
+      "ghostty_sources": [
+        "src/os/string_encoding.zig",
+        "src/terminal/osc/parsers/semantic_prompt.zig"
+      ],
+      "upstream_revisions": [
+        "8867c37c55b578b9eb4cfaba41cb9023e557176d",
+        "b2fa2931b6599f7e32a7c547b3f5520ac3333881",
+        "44d45fd828674ec65077366c9aa725a7e4741c71"
+      ],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources."
+    },
+    {
+      "id": "blood-tsvt-package",
+      "destination_path": "blood/tsvt/package.blood",
+      "origin": "package",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Package manifest of the engine package."
+    },
+    {
+      "id": "blood-tsvt-pen",
+      "destination_path": "blood/tsvt/pen.blood",
+      "origin": "new",
+      "ghostty_sources": ["src/terminal/Terminal.zig", "src/terminal/sgr.zig"],
+      "upstream_revisions": ["44d45fd828674ec65077366c9aa725a7e4741c71"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Written for the Blood engine. Reading an extended color follows Ghostty's sgr.zig step by step; for the rest Ghostty behavior is the reference."
+    },
+    {
+      "id": "blood-tsvt-print",
+      "destination_path": "blood/tsvt/print.blood",
+      "origin": "port",
+      "ghostty_sources": ["src/terminal/Terminal.zig"],
+      "upstream_revisions": ["8867c37c55b578b9eb4cfaba41cb9023e557176d"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources."
+    },
+    {
+      "id": "blood-tsvt-program",
+      "destination_path": "blood/tsvt/program.blood",
+      "origin": "port",
+      "ghostty_sources": ["src/terminal/osc/parsers/program_status.zig"],
+      "upstream_revisions": ["c7cbc9bfd44cb11a9c7eae00f1166624671e363b"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine. The reports follow the Program Status Protocol 0.4 and the Program Resume Protocol 0.6 of Superlogical's Rex; the files in ghostty_sources are the reference for the first of them."
+    },
+    {
+      "id": "blood-tsvt-prompt",
+      "destination_path": "blood/tsvt/prompt.blood",
+      "origin": "port",
+      "ghostty_sources": [
+        "src/terminal/Screen.zig",
+        "src/terminal/Terminal.zig",
+        "src/terminal/stream.zig",
+        "src/terminal/stream_terminal.zig"
+      ],
+      "upstream_revisions": ["8867c37c55b578b9eb4cfaba41cb9023e557176d"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources. One comment is adapted from Ghostty's Terminal.zig, lines 2800-2804."
+    },
+    {
+      "id": "blood-tsvt-read",
+      "destination_path": "blood/tsvt/read.blood",
+      "origin": "new",
+      "ghostty_sources": ["src/input/key_encode.zig", "src/terminal/Terminal.zig"],
+      "upstream_revisions": [
+        "8867c37c55b578b9eb4cfaba41cb9023e557176d",
+        "44d45fd828674ec65077366c9aa725a7e4741c71"
+      ],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Written for the Blood engine. Ghostty behavior is the reference."
+    },
+    {
+      "id": "blood-tsvt-rectangles",
+      "destination_path": "blood/tsvt/rectangles.blood",
+      "origin": "port",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Ported from an earlier version of this engine. It follows DEC's manuals and xterm; Ghostty has no such operations."
+    },
+    {
+      "id": "blood-tsvt-render",
+      "destination_path": "blood/tsvt/render.blood",
+      "origin": "new",
+      "ghostty_sources": ["src/terminal/render.zig"],
+      "upstream_revisions": ["44d45fd828674ec65077366c9aa725a7e4741c71"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Written for the Blood engine. The three levels of damage are those of Ghostty's render.zig."
+    },
+    {
+      "id": "blood-tsvt-reports",
+      "destination_path": "blood/tsvt/reports.blood",
+      "origin": "port",
+      "ghostty_sources": [
+        "src/terminal/Screen.zig",
+        "src/terminal/Terminal.zig",
+        "src/terminal/color.zig",
+        "src/terminal/dcs.zig",
+        "src/terminal/device_status.zig",
+        "src/terminal/modes.zig",
+        "src/terminal/size_report.zig",
+        "src/terminal/stream_terminal.zig"
+      ],
+      "upstream_revisions": [
+        "b2fa2931b6599f7e32a7c547b3f5520ac3333881",
+        "44d45fd828674ec65077366c9aa725a7e4741c71"
+      ],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources."
+    },
+    {
+      "id": "blood-tsvt-resize",
+      "destination_path": "blood/tsvt/resize.blood",
+      "origin": "new",
+      "ghostty_sources": [
+        "src/terminal/PageList.zig",
+        "src/terminal/Screen.zig",
+        "src/terminal/Terminal.zig"
+      ],
+      "upstream_revisions": [
+        "8867c37c55b578b9eb4cfaba41cb9023e557176d",
+        "44d45fd828674ec65077366c9aa725a7e4741c71"
+      ],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Written for the Blood engine. Rewrapping a row follows reflowRow and reflowBlankRow of Ghostty's PageList.zig step by step; for the rest Ghostty behavior is the reference."
+    },
+    {
+      "id": "blood-tsvt-screen",
+      "destination_path": "blood/tsvt/screen.blood",
+      "origin": "new",
+      "ghostty_sources": ["src/terminal/Screen.zig", "src/terminal/Terminal.zig"],
+      "upstream_revisions": ["8867c37c55b578b9eb4cfaba41cb9023e557176d"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Written for the Blood engine. Ghostty behavior is the reference."
+    },
+    {
+      "id": "blood-tsvt-search",
+      "destination_path": "blood/tsvt/search.blood",
+      "origin": "port",
+      "ghostty_sources": [
+        "src/terminal/formatter.zig",
+        "src/terminal/search/active.zig",
+        "src/terminal/search/pagelist.zig",
+        "src/terminal/search/screen.zig",
+        "src/terminal/search/sliding_window.zig"
+      ],
+      "upstream_revisions": ["44d45fd828674ec65077366c9aa725a7e4741c71"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine. What counts as a match follows the files in ghostty_sources; how matches are kept between calls does not."
+    },
+    {
+      "id": "blood-tsvt-selection",
+      "destination_path": "blood/tsvt/selection.blood",
+      "origin": "port",
+      "ghostty_sources": [
+        "src/terminal/PageList.zig",
+        "src/terminal/Screen.zig",
+        "src/terminal/Selection.zig",
+        "src/terminal/Terminal.zig",
+        "src/terminal/selection_codepoints.zig"
+      ],
+      "upstream_revisions": [
+        "8867c37c55b578b9eb4cfaba41cb9023e557176d",
+        "44d45fd828674ec65077366c9aa725a7e4741c71"
+      ],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources."
+    },
+    {
+      "id": "blood-tsvt-snapshot",
+      "destination_path": "blood/tsvt/snapshot.blood",
+      "origin": "new",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for the Blood engine. Ghostty behavior is the reference."
+    },
+    {
+      "id": "blood-tsvt-strings",
+      "destination_path": "blood/tsvt/strings.blood",
+      "origin": "new",
+      "ghostty_sources": [
+        "src/terminal/dcs.zig",
+        "src/terminal/stream.zig",
+        "src/terminal/stream_terminal.zig"
+      ],
+      "upstream_revisions": [
+        "b2fa2931b6599f7e32a7c547b3f5520ac3333881",
+        "44d45fd828674ec65077366c9aa725a7e4741c71"
+      ],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Written for the Blood engine. Ghostty behavior is the reference."
+    },
+    {
+      "id": "blood-tsvt-terminal",
+      "destination_path": "blood/tsvt/terminal.blood",
+      "origin": "port",
+      "ghostty_sources": [
+        "src/terminal/Tabstops.zig",
+        "src/terminal/Terminal.zig",
+        "src/terminal/modes.zig"
+      ],
+      "upstream_revisions": [
+        "8867c37c55b578b9eb4cfaba41cb9023e557176d",
+        "44d45fd828674ec65077366c9aa725a7e4741c71"
+      ],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources."
+    },
+    {
+      "id": "blood-tsvt-types",
+      "destination_path": "blood/tsvt/types.blood",
+      "origin": "port",
+      "ghostty_sources": ["src/terminal/color.zig", "src/terminal/osc.zig"],
+      "upstream_revisions": [
+        "b2fa2931b6599f7e32a7c547b3f5520ac3333881",
+        "44d45fd828674ec65077366c9aa725a7e4741c71"
+      ],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources."
+    },
+    {
+      "id": "blood-tsvt-unicode",
+      "destination_path": "blood/tsvt/unicode.blood",
+      "origin": "port",
+      "ghostty_sources": [
+        "src/unicode/grapheme.zig",
+        "src/unicode/lut.zig",
+        "src/unicode/props.zig",
+        "src/unicode/props_uucode.zig"
+      ],
+      "upstream_revisions": ["44d45fd828674ec65077366c9aa725a7e4741c71"],
+      "license": "MIT",
+      "notice_files": [
+        "blood/THIRD_PARTY_NOTICES.md",
+        "blood/licenses/Ghostty-MIT.txt",
+        "blood/licenses/uucode-MIT.txt"
+      ],
+      "transformation": "Ported from an earlier version of this engine, which adapts the files in ghostty_sources. The rules that decide where a grapheme cluster ends follow uucode."
+    },
+    {
+      "id": "blood-tsvt-unicode_tables",
+      "destination_path": "blood/tsvt/unicode_tables.blood",
+      "origin": "generated",
+      "ghostty_sources": [
+        "src/build/uucode_config.zig",
+        "src/unicode/lut.zig",
+        "src/unicode/props.zig",
+        "src/unicode/props_uucode.zig"
+      ],
+      "upstream_revisions": ["44d45fd828674ec65077366c9aa725a7e4741c71"],
+      "license": "MIT AND Unicode-3.0",
+      "notice_files": [
+        "blood/THIRD_PARTY_NOTICES.md",
+        "blood/licenses/Ghostty-MIT.txt",
+        "blood/licenses/Unicode-License-v3.txt",
+        "blood/licenses/uucode-MIT.txt"
+      ],
+      "transformation": "Generated by scripts/gen-vt-unicode-tables.mjs from Unicode 18.0.0 data. The properties, their bits and the lookup in three steps are Ghostty's."
+    },
+    {
+      "id": "blood-tsvt-tests-apc",
+      "destination_path": "blood/tsvt/apc_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/apc.blood",
+      "ghostty_sources": ["src/terminal/apc.zig", "src/terminal/apc/glyph/request.zig"],
+      "upstream_revisions": ["b2fa2931b6599f7e32a7c547b3f5520ac3333881"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-base64",
+      "destination_path": "blood/tsvt/base64_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/base64.blood",
+      "ghostty_sources": [
+        "src/font/opentype/glyf.zig",
+        "src/simd/base64.zig",
+        "src/terminal/apc/glyph/request.zig",
+        "src/terminal/kitty/graphics_command.zig"
+      ],
+      "upstream_revisions": ["b2fa2931b6599f7e32a7c547b3f5520ac3333881"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-charset",
+      "destination_path": "blood/tsvt/charset_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/charset.blood",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-color",
+      "destination_path": "blood/tsvt/color_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/color.blood",
+      "ghostty_sources": ["src/terminal/color.zig", "src/terminal/x11_color.zig"],
+      "upstream_revisions": ["b2fa2931b6599f7e32a7c547b3f5520ac3333881"],
+      "license": "MIT",
+      "notice_files": [
+        "blood/THIRD_PARTY_NOTICES.md",
+        "blood/licenses/Ghostty-MIT.txt",
+        "blood/licenses/X11-rgb.txt"
+      ],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-colors",
+      "destination_path": "blood/tsvt/colors_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/colors.blood",
+      "ghostty_sources": [
+        "src/terminal/Terminal.zig",
+        "src/terminal/color.zig",
+        "src/terminal/stream_terminal.zig"
+      ],
+      "upstream_revisions": ["8867c37c55b578b9eb4cfaba41cb9023e557176d"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-cursor",
+      "destination_path": "blood/tsvt/cursor_tests.blood",
+      "origin": "tests",
+      "tests_of": null,
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Tests of behavior that several files implement together."
+    },
+    {
+      "id": "blood-tsvt-tests-dcs",
+      "destination_path": "blood/tsvt/dcs_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/dcs.blood",
+      "ghostty_sources": [
+        "src/terminal/Screen.zig",
+        "src/terminal/Terminal.zig",
+        "src/terminal/ansi.zig",
+        "src/terminal/apc.zig",
+        "src/terminal/color.zig",
+        "src/terminal/cursor.zig",
+        "src/terminal/dcs.zig",
+        "src/terminal/modes.zig",
+        "src/terminal/sgr.zig",
+        "src/terminal/stream.zig",
+        "src/terminal/stream_terminal.zig",
+        "src/terminal/style.zig",
+        "src/terminfo/Source.zig",
+        "src/terminfo/ghostty.zig"
+      ],
+      "upstream_revisions": [
+        "8867c37c55b578b9eb4cfaba41cb9023e557176d",
+        "b2fa2931b6599f7e32a7c547b3f5520ac3333881"
+      ],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-device",
+      "destination_path": "blood/tsvt/device_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/device.blood",
+      "ghostty_sources": ["src/terminal/device_attributes.zig", "src/terminal/device_status.zig"],
+      "upstream_revisions": ["b2fa2931b6599f7e32a7c547b3f5520ac3333881"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-erase",
+      "destination_path": "blood/tsvt/erase_tests.blood",
+      "origin": "tests",
+      "tests_of": null,
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Tests of behavior that several files implement together."
+    },
+    {
+      "id": "blood-tsvt-tests-feed",
+      "destination_path": "blood/tsvt/feed_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/feed.blood",
+      "ghostty_sources": [
+        "src/terminal/Parser.zig",
+        "src/terminal/Terminal.zig",
+        "src/terminal/UTF8Decoder.zig",
+        "src/terminal/color.zig",
+        "src/terminal/parse_table.zig",
+        "src/terminal/stream_terminal.zig",
+        "test/fuzz-libghostty/corpus/parser-cmin",
+        "test/fuzz-libghostty/corpus/parser-initial",
+        "test/fuzz-libghostty/src/fuzz_parser.zig"
+      ],
+      "upstream_revisions": [
+        "8867c37c55b578b9eb4cfaba41cb9023e557176d",
+        "b2fa2931b6599f7e32a7c547b3f5520ac3333881"
+      ],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-format",
+      "destination_path": "blood/tsvt/format_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/format.blood",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-gesture",
+      "destination_path": "blood/tsvt/gesture_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/gesture.blood",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-glyph_glossary",
+      "destination_path": "blood/tsvt/glyph_glossary_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/glyph_glossary.blood",
+      "ghostty_sources": ["src/font/Glyph.zig", "src/terminal/apc/glyph/Glossary.zig"],
+      "upstream_revisions": ["b2fa2931b6599f7e32a7c547b3f5520ac3333881"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-glyph_payload",
+      "destination_path": "blood/tsvt/glyph_payload_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/glyph_payload.blood",
+      "ghostty_sources": ["src/font/opentype/glyf.zig", "src/terminal/apc/glyph/request.zig"],
+      "upstream_revisions": ["b2fa2931b6599f7e32a7c547b3f5520ac3333881"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-glyph_request",
+      "destination_path": "blood/tsvt/glyph_request_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/glyph_request.blood",
+      "ghostty_sources": ["src/terminal/apc/glyph/request.zig"],
+      "upstream_revisions": ["b2fa2931b6599f7e32a7c547b3f5520ac3333881"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-history",
+      "destination_path": "blood/tsvt/history_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/history.blood",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-images",
+      "destination_path": "blood/tsvt/images_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/images.blood",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-input",
+      "destination_path": "blood/tsvt/input_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/input.blood",
+      "ghostty_sources": [
+        "src/input/config.zig",
+        "src/input/function_keys.zig",
+        "src/input/key.zig",
+        "src/input/key_encode.zig",
+        "src/input/key_mods.zig",
+        "src/input/kitty.zig",
+        "src/input/mouse.zig",
+        "src/input/mouse_encode.zig",
+        "src/input/paste.zig",
+        "src/renderer/size.zig",
+        "src/terminal/focus.zig",
+        "src/terminal/kitty/key.zig",
+        "src/terminal/lib.zig",
+        "src/terminal/main.zig",
+        "src/terminal/mouse.zig",
+        "src/terminal/point.zig",
+        "src/terminal/size.zig",
+        "src/terminal/size_report.zig"
+      ],
+      "upstream_revisions": ["b2fa2931b6599f7e32a7c547b3f5520ac3333881"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-kclip",
+      "destination_path": "blood/tsvt/kclip_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/kclip.blood",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-kdnd",
+      "destination_path": "blood/tsvt/kdnd_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/kdnd.blood",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-kgfx_animation",
+      "destination_path": "blood/tsvt/kgfx_animation_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/kgfx_animation.blood",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-kgfx_command",
+      "destination_path": "blood/tsvt/kgfx_command_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/kgfx_command.blood",
+      "ghostty_sources": ["src/simd/base64.zig", "src/terminal/kitty/graphics_command.zig"],
+      "upstream_revisions": ["b2fa2931b6599f7e32a7c547b3f5520ac3333881"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-kgfx_execute",
+      "destination_path": "blood/tsvt/kgfx_execute_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/kgfx_execute.blood",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-kgfx_png",
+      "destination_path": "blood/tsvt/kgfx_png_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/kgfx_png.blood",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-kgfx_store",
+      "destination_path": "blood/tsvt/kgfx_store_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/kgfx_store.blood",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-links",
+      "destination_path": "blood/tsvt/links_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/links.blood",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-mouse_shape",
+      "destination_path": "blood/tsvt/mouse_shape_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/mouse_shape.blood",
+      "ghostty_sources": ["src/terminal/mouse.zig"],
+      "upstream_revisions": ["b2fa2931b6599f7e32a7c547b3f5520ac3333881"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-multi_cursor",
+      "destination_path": "blood/tsvt/multi_cursor_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/multi_cursor.blood",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-osc_color",
+      "destination_path": "blood/tsvt/osc_color_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/osc_color.blood",
+      "ghostty_sources": [
+        "src/datastruct/segmented_list.zig",
+        "src/terminal/color.zig",
+        "src/terminal/kitty/color.zig",
+        "src/terminal/osc.zig",
+        "src/terminal/osc/encoding.zig",
+        "src/terminal/osc/parsers/change_window_icon.zig",
+        "src/terminal/osc/parsers/change_window_title.zig",
+        "src/terminal/osc/parsers/clipboard_operation.zig",
+        "src/terminal/osc/parsers/color.zig",
+        "src/terminal/osc/parsers/hierarchical_context.zig",
+        "src/terminal/osc/parsers/hyperlink.zig",
+        "src/terminal/osc/parsers/iterm2.zig",
+        "src/terminal/osc/parsers/kitty_clipboard_protocol.zig",
+        "src/terminal/osc/parsers/kitty_color.zig",
+        "src/terminal/osc/parsers/kitty_dnd_protocol.zig",
+        "src/terminal/osc/parsers/kitty_text_sizing.zig",
+        "src/terminal/osc/parsers/mouse_shape.zig",
+        "src/terminal/osc/parsers/osc9.zig",
+        "src/terminal/osc/parsers/report_pwd.zig",
+        "src/terminal/osc/parsers/rxvt_extension.zig",
+        "src/terminal/osc/parsers/semantic_prompt.zig",
+        "test/fuzz-libghostty/corpus/osc-cmin",
+        "test/fuzz-libghostty/corpus/osc-initial",
+        "test/fuzz-libghostty/src/fuzz_osc.zig"
+      ],
+      "upstream_revisions": ["b2fa2931b6599f7e32a7c547b3f5520ac3333881"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-osc_prompt",
+      "destination_path": "blood/tsvt/osc_prompt_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/osc_prompt.blood",
+      "ghostty_sources": [
+        "src/datastruct/segmented_list.zig",
+        "src/terminal/Screen.zig",
+        "src/terminal/Terminal.zig",
+        "src/terminal/color.zig",
+        "src/terminal/kitty/color.zig",
+        "src/terminal/kitty/key.zig",
+        "src/terminal/osc.zig",
+        "src/terminal/osc/encoding.zig",
+        "src/terminal/osc/parsers/change_window_icon.zig",
+        "src/terminal/osc/parsers/change_window_title.zig",
+        "src/terminal/osc/parsers/clipboard_operation.zig",
+        "src/terminal/osc/parsers/color.zig",
+        "src/terminal/osc/parsers/hierarchical_context.zig",
+        "src/terminal/osc/parsers/hyperlink.zig",
+        "src/terminal/osc/parsers/iterm2.zig",
+        "src/terminal/osc/parsers/kitty_clipboard_protocol.zig",
+        "src/terminal/osc/parsers/kitty_color.zig",
+        "src/terminal/osc/parsers/kitty_dnd_protocol.zig",
+        "src/terminal/osc/parsers/kitty_text_sizing.zig",
+        "src/terminal/osc/parsers/mouse_shape.zig",
+        "src/terminal/osc/parsers/osc9.zig",
+        "src/terminal/osc/parsers/report_pwd.zig",
+        "src/terminal/osc/parsers/rxvt_extension.zig",
+        "src/terminal/osc/parsers/semantic_prompt.zig",
+        "src/terminal/stream.zig",
+        "src/terminal/stream_terminal.zig",
+        "test/fuzz-libghostty/corpus/osc-cmin",
+        "test/fuzz-libghostty/corpus/osc-initial",
+        "test/fuzz-libghostty/src/fuzz_osc.zig"
+      ],
+      "upstream_revisions": [
+        "8867c37c55b578b9eb4cfaba41cb9023e557176d",
+        "b2fa2931b6599f7e32a7c547b3f5520ac3333881"
+      ],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-osc",
+      "destination_path": "blood/tsvt/osc_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/osc.blood",
+      "ghostty_sources": [
+        "src/datastruct/segmented_list.zig",
+        "src/terminal/color.zig",
+        "src/terminal/kitty/color.zig",
+        "src/terminal/osc.zig",
+        "src/terminal/osc/encoding.zig",
+        "src/terminal/osc/parsers/change_window_icon.zig",
+        "src/terminal/osc/parsers/change_window_title.zig",
+        "src/terminal/osc/parsers/clipboard_operation.zig",
+        "src/terminal/osc/parsers/color.zig",
+        "src/terminal/osc/parsers/hierarchical_context.zig",
+        "src/terminal/osc/parsers/hyperlink.zig",
+        "src/terminal/osc/parsers/iterm2.zig",
+        "src/terminal/osc/parsers/kitty_clipboard_protocol.zig",
+        "src/terminal/osc/parsers/kitty_color.zig",
+        "src/terminal/osc/parsers/kitty_dnd_protocol.zig",
+        "src/terminal/osc/parsers/kitty_text_sizing.zig",
+        "src/terminal/osc/parsers/mouse_shape.zig",
+        "src/terminal/osc/parsers/osc9.zig",
+        "src/terminal/osc/parsers/report_pwd.zig",
+        "src/terminal/osc/parsers/rxvt_extension.zig",
+        "src/terminal/osc/parsers/semantic_prompt.zig",
+        "test/fuzz-libghostty/corpus/osc-cmin",
+        "test/fuzz-libghostty/corpus/osc-initial",
+        "test/fuzz-libghostty/src/fuzz_osc.zig"
+      ],
+      "upstream_revisions": ["b2fa2931b6599f7e32a7c547b3f5520ac3333881"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-parser",
+      "destination_path": "blood/tsvt/parser_tests.blood",
+      "origin": "tests",
+      "tests_of": null,
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Tests of behavior that several files implement together."
+    },
+    {
+      "id": "blood-tsvt-tests-print",
+      "destination_path": "blood/tsvt/print_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/print.blood",
+      "ghostty_sources": [
+        "src/terminal/Terminal.zig",
+        "src/terminal/color.zig",
+        "src/terminal/stream_terminal.zig"
+      ],
+      "upstream_revisions": ["8867c37c55b578b9eb4cfaba41cb9023e557176d"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-program_resume",
+      "destination_path": "blood/tsvt/program_resume_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/program.blood",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-program",
+      "destination_path": "blood/tsvt/program_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/program.blood",
+      "ghostty_sources": ["src/terminal/osc/parsers/program_status.zig"],
+      "upstream_revisions": ["c7cbc9bfd44cb11a9c7eae00f1166624671e363b"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-rectangles",
+      "destination_path": "blood/tsvt/rectangles_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/rectangles.blood",
+      "ghostty_sources": [
+        "src/terminal/Terminal.zig",
+        "src/terminal/color.zig",
+        "src/terminal/stream_terminal.zig"
+      ],
+      "upstream_revisions": ["8867c37c55b578b9eb4cfaba41cb9023e557176d"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-render",
+      "destination_path": "blood/tsvt/render_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/render.blood",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-reports",
+      "destination_path": "blood/tsvt/reports_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/reports.blood",
+      "ghostty_sources": [
+        "src/terminal/Screen.zig",
+        "src/terminal/Terminal.zig",
+        "src/terminal/ansi.zig",
+        "src/terminal/color.zig",
+        "src/terminal/cursor.zig",
+        "src/terminal/dcs.zig",
+        "src/terminal/device_status.zig",
+        "src/terminal/modes.zig",
+        "src/terminal/sgr.zig",
+        "src/terminal/style.zig"
+      ],
+      "upstream_revisions": ["b2fa2931b6599f7e32a7c547b3f5520ac3333881"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-resize",
+      "destination_path": "blood/tsvt/resize_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/resize.blood",
+      "ghostty_sources": [
+        "src/terminal/Screen.zig",
+        "src/terminal/Terminal.zig",
+        "src/terminal/kitty/key.zig",
+        "src/terminal/stream.zig",
+        "src/terminal/stream_terminal.zig"
+      ],
+      "upstream_revisions": ["8867c37c55b578b9eb4cfaba41cb9023e557176d"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-screens",
+      "destination_path": "blood/tsvt/screens_tests.blood",
+      "origin": "tests",
+      "tests_of": null,
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Tests of behavior that several files implement together."
+    },
+    {
+      "id": "blood-tsvt-tests-scroll",
+      "destination_path": "blood/tsvt/scroll_tests.blood",
+      "origin": "tests",
+      "tests_of": null,
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Tests of behavior that several files implement together."
+    },
+    {
+      "id": "blood-tsvt-tests-search",
+      "destination_path": "blood/tsvt/search_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/search.blood",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-selection",
+      "destination_path": "blood/tsvt/selection_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/selection.blood",
+      "ghostty_sources": [
+        "src/terminal/Screen.zig",
+        "src/terminal/Terminal.zig",
+        "src/terminal/kitty/key.zig",
+        "src/terminal/stream.zig",
+        "src/terminal/stream_terminal.zig"
+      ],
+      "upstream_revisions": ["8867c37c55b578b9eb4cfaba41cb9023e557176d"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-semantics",
+      "destination_path": "blood/tsvt/semantics_tests.blood",
+      "origin": "tests",
+      "tests_of": null,
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Tests of behavior that several files implement together."
+    },
+    {
+      "id": "blood-tsvt-tests-snapshot",
+      "destination_path": "blood/tsvt/snapshot_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/snapshot.blood",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-storage",
+      "destination_path": "blood/tsvt/storage_tests.blood",
+      "origin": "tests",
+      "tests_of": null,
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Tests of behavior that several files implement together."
+    },
+    {
+      "id": "blood-tsvt-tests-strings",
+      "destination_path": "blood/tsvt/strings_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/strings.blood",
+      "ghostty_sources": [
+        "src/terminal/Parser.zig",
+        "src/terminal/UTF8Decoder.zig",
+        "src/terminal/parse_table.zig",
+        "test/fuzz-libghostty/corpus/parser-cmin",
+        "test/fuzz-libghostty/corpus/parser-initial",
+        "test/fuzz-libghostty/src/fuzz_parser.zig"
+      ],
+      "upstream_revisions": ["b2fa2931b6599f7e32a7c547b3f5520ac3333881"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-testing",
+      "destination_path": "blood/tsvt/testing_tests.blood",
+      "origin": "tests",
+      "tests_of": null,
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Tests of behavior that several files implement together."
+    },
+    {
+      "id": "blood-capi-facade-blood",
+      "destination_path": "blood/capi/facade.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-capi-facade_input-blood",
+      "destination_path": "blood/capi/facade_input.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-capi-facade_media-blood",
+      "destination_path": "blood/capi/facade_media.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-capi-facade_tests-blood",
+      "destination_path": "blood/capi/facade_tests.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-capi-handle-blood",
+      "destination_path": "blood/capi/handle.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-capi-package-blood",
+      "destination_path": "blood/capi/package.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-capi-c-build-sh",
+      "destination_path": "blood/capi/c/build.sh",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-capi-c-fuzz-c",
+      "destination_path": "blood/capi/c/fuzz.c",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-capi-c-normalize-ar-py",
+      "destination_path": "blood/capi/c/normalize-ar.py",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository: removes times and owners from a static library, so that two builds give the same bytes."
+    },
+    {
+      "id": "blood-capi-c-release-sh",
+      "destination_path": "blood/capi/c/release.sh",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository: builds and packs the release archives, and checks one archive by unpacking it."
+    },
+    {
+      "id": "blood-capi-c-release-check-sh",
+      "destination_path": "blood/capi/c/release-check.sh",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository: builds and packs the release archives, and checks one archive by unpacking it."
+    },
+    {
+      "id": "blood-capi-c-shim-c",
+      "destination_path": "blood/capi/c/shim.c",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-capi-c-test-c",
+      "destination_path": "blood/capi/c/test.c",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-capi-c-tsvt-h",
+      "destination_path": "blood/capi/c/tsvt.h",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-capi-c-cmake-cmakelists",
+      "destination_path": "blood/capi/c/cmake/CMakeLists.txt",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-capi-c-examples-first_steps-c",
+      "destination_path": "blood/capi/c/examples/first_steps.c",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-capi-c-examples-first_steps-expected-txt",
+      "destination_path": "blood/capi/c/examples/first_steps.expected.txt",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-capi-c-examples-replies_and_clipboard-c",
+      "destination_path": "blood/capi/c/examples/replies_and_clipboard.c",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-wasm-browser-blood",
+      "destination_path": "blood/wasm/browser.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-wasm-browser_tests-blood",
+      "destination_path": "blood/wasm/browser_tests.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-wasm-build-sh",
+      "destination_path": "blood/wasm/build.sh",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-wasm-facade-blood",
+      "destination_path": "blood/wasm/facade.blood",
+      "origin": "port",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Ported from an earlier version of the browser module: the same exported calls, with handles and buffers handed over by JavaScript."
+    },
+    {
+      "id": "blood-wasm-facade_tests-blood",
+      "destination_path": "blood/wasm/facade_tests.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-wasm-group-blood",
+      "destination_path": "blood/wasm/group.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-wasm-group_tests-blood",
+      "destination_path": "blood/wasm/group_tests.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-wasm-pack-blood",
+      "destination_path": "blood/wasm/pack.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-wasm-package-blood",
+      "destination_path": "blood/wasm/package.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-wasm-surface-blood",
+      "destination_path": "blood/wasm/surface.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-wasm-surface_tests-blood",
+      "destination_path": "blood/wasm/surface_tests.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-wasm-tiles-blood",
+      "destination_path": "blood/wasm/tiles.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-wasm-view-blood",
+      "destination_path": "blood/wasm/view.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-wasm-view_tests-blood",
+      "destination_path": "blood/wasm/view_tests.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-wasm-js-termsplit_vt_wasm-d-ts",
+      "destination_path": "blood/wasm/js/termsplit_vt_wasm.d.ts",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "JavaScript glue of the browser module, with the interface that packages/terminal uses."
+    },
+    {
+      "id": "blood-wasm-js-termsplit_vt_wasm-js",
+      "destination_path": "blood/wasm/js/termsplit_vt_wasm.js",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "JavaScript glue of the browser module, with the interface that packages/terminal uses."
+    },
+    {
+      "id": "blood-examples-examples_tests-blood",
+      "destination_path": "blood/examples/examples_tests.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Example program written for the Blood engine."
+    },
+    {
+      "id": "blood-examples-hello-blood",
+      "destination_path": "blood/examples/hello.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Example program written for the Blood engine."
+    },
+    {
+      "id": "blood-examples-package-blood",
+      "destination_path": "blood/examples/package.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Example program written for the Blood engine."
+    },
+    {
+      "id": "blood-examples-pty_shell-blood",
+      "destination_path": "blood/examples/pty_shell.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Example program written for the Blood engine."
+    },
+    {
+      "id": "blood-examples-selection-blood",
+      "destination_path": "blood/examples/selection.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Example program written for the Blood engine."
+    },
+    {
+      "id": "blood-examples-snapshot-blood",
+      "destination_path": "blood/examples/snapshot.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Example program written for the Blood engine."
+    },
+    {
+      "id": "blood-examples-streaming-blood",
+      "destination_path": "blood/examples/streaming.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Example program written for the Blood engine."
+    },
+    {
+      "id": "blood-examples-resize-blood",
+      "destination_path": "blood/examples/resize.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Example program written for the Blood engine; its output is checked by examples_tests.blood."
+    },
+    {
+      "id": "blood-examples-colors-blood",
+      "destination_path": "blood/examples/colors.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Example program written for the Blood engine; its output is checked by examples_tests.blood."
+    },
+    {
+      "id": "blood-examples-damage-blood",
+      "destination_path": "blood/examples/damage.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Example program written for the Blood engine; its output is checked by examples_tests.blood."
+    },
+    {
+      "id": "blood-examples-first-blood",
+      "destination_path": "blood/examples/first.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Example program written for the Blood engine; its output is checked by examples_tests.blood."
+    },
+    {
+      "id": "blood-examples-images-blood",
+      "destination_path": "blood/examples/images.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Example program written for the Blood engine; its output is checked by examples_tests.blood."
+    },
+    {
+      "id": "blood-examples-input-blood",
+      "destination_path": "blood/examples/input.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Example program written for the Blood engine; its output is checked by examples_tests.blood."
+    },
+    {
+      "id": "blood-capi-c-examples-keyboard_mouse-c",
+      "destination_path": "blood/capi/c/examples/keyboard_mouse.c",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-capi-c-examples-pty_child-c",
+      "destination_path": "blood/capi/c/examples/pty_child.c",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-capi-c-examples-render_loop-c",
+      "destination_path": "blood/capi/c/examples/render_loop.c",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-capi-c-examples-selection_copy-c",
+      "destination_path": "blood/capi/c/examples/selection_copy.c",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-conformance",
+      "destination_path": "blood/conformance",
+      "origin": "tests",
+      "ghostty_sources": ["src/input", "src/terminal"],
+      "upstream_revisions": ["44d45fd828674ec65077366c9aa725a7e4741c71"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Translations of the tests of Ghostty's src/terminal and src/input to Blood, against the public interface of blood/tsvt. Each test keeps the name and the expectations of its Ghostty test where the engine agrees; where it differs, the expectation is the engine's value and the row cites blood/DIFFERENCES.md. Every test declaration of those files has one row in coverage.tsv."
+    },
+    {
+      "id": "blood-fuzz",
+      "destination_path": "blood/fuzz",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Fuzzer written for the Blood engine: generators of terminal output, the checks after each step, and runners for the C library and the browser module."
+    },
+    {
+      "id": "blood-workspace",
+      "destination_path": "blood/workspace.blood",
+      "origin": "package",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "List of the packages of the workspace."
+    }
+  ]
+}

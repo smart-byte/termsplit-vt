@@ -1,0 +1,202 @@
+/// Dynamic colors: the embedder's defaults and what the program replaced.
+namespace tsvt
+
+priv struct Colors {
+    /// Embedder palette as `COLOR_RGB` values, empty for the built-in one.
+    base: buf<u32>
+    /// Replaced palette entries, zero where there is none; empty while nothing is replaced.
+    set: buf<u32>
+    /// Foreground, background and cursor, `COLOR_NONE` when unknown.
+    base_dynamic: [u32; 3] = [0; 3]
+    set_dynamic: [u32; 3] = [0; 3]
+}
+
+/// A color that a program can change.
+@derive(Copy, Eq, Show)
+pub enum ColorSlot {
+    Palette(u8)
+    /// The whole palette.
+    PaletteAll
+    Foreground
+    Background
+    Cursor
+}
+
+priv const DYNAMIC_FOREGROUND: u64 = 0
+priv const DYNAMIC_BACKGROUND: u64 = 1
+priv const DYNAMIC_CURSOR: u64 = 2
+
+priv fn colors_new() -> Colors { Colors { base: std.buf.new<u32>(), set: std.buf.new<u32>() } }
+
+@inline
+priv fn rgb_word(c: Rgb) -> u32 { COLOR_RGB | (c.r.to_u32() << 16) | (c.g.to_u32() << 8) | c.b.to_u32() }
+
+@inline
+priv fn rgb_from_word(word: u32) -> Rgb {
+    Rgb { r: ((word >> 16) & 0xFF).to_u8(), g: ((word >> 8) & 0xFF).to_u8(), b: (word & 0xFF).to_u8() }
+}
+
+/// Current color of palette entry `index`.
+pub fn Terminal.palette(t: Terminal, index: u8) -> Rgb {
+    let i = index.to_u64()
+    if t.colors.set.len() != 0 && t.colors.set.get(i) != 0 { return rgb_from_word(t.colors.set.get(i)) }
+    if t.colors.base.len() != 0 { return rgb_from_word(t.colors.base.get(i)) }
+    color_default_color(index)
+}
+
+/// Current color of `slot`, or `None` when neither the program nor the embedder set one.
+pub fn Terminal.color(t: Terminal, slot: ColorSlot) -> Option<Rgb> {
+    let which = match slot {
+        .Palette(index) => { return .Some(t.palette(index)) }
+        .PaletteAll => { return .None }
+        .Foreground => DYNAMIC_FOREGROUND
+        .Background => DYNAMIC_BACKGROUND
+        .Cursor => DYNAMIC_CURSOR
+    }
+    let word = t.colors.set_dynamic[which]
+    if word == 0 { word = t.colors.base_dynamic[which] }
+    if word == 0 { .None } else { .Some(rgb_from_word(word)) }
+}
+
+/// The color the program put in place of the embedder's, or `None` while it uses that one.
+pub fn Terminal.replaced_color(t: Terminal, slot: ColorSlot) -> Option<Rgb> {
+    let word = match slot {
+        .Palette(index) => if t.colors.set.len() == 0 { 0 } else { t.colors.set.get(index.to_u64()) }
+        .PaletteAll => 0
+        .Foreground => t.colors.set_dynamic[DYNAMIC_FOREGROUND]
+        .Background => t.colors.set_dynamic[DYNAMIC_BACKGROUND]
+        .Cursor => t.colors.set_dynamic[DYNAMIC_CURSOR]
+    }
+    if word == 0 { .None } else { .Some(rgb_from_word(word)) }
+}
+
+/// Sets the color `slot` has until the program changes it and after the program resets it. Programs
+/// that ask for the foreground or the background get no answer until it is set.
+pub fn Terminal.set_default_color(mut t: Terminal, slot: ColorSlot, color: Rgb) {
+    t.epoch += 1
+    let word = rgb_word(color)
+    match slot {
+        .Palette(index) => {
+            if t.colors.base.len() == 0 {
+                for i in 0..256 { t.colors.base.push(rgb_word(color_default_color(i.to_u8()))) }
+            }
+            t.colors.base.set(index.to_u64(), word)
+        }
+        .PaletteAll => {}
+        .Foreground => t.colors.base_dynamic[DYNAMIC_FOREGROUND] = word
+        .Background => t.colors.base_dynamic[DYNAMIC_BACKGROUND] = word
+        .Cursor => t.colors.base_dynamic[DYNAMIC_CURSOR] = word
+    }
+}
+
+/// Takes back what `set_default_color` set: a palette entry gets its built-in color again, the
+/// foreground, the background and the cursor have none. A color that the program set stays.
+pub fn Terminal.clear_default_color(mut t: Terminal, slot: ColorSlot) {
+    t.epoch += 1
+    match slot {
+        .Palette(index) => if t.colors.base.len() != 0 {
+            t.colors.base.set(index.to_u64(), rgb_word(color_default_color(index)))
+        }
+        .PaletteAll => t.colors.base = std.buf.new<u32>()
+        .Foreground => t.colors.base_dynamic[DYNAMIC_FOREGROUND] = COLOR_NONE
+        .Background => t.colors.base_dynamic[DYNAMIC_BACKGROUND] = COLOR_NONE
+        .Cursor => t.colors.base_dynamic[DYNAMIC_CURSOR] = COLOR_NONE
+    }
+}
+
+/// Applies a change by the program; `word` zero goes back to the default.
+priv fn color_change(mut t: Terminal, slot: ColorSlot, word: u32) {
+    t.epoch += 1
+    match slot {
+        .Palette(index) => {
+            if t.colors.set.len() == 0 {
+                if word == 0 {
+                    event_push(mut t, .ColorChanged(slot))
+                    return
+                }
+                t.colors.set = std.buf.filled<u32>(256, 0)
+            }
+            t.colors.set.set(index.to_u64(), word)
+        }
+        .PaletteAll => t.colors.set = std.buf.new<u32>()
+        .Foreground => t.colors.set_dynamic[DYNAMIC_FOREGROUND] = word
+        .Background => t.colors.set_dynamic[DYNAMIC_BACKGROUND] = word
+        .Cursor => t.colors.set_dynamic[DYNAMIC_CURSOR] = word
+    }
+    event_push(mut t, .ColorChanged(slot))
+}
+
+/// The slot an OSC 4 or 10-19 request addresses, or `None` for colors that have no effect.
+priv fn color_slot(target: OscColorTarget) -> Option<ColorSlot> {
+    match target {
+        .Palette(index) => .Some(.Palette(index))
+        .Dynamic(.Foreground) => .Some(.Foreground)
+        .Dynamic(.Background) => .Some(.Background)
+        .Dynamic(.Cursor) => .Some(.Cursor)
+        _ => .None
+    }
+}
+
+priv fn color_requests(mut t: Terminal, requests: Vec<OscColorRequest>, end: StringEnd) {
+    for request in requests {
+        match request {
+            .Set { target, color } => if color_slot(target) is .Some(slot) { color_change(mut t, slot, rgb_word(color)) }
+            .Reset(target) => if color_slot(target) is .Some(slot) { color_change(mut t, slot, 0) }
+            .ResetPalette => color_change(mut t, .PaletteAll, 0)
+            .ResetSpecial => {}
+            .Query(target) => color_query(mut t, target, end)
+        }
+    }
+}
+
+priv fn color_query(mut t: Terminal, target: OscColorTarget, end: StringEnd) {
+    let .Some(slot) = color_slot(target) else { return }
+    let color = t.color(slot)
+    if color is .None && slot is .Cursor { color = t.color(.Foreground) }
+    let .Some(rgb) = color else { return }
+    t.replies.push_str("\x1b]")
+    match target {
+        .Palette(index) => {
+            t.replies.push_str("4;")
+            t.replies.push_u64(index.to_u64())
+        }
+        .Dynamic(which) => t.replies.push_u64(which.ordinal().to_u64())
+        .Special(_) => {}
+    }
+    t.replies.push_byte(';')
+    color_encode_rgb16(rgb, mut t.replies)
+    end.write(mut t.replies)
+}
+
+/// OSC 21.
+priv fn color_kitty_requests(mut t: Terminal, requests: Vec<OscKittyColorRequest>, end: StringEnd) {
+    let answered = false
+    for request in requests {
+        match request {
+            .Set { key, color } => if color_kitty_slot(key) is .Some(slot) { color_change(mut t, slot, rgb_word(color)) }
+            .Reset(key) => if color_kitty_slot(key) is .Some(slot) { color_change(mut t, slot, 0) }
+            .Query(key) => {
+                if !key.answers_query() { continue }
+                if !answered { t.replies.push_str("\x1b]21") }
+                answered = true
+                t.replies.push_byte(';')
+                key.write(mut t.replies)
+                t.replies.push_byte('=')
+                if color_kitty_slot(key) is .Some(slot) {
+                    if t.color(slot) is .Some(rgb) { color_encode_rgb8(rgb, mut t.replies) }
+                }
+            }
+        }
+    }
+    if answered { end.write(mut t.replies) }
+}
+
+priv fn color_kitty_slot(key: OscKittyColorKey) -> Option<ColorSlot> {
+    match key {
+        .Palette(index) => .Some(.Palette(index))
+        .Foreground => .Some(.Foreground)
+        .Background => .Some(.Background)
+        .Cursor => .Some(.Cursor)
+        _ => .None
+    }
+}

@@ -1,0 +1,203 @@
+/// Hostile-input fuzzer for the terminal engine.
+///
+/// Commands:
+///   `gen SEED COUNT`                 prints the plan of a seed, of 1 to COUNT steps
+///   `target NAME N`                  prints the plan of a named adversarial stream (see targets.blood)
+///   `plan FILE`                      runs a plan file; exit 0 when every check passes, 3 on a failed check
+///   `time FILE`                      runs a plan and also prints the time per byte of its budgeted writes
+///   `state FILE`                     prints the state of a plan in hex, for comparing the interfaces (see state.blood)
+///   `churn COUNT`                    runs COUNT generated plans and prints the resident size as it goes
+///   `campaign PROGRAM FROM COUNT STEPS DIR` runs seeds through PROGRAM (this binary), shrinks each failure and writes the plan
+///                                    and a reproducer test into DIR; DIR is created when it is missing
+///
+/// A trap of the engine ends the process with a non-zero status other than 3; a campaign reports it
+/// as a trap and shrinks it the same way. Every refusal (status 2) says its reason on standard error.
+namespace tsvt_fuzz
+
+/// Longest time one plan may take in a child process; a run past it is reported as a timeout.
+priv const CHILD_TIMEOUT_NS: u64 = 300_000_000_000
+
+/// The exit status of a plan that failed a check.
+priv const EXIT_CHECK_FAILED: u8 = 3
+
+/// Most steps that `gen` and `campaign` make from one seed; a larger count is refused.
+pub const MAX_STEPS: u64 = 100_000
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } {
+    let args = std.os.args()
+    if args.len() < 1 { return usage() }
+    match args[0] {
+        "gen" => {
+            if args.len() < 3 { return usage() }
+            let seed = arg_num(args[1], "SEED") ?? return 2
+            let count = arg_num(args[2], "COUNT") ?? return 2
+            if count == 0 || count > MAX_STEPS { return refuse("COUNT must be from 1 to $MAX_STEPS") }
+            let text = plan_text(gen_plan(seed, count))
+            std.sys.Stdio.write_out(std.bytes.of_str(text).view_of()) catch { std.sys.IoError {} => return 2 }
+            0
+        },
+        "target" => {
+            if args.len() < 3 { return usage() }
+            let n = arg_num(args[2], "N") ?? return 2
+            let plan = target_plan(args[1], n) ?? return refuse("no target ${args[1]} with $n units (see targets.blood)")
+            std.sys.Stdio.write_out(std.bytes.of_str(plan_text(plan)).view_of()) catch { std.sys.IoError {} => return 2 }
+            0
+        },
+        "plan" => {
+            if args.len() < 2 { return usage() }
+            run_file(args[1], false)
+        },
+        "time" => {
+            if args.len() < 2 { return usage() }
+            run_file(args[1], true)
+        },
+        "state" => {
+            if args.len() < 2 { return usage() }
+            state_file(args[1])
+        },
+        "churn" => {
+            if args.len() < 2 { return usage() }
+            let count = arg_num(args[1], "COUNT") ?? return 2
+            churn(count)
+        },
+        "campaign" => {
+            if args.len() < 6 { return usage() }
+            let from = arg_num(args[2], "FROM") ?? return 2
+            let count = arg_num(args[3], "COUNT") ?? return 2
+            let steps = arg_num(args[4], "STEPS") ?? return 2
+            if steps == 0 || steps > MAX_STEPS { return refuse("STEPS must be from 1 to $MAX_STEPS") }
+            campaign(args[1], from, count, steps, args[5])
+        },
+        _ => usage(),
+    }
+}
+
+/// Reads a number argument, or says on standard error that it is not one.
+priv fn arg_num(text: str, name: str) -> Option<u64> needs { std.sys.Stdio } {
+    let n = std.num.parse_u64(text) ?? return not_a_number(name, text)
+    .Some(n)
+}
+
+priv fn not_a_number(name: str, text: str) -> Option<u64> needs { std.sys.Stdio } {
+    let _ = say_err("$name must be a whole number, not \"$text\"")
+    .None
+}
+
+/// Says the reason of a refusal on standard error and returns the status of a refusal.
+priv fn refuse(reason: str) -> u8 needs { std.sys.Stdio } {
+    let _ = say_err(reason)
+    2
+}
+
+/// Runs the plan in `path`: prints "ok" or the failure, and with `timing` the time of the budgeted
+/// writes. Exit 0 when every check passes, 3 when one fails.
+priv fn run_file(path: str, timing: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let text = read_file(path) ?? return 2
+    let plan = plan_parse(text) ?? return refuse("$path is not a plan (see plan.blood for the text form)")
+    let (first, ns, bytes) = run_plan(plan, true)
+    let msg = settle_slow(text, first)
+    let verdict = msg
+    let out = if verdict == "" { "ok\n" } else { "$verdict\n" }
+    if timing {
+        let tenths = if bytes == 0 { 0 } else { ns * 10 / bytes }
+        out = "${out}timed_bytes=$bytes timed_ns=$ns ns_per_byte=${tenths / 10}.${tenths % 10}\n"
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str(out).view_of()) catch { std.sys.IoError {} => return 2 }
+    if verdict == "" { 0 } else { EXIT_CHECK_FAILED }
+}
+
+/// A step that is slow in one run only is noise of a loaded host. The time limit counts only when
+/// three runs in a row are slow; otherwise the plan passes.
+priv fn settle_slow(text: str, msg: str) -> str {
+    if !is_slow(msg) { return msg.clone() }
+    for _ in 0..2 {
+        let plan = plan_parse(text) ?? return msg.clone()
+        let (again, _, _) = run_plan(plan, true)
+        if !is_slow(again) { return "" }
+    }
+    msg.clone()
+}
+
+priv fn is_slow(msg: str) -> bool {
+    let kind = std.text.split(msg, "\n")[0]
+    kind == "slow_write" || kind == "slow_step"
+}
+
+/// Prints the state of the plan in `path` in hex (see `state_hex`). Exit 0, or 2 when the plan does
+/// not read or a write makes no progress.
+priv fn state_file(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let text = read_file(path) ?? return 2
+    let plan = plan_parse(text) ?? return refuse("$path is not a plan (see plan.blood for the text form)")
+    let hex = state_hex(plan)
+    if hex == "" { return refuse("a write of $path makes no progress: no state") }
+    if say_line(hex) { 0 } else { 2 }
+}
+
+/// Runs `count` plans of seeds 1 to `count`, each on new terminals that are freed after it, and
+/// prints the resident size every 1,000 plans. Exit 0 when every check passes, 3 when one fails.
+priv fn churn(count: u64) -> u8 needs { std.sys.Stdio } {
+    for seed in 1..(count + 1) {
+        let (msg, _, _) = run_plan(gen_plan(seed, 40), true)
+        if msg != "" {
+            let _ = say_line(msg)
+            return EXIT_CHECK_FAILED
+        }
+        if seed % 1000 == 0 && !say_line("plans=$seed rss=${std.perf.rss_bytes() ?? 0}") { return 2 }
+    }
+    if say_line("plans=$count rss=${std.perf.rss_bytes() ?? 0}") { 0 } else { 2 }
+}
+
+/// Prints one line to standard output; false when the write failed.
+priv fn say_line(s: str) -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(std.bytes.of_str("$s\n").view_of()) catch { std.sys.IoError {} => return false }
+    true
+}
+
+/// Prints one line to standard error. When that write fails too, the status of the refusal still
+/// tells that something went wrong.
+priv fn say_err(s: str) -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str("tsvt-fuzz: $s\n").view_of()) catch { std.sys.IoError {} => return false }
+    true
+}
+
+priv fn usage() -> u8 needs { std.sys.Stdio } {
+    let _ = say_err("usage: gen SEED COUNT | target NAME N | plan FILE | time FILE | state FILE | churn COUNT | campaign PROGRAM FROM COUNT STEPS DIR")
+    2
+}
+
+/// The text of a file, or none after saying on standard error why it cannot be read.
+priv fn read_file(path: str) -> Option<str> needs { std.sys.Fs, std.sys.Stdio } {
+    let bytes: Vec<u8> = std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind, .. } => {
+            let _ = say_err("cannot read $path: ${std.sys.IoKind.message(kind)}")
+            return .None
+        },
+    }
+    .Some(std.text.from_utf8_lossy(bytes.view_of()))
+}
+
+/// What a child that could not be run, or ran past its time limit, counts as. The standard library
+/// reports the limit as a failed run with `TimedOut`, not as a result.
+priv fn io_outcome(kind: std.sys.IoKind) -> str {
+    if kind is .TimedOut { "timeout" } else { "spawn_failed" }
+}
+
+/// Outcome of one plan run in a child process: "ok", "trap", "timeout" or the kind of the failed check.
+priv fn child_outcome(self_path: str, plan_path: str) -> str needs { std.sys.Process } {
+    let cmd = std.sys.argv_command([self_path.clone(), "plan", plan_path.clone()])
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.Capture
+    cmd.timeout_ns = CHILD_TIMEOUT_NS
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { kind, .. } => return io_outcome(kind) }
+    match out.status {
+        std.sys.Exit.Code { code } => {
+            if code == 0 { return "ok" }
+            if code == EXIT_CHECK_FAILED {
+                let lines = std.text.split(out.stdout, "\n")
+                return lines[0].clone()
+            }
+            "trap"
+        },
+        _ => "trap",
+    }
+}

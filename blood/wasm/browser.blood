@@ -1,0 +1,236 @@
+/// One terminal of a page.
+namespace tsvt_wasm
+
+/// Reply bytes kept while nobody reads them. Further replies are lost, so that a program that asks
+/// without end cannot stop its own output.
+priv const REPLY_LIMIT: u64 = 0x10_0000
+/// One read hands out at most this many reply bytes, plus the rest of a character they split.
+priv const REPLY_CHUNK: u64 = 256
+priv const REPLY_CHUNK_TAIL: u64 = 3
+/// Titles that wait for the page, and the bytes kept of each.
+priv const TITLE_LIMIT: u64 = 64
+priv const TITLE_BYTES_LIMIT: u64 = 1024
+/// What `browser_take_title` returns when no title waits.
+priv const NO_TITLE: u32 = 0xFFFF_FFFF
+priv const LINK_LIMIT: u64 = 0xFFFF
+priv const LINK_BYTES_LIMIT: u64 = 0x40_0000
+
+priv const STATE_ALTERNATE: u32 = 1
+priv const STATE_MOUSE: u32 = 2
+priv const STATE_CURSOR_VISIBLE: u32 = 4
+priv const STATE_CURSOR_BLINKING: u32 = 8
+/// The program did not choose a cursor style.
+priv const STATE_CURSOR_DEFAULT: u32 = 16
+priv const STATE_REPLIES: u32 = 32
+/// Two bits: 0 block, 1 underline, 2 bar.
+priv const STATE_CURSOR_SHAPE_SHIFT: u32 = 6
+/// How the cursor looks.
+priv const STATE_CURSOR: u32 = STATE_CURSOR_VISIBLE | STATE_CURSOR_BLINKING | (3 << STATE_CURSOR_SHAPE_SHIFT)
+
+priv struct Browser {
+    t: tsvt.Terminal
+    frame: tsvt.Frame
+    /// Column, row and `STATE_CURSOR` bits of the cursor at the last update.
+    cursor: (u64, u64, u32)
+    /// Grows with every update that changed everything: colors, the size or the screen.
+    epoch: u32 = 0
+    replies: std.bytes.Bytes
+    /// Bytes of `replies` that the page has read already.
+    replies_at: u64 = 0
+    /// Link targets, by the order in which JavaScript got to know them. Empty until a row has a link.
+    links: Vec<std.SecureMap<str, bool>>
+    link_bytes: u64 = 0
+    /// Whether the scrollback row packed last continues the line above.
+    scrollback_wrapped: bool = false
+    /// Bells since the page last took them, saturating.
+    bells: u32 = 0
+    /// Titles the page has not taken yet, oldest first.
+    titles: std.VecDeque<Vec<u8>>
+    /// Differs from that of every other terminal of the table, also of those that had the same slot.
+    serial: u64 = 0
+}
+
+priv fn browser_new(
+    cols: u32, rows: u32, scrollback: u32, foreground: u32, background: u32, cursor: u32, palette: [u32], version: [u8],
+) -> Browser {
+    let t = tsvt.Terminal.new(tsvt.Config {
+        cols: cols.to_u64()
+        rows: rows.to_u64()
+        scrollback_rows: scrollback.to_u64()
+        graphics_bytes: 0
+        events: true
+    })
+    t.host.version.push_bytes(version)
+    let b = Browser { t: move t, frame: tsvt.Frame.new(), cursor: (0, 0, 0), replies: std.bytes.Bytes.new(), links: [], titles: std.VecDeque.new<Vec<u8>>() }
+    browser_set_colors(mut b, foreground, background, cursor, palette)
+    b
+}
+
+/// Replaces all default colors. `NO_COLOR`, or no entry in `palette`, stands for the built-in color of
+/// a palette entry and for none otherwise.
+priv fn browser_set_colors(mut b: Browser, foreground: u32, background: u32, cursor: u32, palette: [u32]) {
+    b.t.clear_default_color(.PaletteAll)
+    for i in 0..palette.len() {
+        if palette[i] != NO_COLOR { b.t.set_default_color(.Palette(i.to_u8()), rgb(palette[i])) }
+    }
+    set_dynamic_default(mut b.t, .Foreground, foreground)
+    set_dynamic_default(mut b.t, .Background, background)
+    set_dynamic_default(mut b.t, .Cursor, cursor)
+    let luma: u32 = if background == NO_COLOR { 0 } else { 299 * ((background >> 16) & 0xFF) + 587 * ((background >> 8) & 0xFF) + 114 * (background & 0xFF) }
+    b.t.set_color_scheme(.Some(if luma >= 129_000 { .Light } else { .Dark }))
+    browser_drain(mut b)
+}
+
+priv fn set_dynamic_default(mut t: tsvt.Terminal, slot: tsvt.ColorSlot, color: u32) {
+    if color == NO_COLOR { t.clear_default_color(slot) } else { t.set_default_color(slot, rgb(color)) }
+}
+
+/// The page draws a cell `width` by `height` pixels large.
+priv fn browser_set_cell_size(mut b: Browser, width: u32, height: u32) {
+    b.t.host.cell_width = width.to_u64()
+    b.t.host.cell_height = height.to_u64()
+    let (cols, rows) = (b.t.cols(), b.t.rows())
+    browser_resize(mut b, cols, rows)
+}
+
+/// A program that turned mode 2048 on gets a reply with the size.
+priv fn browser_resize(mut b: Browser, cols: u64, rows: u64) {
+    b.t.resize(cols, rows)
+    browser_drain(mut b)
+}
+
+priv fn browser_write(mut b: Browser, input: [u8]) {
+    let at = b.t.write(input)
+    while at < input.len() {
+        browser_drain(mut b)
+        at += b.t.write(input[at..input.len()])
+    }
+    browser_drain(mut b)
+}
+
+priv fn browser_drain(mut b: Browser) {
+    while (b.t.next_event()) is .Some(event) {
+        match move event {
+            .Bell => if b.bells != 0xFFFF_FFFF { b.bells += 1 }
+            .TitleChanged(title) => browser_title(mut b, title.view_of())
+            _ => {}
+        }
+    }
+    if !b.t.has_replies() { return }
+    let fresh = std.bytes.Bytes.new()
+    b.t.take_replies(mut fresh)
+    let room = REPLY_LIMIT - browser_pending(b)
+    let keep = std.num.min(fresh.len(), room)
+    while keep > 0 && keep < fresh.len() && fresh.view_of()[keep] & 0xC0 == 0x80 { keep -= 1 }
+    b.replies.push_bytes(fresh.view_range(0, keep))
+}
+
+/// Reply bytes that wait for the page.
+priv fn browser_pending(b: Browser) -> u64 { b.replies.len() - b.replies_at }
+
+/// Queues a title the program set, as UTF-8 with bad bytes replaced. The oldest title goes when
+/// `TITLE_LIMIT` already wait.
+priv fn browser_title(mut b: Browser, title: [u8]) {
+    let text = std.text.from_utf8_lossy(title)
+    let end = text.floor_char_boundary(std.num.min(text.len(), TITLE_BYTES_LIMIT))
+    let kept: view str = text[0..end]
+    if b.titles.len() >= TITLE_LIMIT { let _ = b.titles.pop_front() }
+    b.titles.push_back(std.bytes.of_str(kept))
+}
+
+/// Copies the oldest waiting title to `out` and removes it, and returns its length. Returns `NO_TITLE`
+/// when none waits. A title longer than `out` stays where it is.
+priv fn browser_take_title(mut b: Browser, mut out: [u8]) -> u32 {
+    let .Some(title) = b.titles.pop_front() else { return NO_TITLE }
+    let length = title.len()
+    if length > out.len() {
+        b.titles.push_front(move title)
+        return length.to_u32()
+    }
+    let _ = copy_out(title.view_of(), mut out)
+    length.to_u32()
+}
+
+/// Returns the bells since the last call and forgets them.
+priv fn browser_take_bells(mut b: Browser) -> u32 {
+    let bells = b.bells
+    b.bells = 0
+    bells
+}
+
+/// Active Kitty keyboard flags of the shown screen, zero for legacy input.
+priv fn browser_kitty_flags(b: Browser) -> u32 { tsvt.KeyFlags.bits(b.t.key_options().flags).to_u32() }
+
+/// The color of an OSC 12 that the program set, or `NO_COLOR` while there is none. The default that
+/// the embedder gave does not count.
+priv fn browser_cursor_override(b: Browser) -> u32 {
+    if b.t.replaced_color(.Cursor) is .Some(c) { rgb_pack(c) } else { NO_COLOR }
+}
+
+priv fn browser_update(mut b: Browser) -> u32 {
+    let damage = b.t.update(mut b.frame)
+    let cursor = b.t.cursor()
+    let shown = (cursor.x, cursor.y, browser_state(b) & STATE_CURSOR)
+    if damage is .All { b.epoch += 1 }
+    if shown != b.cursor {
+        if b.cursor.1 < b.t.rows() { b.frame.mark(b.cursor.1) }
+        b.frame.mark(cursor.y)
+        b.cursor = shown
+        if damage is .Nothing { return 1 }
+    }
+    match damage {
+        .Nothing => 0
+        .Rows => if b.frame.rows_moved() { 2 } else { 1 }
+        .All => 2
+    }
+}
+
+priv fn browser_state(b: Browser) -> u32 {
+    let cursor = b.t.cursor()
+    let shape: u32 = match cursor.shape {
+        .Underline => 1
+        .Bar => 2
+        _ => 0
+    }
+    let flags = shape << STATE_CURSOR_SHAPE_SHIFT
+    if b.t.is_alternate() { flags |= STATE_ALTERNATE }
+    if !(b.t.mouse_events() is .None) { flags |= STATE_MOUSE }
+    if cursor.visible { flags |= STATE_CURSOR_VISIBLE }
+    if cursor.blinking { flags |= STATE_CURSOR_BLINKING }
+    if cursor.follows_default { flags |= STATE_CURSOR_DEFAULT }
+    if browser_pending(b) != 0 { flags |= STATE_REPLIES }
+    flags
+}
+
+priv fn browser_replies(mut b: Browser, mut out: [u8]) -> u32 {
+    let at = b.replies_at
+    let pending = browser_pending(b)
+    let limit = std.num.min(out.len(), REPLY_CHUNK + REPLY_CHUNK_TAIL)
+    let count = std.num.min(pending, std.num.min(out.len(), REPLY_CHUNK))
+    while count < limit && count < pending && b.replies.view_of()[at + count] & 0xC0 == 0x80 { count += 1 }
+    let _ = copy_out(b.replies.view_range(at, at + count), mut out)
+    b.replies_at = at + count
+    if b.replies_at == b.replies.len() {
+        b.replies = std.bytes.Bytes.new()
+        b.replies_at = 0
+    } else if b.replies_at * 2 >= b.replies.len() {
+        let rest = std.bytes.Bytes.new()
+        rest.push_bytes(b.replies.view_range(b.replies_at, b.replies.len()))
+        b.replies = move rest
+        b.replies_at = 0
+    }
+    count.to_u32()
+}
+
+/// The number JavaScript gets for a link; the same target always has the same one. Zero for those
+/// beyond the limits.
+@inline(never)
+priv fn link_number(mut b: Browser, link: u32, key: std.crypto.SipKey) -> u32 {
+    let uri: str = if b.t.link(link) is .Some(l) { std.text.from_utf8_lossy(l.uri.view_of()) } else { return 0 }
+    if b.links.len() == 0 { b.links.push(std.SecureMap.with_key<str, bool>(key)) }
+    if b.links[0].index_of_str_opt(uri) is .Some(at) { return at.to_u32() + 1 }
+    if b.links[0].len() >= LINK_LIMIT || b.link_bytes + uri.len() > LINK_BYTES_LIMIT { return 0 }
+    b.link_bytes += uri.len()
+    b.links[0].insert(move uri, true)
+    b.links[0].len().to_u32()
+}

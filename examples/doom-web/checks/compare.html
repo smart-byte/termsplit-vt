@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <base href="/" />
+    <title>Doom wall: surface and terminal renderer, same pictures</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        background: #000;
+        color: #ccc;
+        font: 13px monospace;
+      }
+      #stage {
+        position: absolute;
+        left: 0;
+        top: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="stage"></div>
+    <pre id="progress"></pre>
+    <script type="module" src="/checks/compare.ts"></script>
+  </body>
+</html>

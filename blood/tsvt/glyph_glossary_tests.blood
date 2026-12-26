@@ -1,0 +1,264 @@
+namespace tsvt
+
+priv const GLYPH_TEST_EMPTY_B64: str = "AAAAAAAAAAAAAA=="
+
+/// Runs one request body and returns whether the glossary changed and the reply text.
+priv fn glyph_test_run(mut g: GlyphGlossary, request: str) -> (bool, str) {
+    let out = std.bytes.Bytes.new()
+    let changed = glyph_execute(mut g, std.bytes.of_str(request), mut out)
+    (changed, out.into_str_lossy())
+}
+
+priv fn glyph_test_register(mut g: GlyphGlossary, cp: str, options: str) -> (bool, str) {
+    glyph_test_run(mut g, "r;cp=${cp};${options}${GLYPH_TEST_EMPTY_B64}")
+}
+
+priv fn glyph_test_entry() -> GlyphEntry {
+    match GlyphEntry.from_register(b"", std.bytes.of_str(GLYPH_TEST_EMPTY_B64)) {
+        .Ok(entry) => entry
+        .Err(_) => GlyphEntry { outline: GlyphOutline.empty(), design: GlyphDesign {}, width: GlyphWidth.Narrow, constraint: GlyphConstraint {} }
+    }
+}
+
+test "support replies with the glyf format only and changes nothing" {
+    let g = GlyphGlossary.new()
+    let (changed, reply) = glyph_test_run(mut g, "s")
+    assert !changed
+    assert reply == "\x1b_25a1;s;fmt=glyf\x1b\\"
+    assert GlyphGlossary.len(g) == 0
+}
+
+test "query reports glossary coverage and ignores a missing codepoint" {
+    let g = GlyphGlossary.new()
+    let (_, before) = glyph_test_run(mut g, "q;cp=e0a0")
+    assert before == "\x1b_25a1;q;cp=e0a0;status=\x1b\\"
+    let _ = glyph_test_register(mut g, "e0a0", "")
+    let (changed, after) = glyph_test_run(mut g, "q;cp=E0A0")
+    assert !changed
+    assert after == "\x1b_25a1;q;cp=e0a0;status=glossary\x1b\\"
+    let (_, none) = glyph_test_run(mut g, "q;foo=bar")
+    assert none == ""
+}
+
+test "register stores a glyph and replies with success under reply=all" {
+    let g = GlyphGlossary.new()
+    let (changed, reply) = glyph_test_register(mut g, "e0a0", "")
+    assert changed
+    assert reply == "\x1b_25a1;r;cp=e0a0;status=0\x1b\\"
+    assert GlyphGlossary.contains(g, 0xe0a0)
+}
+
+test "reply policy suppresses successes and failures as specified" {
+    let g = GlyphGlossary.new()
+    let (changed, reply) = glyph_test_register(mut g, "e0a0", "reply=2;")
+    assert changed && reply == ""
+    assert GlyphGlossary.contains(g, 0xe0a0)
+    let (changed_silent, silent) = glyph_test_run(mut g, "r;cp=41;reply=0;%%%")
+    assert changed_silent && silent == ""
+    let (_, failing) = glyph_test_run(mut g, "r;cp=41;${GLYPH_TEST_EMPTY_B64}")
+    assert failing == "\x1b_25a1;r;cp=41;status=1;reason=out_of_namespace\x1b\\"
+    assert !GlyphGlossary.contains(g, 0x41)
+}
+
+test "registration errors map to their wire reasons in protocol order" {
+    let g = GlyphGlossary.new()
+    let (_, missing_cp) = glyph_test_run(mut g, "r;upm=0;${GLYPH_TEST_EMPTY_B64}")
+    assert missing_cp == "\x1b_25a1;r;cp=0;status=1;reason=malformed_payload\x1b\\"
+    let (_, bad_option) = glyph_test_register(mut g, "e0a0", "width=3;")
+    assert bad_option == "\x1b_25a1;r;cp=e0a0;status=1;reason=malformed_payload\x1b\\"
+    let (_, colr) = glyph_test_register(mut g, "e0a0", "fmt=colrv0;")
+    assert colr == "\x1b_25a1;r;cp=e0a0;status=1;reason=malformed_payload\x1b\\"
+    let (_, bad_payload) = glyph_test_run(mut g, "r;cp=e0a0;%%%not-base64%%%")
+    assert bad_payload == "\x1b_25a1;r;cp=e0a0;status=1;reason=malformed_payload\x1b\\"
+    assert !GlyphGlossary.contains(g, 0xe0a0)
+    let (_, out_of_namespace) = glyph_test_register(mut g, "41", "")
+    assert out_of_namespace == "\x1b_25a1;r;cp=41;status=1;reason=out_of_namespace\x1b\\"
+}
+
+test "registration keeps a dirty flag even when the request fails" {
+    let g = GlyphGlossary.new()
+    let (changed, _) = glyph_test_run(mut g, "r;cp=41;%%%")
+    assert changed
+    let (malformed, _) = glyph_test_run(mut g, "r;cp=e0a0")
+    assert !malformed
+}
+
+test "clear removes one glyph, all glyphs, or reports its errors" {
+    let g = GlyphGlossary.new()
+    let _ = glyph_test_register(mut g, "e0a0", "")
+    let _ = glyph_test_register(mut g, "e0a1", "")
+    let (_, outside) = glyph_test_run(mut g, "c;cp=41")
+    assert outside == "\x1b_25a1;c;status=1;reason=out_of_namespace\x1b\\"
+    let (_, malformed) = glyph_test_run(mut g, "c;cp=zz")
+    assert malformed == "\x1b_25a1;c;status=1;reason=malformed_payload\x1b\\"
+    assert GlyphGlossary.len(g) == 2
+    let (changed, one) = glyph_test_run(mut g, "c;cp=e0a0")
+    assert changed && one == "\x1b_25a1;c;status=0\x1b\\"
+    assert !GlyphGlossary.contains(g, 0xe0a0) && GlyphGlossary.contains(g, 0xe0a1)
+    let (_, all) = glyph_test_run(mut g, "c")
+    assert all == "\x1b_25a1;c;status=0\x1b\\"
+    assert GlyphGlossary.len(g) == 0
+}
+
+test "replacement moves an entry newest and eviction drops the oldest" {
+    let g = GlyphGlossary.new()
+    let _ = glyph_test_register(mut g, "e000", "")
+    let _ = glyph_test_register(mut g, "e001", "")
+    let _ = glyph_test_register(mut g, "e000", "")
+    assert GlyphGlossary.len(g) == 2
+    assert GlyphGlossary.codepoint_at(g, 0) == 0xe001
+    assert GlyphGlossary.codepoint_at(g, 1) == 0xe000
+    let h = GlyphGlossary.new()
+    let k: u64 = 0
+    while k <= GLYPH_GLOSSARY_MAX_ENTRIES {
+        let cp: u32 = 0xe000 + k.to_u32()
+        let _ = GlyphGlossary.register(mut h, cp, glyph_test_entry())
+        k += 1
+    }
+    assert GlyphGlossary.len(h) == GLYPH_GLOSSARY_MAX_ENTRIES
+    assert !GlyphGlossary.contains(h, 0xe000)
+    assert GlyphGlossary.codepoint_at(h, 0) == 0xe001
+}
+
+test "large outlines evict the oldest glyphs before the store outgrows its limit" {
+    // One contour of 65536 points: 256 runs of the same flag, no coordinate bytes.
+    let data = std.bytes.Bytes.new()
+    data.push_bytes(b"\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\x00\x00")
+    for _ in 0..256 { data.push_bytes(b"\x39\xff") }
+    let g = GlyphGlossary.new()
+    for i in 0..40u32 {
+        let request = std.bytes.Bytes.new()
+        request.push_str("r;cp=")
+        glyph_push_hex(mut request, 0xe000 + i)
+        request.push_byte(';')
+        b64_encode(data.view_of(), mut request)
+        let reply = std.bytes.Bytes.new()
+        assert glyph_execute(mut g, request.view_of(), mut reply)
+        assert reply.view_of().ends_with(b";status=0\x1b\\")
+    }
+    assert GlyphGlossary.len(g) == GLYPH_GLOSSARY_MAX_BYTES / (65_536 * 12)
+    assert GlyphGlossary.contains(g, 0xe000 + 39) && !GlyphGlossary.contains(g, 0xe000)
+    let _ = glyph_test_run(mut g, "c;cp=e027")
+    let _ = glyph_test_register(mut g, "e026", "")
+    assert g.bytes == (GlyphGlossary.len(g) - 1) * (65_536 * 12 + 2)
+    let _ = glyph_test_run(mut g, "c")
+    assert g.bytes == 0
+}
+
+test "private-use boundaries are exact for register and delete" {
+    let g = GlyphGlossary.new()
+    let valid: [u32; 6] = [0xe000, 0xf8ff, 0xf0000, 0xffffd, 0x100000, 0x10fffd]
+    for cp in valid {
+        assert GlyphGlossary.register(mut g, cp, glyph_test_entry()) is .Ok(())
+        assert GlyphGlossary.delete(mut g, cp) is .Ok(())
+        assert !GlyphGlossary.contains(g, cp)
+    }
+    let invalid: [u32; 9] = [0, 0xdfff, 0xf900, 0xeffff, 0xffffe, 0xfffff, 0x10fffe, 0x10ffff, 0x1fffff]
+    for cp in invalid {
+        assert GlyphGlossary.delete(mut g, cp) is .Err(.OutOfNamespace)
+        assert !GlyphGlossary.contains(g, cp)
+    }
+}
+
+test "registered outline and constraint are readable by a renderer" {
+    let g = GlyphGlossary.new()
+    let _ = glyph_test_run(mut g, "r;cp=e0a0;upm=2048;aw=1024;lh=1536;width=2;size=stretch;align=end,baseline;pad=0.1,0.2,0.3,0.4;${GLYPH_TEST_TRIANGLE_B64}")
+    let .Some(slot) = GlyphGlossary.get_view(g, 0xe0a0) else {
+        assert false
+        return
+    }
+    assert slot.entry.outline.points.len() == 3
+    assert slot.entry.design.units_per_em == 2048
+    assert slot.entry.design.advance_width == 1024
+    assert slot.entry.width is GlyphWidth.Wide
+    assert slot.entry.constraint.size is GlyphConstraintSize.Stretch
+    assert slot.entry.constraint.align_horizontal is GlyphConstraintAlign.End
+    assert slot.entry.constraint.align_vertical is GlyphConstraintAlign.Start
+    assert slot.entry.constraint.pad_left == 0.4
+    assert GlyphGlossary.get_view(g, 0xe0a1) is .None
+}
+
+test "defaults and option values for an empty registration" {
+    let g = GlyphGlossary.new()
+    let _ = glyph_test_run(mut g, "r;cp=e000;${GLYPH_TEST_EMPTY_B64}")
+    let .Some(slot) = GlyphGlossary.get_view(g, 0xe000) else {
+        assert false
+        return
+    }
+    assert slot.entry.design.units_per_em == 1000 && slot.entry.design.line_height == 1000
+    assert slot.entry.width is GlyphWidth.Narrow
+    assert slot.entry.constraint.size is GlyphConstraintSize.Base
+    assert slot.entry.constraint.align_horizontal is GlyphConstraintAlign.Center
+}
+
+test "malformed requests produce no reply and no state change" {
+    let g = GlyphGlossary.new()
+    for request in ["", "x", "x;", "q", "r;cp=e0a0", "r;foo"] {
+        let (changed, reply) = glyph_test_run(mut g, request)
+        assert !changed && reply == ""
+    }
+    assert GlyphGlossary.len(g) == 0
+}
+
+test "clear takes the last cp option and reports a malformed last one" {
+    let g = GlyphGlossary.new()
+    let _ = glyph_test_register(mut g, "e0a0", "")
+    let _ = glyph_test_register(mut g, "e0a1", "")
+    let (_, malformed_first) = glyph_test_run(mut g, "c;cp=e0a1;cp=zz")
+    assert malformed_first == "\x1b_25a1;c;status=1;reason=malformed_payload\x1b\\"
+    assert GlyphGlossary.len(g) == 2
+    let (changed, last_valid) = glyph_test_run(mut g, "c;cp=zz;cp=e0a0")
+    assert changed && last_valid == "\x1b_25a1;c;status=0\x1b\\"
+    assert !GlyphGlossary.contains(g, 0xe0a0) && GlyphGlossary.contains(g, 0xe0a1)
+}
+
+test "a registration whose payload fails to decode reports the payload reason, not namespace" {
+    let g = GlyphGlossary.new()
+    let (_, reply) = glyph_test_run(mut g, "r;cp=E0A0;status=4;reason=out_of_namespace")
+    assert reply == "\x1b_25a1;r;cp=e0a0;status=1;reason=malformed_payload\x1b\\"
+    let (_, outside) = glyph_test_run(mut g, "r;cp=41;${GLYPH_TEST_EMPTY_B64}")
+    assert outside == "\x1b_25a1;r;cp=41;status=1;reason=out_of_namespace\x1b\\"
+}
+
+test "glyph_execute rejects a body past the request limit without replying" {
+    let g = GlyphGlossary.new()
+    let body = std.bytes.Bytes.zeroed(GLYPH_REQUEST_MAX_BYTES + 1)
+    let out = std.bytes.Bytes.new()
+    assert !glyph_execute(mut g, body.view_of(), mut out)
+    assert out.is_empty()
+}
+
+test "constraint mapping covers every size, alignment and baseline rule" {
+    for (size, expected) in [("height", GlyphConstraintSize.Base), ("advance", GlyphConstraintSize.Base), ("contain", GlyphConstraintSize.Cover), ("cover", GlyphConstraintSize.Cover), ("stretch", GlyphConstraintSize.Stretch)] {
+        let .Ok(entry) = GlyphEntry.from_register(std.bytes.of_str("size=${size}"), std.bytes.of_str(GLYPH_TEST_EMPTY_B64)) else {
+            assert false
+            return
+        }
+        assert entry.constraint.size == expected
+    }
+    let .Ok(baseline) = GlyphEntry.from_register(b"align=end,baseline", std.bytes.of_str(GLYPH_TEST_EMPTY_B64)) else {
+        assert false
+        return
+    }
+    assert baseline.constraint.align_horizontal is GlyphConstraintAlign.End
+    assert baseline.constraint.align_vertical is GlyphConstraintAlign.Start
+}
+
+test "An embedder sees the glyphs of a program and when they change" {
+    let t = test_terminal(4, 2, "")
+    assert t.glyphs() is .None
+    let before = t.glyphs_revision()
+    test_feed(mut t, "\x1b_25a1;r;cp=E0A0;${GLYPH_TEST_EMPTY_B64}\x1b\\")
+    let stored = match t.glyphs() {
+        .Some(glyphs) => GlyphGlossary.contains(glyphs, 0xe0a0)
+        .None => false
+    }
+    assert stored
+    assert t.glyphs_revision() != before
+    let registered = t.glyphs_revision()
+    test_feed(mut t, "\x1b_25a1;q;cp=E0A0\x1b\\")
+    assert t.glyphs_revision() == registered
+    test_feed(mut t, "\x1bc")
+    assert t.glyphs() is .Some(none) && !GlyphGlossary.contains(none, 0xe0a0)
+    assert t.glyphs_revision() != registered
+}

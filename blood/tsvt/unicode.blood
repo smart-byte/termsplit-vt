@@ -1,0 +1,163 @@
+/// Cell width and grapheme-cluster rules, driven by the generated property table.
+///
+/// The break rules follow UAX #29 with Control, CR and LF folded into `Other`, because controls
+/// never reach the printer, and with the emoji and Indic conjunct classes split out.
+namespace tsvt
+
+priv const PROP_WIDTH: u16 = 3
+priv const PROP_ZERO_IN_CLUSTER: u16 = 4
+priv const PROP_EMOJI_BASE: u16 = 256
+
+priv const BREAK_OTHER: u8 = 0
+priv const BREAK_PREPEND: u8 = 1
+priv const BREAK_REGIONAL: u8 = 2
+priv const BREAK_SPACING_MARK: u8 = 3
+priv const BREAK_L: u8 = 4
+priv const BREAK_V: u8 = 5
+priv const BREAK_T: u8 = 6
+priv const BREAK_LV: u8 = 7
+priv const BREAK_LVT: u8 = 8
+priv const BREAK_ZWJ: u8 = 9
+priv const BREAK_ZWNJ: u8 = 10
+priv const BREAK_PICTOGRAPH: u8 = 11
+priv const BREAK_MODIFIER_BASE: u8 = 12
+priv const BREAK_MODIFIER: u8 = 13
+priv const BREAK_INCB_EXTEND: u8 = 14
+priv const BREAK_INCB_LINKER: u8 = 15
+priv const BREAK_INCB_CONSONANT: u8 = 16
+priv const BREAK_INCB_LINKER_OTHER: u8 = 17
+
+/// Set in the kind of a scalar that starts a cell of its own whenever the scalar before it is
+/// closed, and, with width zero, in the kind of a mark that always joins the cell before it.
+priv const KIND_PLAIN: u8 = 4
+
+/// The property number of `cp`, whose low bits are the width and `KIND_PLAIN`. Values up to 0x1FFFFF
+/// can be asked for; those past U+10FFFF need care like surrogates.
+@inline(always)
+@overflow(wrap)
+priv fn unicode_kind(cp: u32) -> u8 { kind_at((cp >> 8).to_u64(), (cp & 0xFF).to_u64()) }
+
+/// The property number of codepoint `low` of block `page`.
+@inline(always)
+@overflow(wrap)
+priv fn kind_at(page: u64, low: u64) -> u8 {
+    UNICODE_KINDS[((UNICODE_BLOCKS[page & 0x1FFF] & 0x7F).to_u64() << 8) | (low & 0xFF)]
+}
+
+/// Packed properties of `cp`; anything past U+10FFFF behaves like an unassigned narrow scalar.
+@inline
+priv fn unicode_props(cp: u32) -> u16 { if cp >= 0x11_0000 { 5 } else { UNICODE_PROPERTIES[unicode_kind(cp).to_u64()] } }
+
+/// Whether a scalar of this class can never join a plain one after it. An Indic extender does so
+/// after a linker, which is not closed itself.
+@inline
+priv fn is_closed(class: u8) -> bool {
+    !(class == BREAK_PREPEND || class == BREAK_L || class == BREAK_ZWJ || class == BREAK_INCB_LINKER || class == BREAK_INCB_LINKER_OTHER)
+}
+
+@inline(always)
+priv fn break_class(props: u16) -> u8 { ((props >> 3) & 31).to_u8() }
+
+/// Columns a scalar takes on its own: 0, 1 or 2. Control characters take none.
+pub fn codepoint_width(cp: u32) -> u64 { if cp < 0x20 || (cp >= 0x7F && cp < 0xA0) { 0 } else { printed_width(cp) } }
+
+/// Columns a scalar takes that reaches the printer, which has no width 0 up to U+00FF.
+@inline
+priv fn printed_width(cp: u32) -> u64 {
+    if cp <= 0xFF { 1 } else { (unicode_props(cp) & PROP_WIDTH).to_u64() }
+}
+
+@derive(Copy)
+priv enum WidthEffect {
+    Ignore
+    NoChange
+    Wide
+    Narrow
+}
+
+/// How appending `cp` to a cluster that ends in `previous` changes the cell's width.
+priv fn cluster_width_effect(previous: u32, cp: u32) -> WidthEffect {
+    if cp == 0xFE0E || cp == 0xFE0F {
+        if unicode_props(previous) & PROP_EMOJI_BASE == 0 { return .Ignore }
+        return if cp == 0xFE0F { .Wide } else { .Narrow }
+    }
+    if unicode_props(cp) & PROP_ZERO_IN_CLUSTER != 0 { .NoChange } else { .Wide }
+}
+
+@derive(Copy, Eq)
+priv enum ClusterBase {
+    Default
+    Pictograph
+    Regional
+}
+
+/// Boundary state threaded through one cluster: the emoji or flag sequence in progress, and
+/// whether only Indic extenders follow an Indic linker.
+@derive(Copy)
+priv struct ClusterState {
+    base: ClusterBase
+    linked: bool
+}
+
+@inline
+priv fn is_extend(class: u8) -> bool {
+    class == BREAK_ZWNJ || class == BREAK_INCB_EXTEND || class == BREAK_INCB_LINKER
+}
+
+@inline
+priv fn is_pictograph(class: u8) -> bool {
+    class == BREAK_PICTOGRAPH || class == BREAK_MODIFIER_BASE
+}
+
+@inline
+priv fn keeps_emoji_sequence(class: u8) -> bool {
+    is_extend(class) || is_pictograph(class) || class == BREAK_ZWJ || class == BREAK_MODIFIER
+}
+
+/// Whether a cluster boundary lies between two adjacent scalars of these classes.
+priv fn cluster_break(mut state: ClusterState, a: u8, b: u8) -> bool {
+    let linker = a == BREAK_INCB_LINKER || a == BREAK_INCB_LINKER_OTHER
+    let after_linker = linker || (state.linked && (a == BREAK_INCB_EXTEND || a == BREAK_ZWJ))
+    let breaks = cluster_break_rules(mut state.base, a, b, after_linker)
+    state.linked = after_linker && (b == BREAK_INCB_EXTEND || b == BREAK_ZWJ)
+    breaks
+}
+
+priv fn cluster_break_rules(mut base: ClusterBase, a: u8, b: u8, after_linker: bool) -> bool {
+    if base is .Regional && (a != BREAK_REGIONAL || b != BREAK_REGIONAL) { base = .Default }
+    if base is .Pictograph && !(keeps_emoji_sequence(a) && keeps_emoji_sequence(b)) { base = .Default }
+
+    // GB6-GB8: Hangul syllable sequences.
+    if a == BREAK_L && (b == BREAK_L || b == BREAK_V || b == BREAK_LV || b == BREAK_LVT) { return false }
+    if (a == BREAK_LV || a == BREAK_V) && (b == BREAK_V || b == BREAK_T) { return false }
+    if (a == BREAK_LVT || a == BREAK_T) && b == BREAK_T { return false }
+    // GB9a and GB9b.
+    if b == BREAK_SPACING_MARK || a == BREAK_PREPEND { return false }
+    // GB9c.
+    if after_linker && b == BREAK_INCB_CONSONANT {
+        base = .Default
+        return false
+    }
+    // GB11, plus emoji modifiers.
+    if is_pictograph(a) {
+        if is_extend(b) || b == BREAK_ZWJ || (a == BREAK_MODIFIER_BASE && b == BREAK_MODIFIER) {
+            base = .Pictograph
+            return false
+        }
+    } else if base is .Pictograph {
+        if (is_extend(a) || a == BREAK_MODIFIER) && (is_extend(b) || b == BREAK_ZWJ) { return false }
+        base = .Default
+        if a == BREAK_ZWJ && is_pictograph(b) { return false }
+    }
+    // GB12 and GB13.
+    if a == BREAK_REGIONAL && b == BREAK_REGIONAL {
+        if base is .Regional {
+            base = .Default
+            return true
+        }
+        base = .Regional
+        return false
+    }
+    // GB9.
+    !(is_extend(b) || b == BREAK_ZWJ)
+}

@@ -1,0 +1,598 @@
+/// Kitty animation frames: storage on each image, composition of transmitted frames, frame deletion.
+namespace tsvt
+
+/// Gap of a frame whose `z=` is absent or zero, in milliseconds.
+priv const KGFX_ANIMATION_DEFAULT_GAP_MS: u32 = 40u32
+
+/// Most frames the images of a screen hold after their roots. Small frames need far more memory than
+/// their pixels, which are all that the storage limit counts.
+priv const KGFX_ANIMATION_MAX_FRAMES: u64 = 65536u64
+
+/// One frame after the root image: full image-sized RGBA pixels and the time it is shown.
+/// A zero gap means gapless.
+priv struct KgfxFrame {
+    pub data: Vec<u8>
+    pub gap_ms: u32
+}
+
+/// Playback state. Every animation starts stopped.
+@derive(Copy, Eq, Show)
+priv enum KgfxAnimationState {
+    Stopped,
+    Loading,
+    Running,
+}
+
+/// Animation state of one image. `frames` holds the frames after the root image, so frame `k`
+/// (one-based, root is 1) is `frames[k - 2]`, and `current_index` is zero for the root. An image
+/// without frames has an empty `frames` list and default playback fields.
+priv struct KgfxAnimation {
+    pub frames: Vec<KgfxFrame>
+    /// Display duration of the root image; zero means gapless.
+    pub root_gap_ms: u32
+    /// Zero-based displayed frame index; zero is the root.
+    pub current_index: u32
+    pub state: KgfxAnimationState
+    /// Maximum loop count; zero means infinite.
+    pub max_loops: u32
+    /// Loops completed since playback started.
+    pub current_loop: u32
+    pub frame_shown_at_ms: Option<u64>
+}
+
+/// Failures of storing one frame. Each maps to one protocol reply.
+@derive(Copy, Eq, Show)
+priv enum KgfxFrameError {
+    /// The image is gone or was replaced since the frame's first chunk arrived.
+    ImageNotFound,
+    /// The frame is larger than the image it belongs to.
+    FrameDimensionsExceedImage,
+    /// `c=` names a frame that does not exist.
+    BaseFrameNotFound,
+    /// The frame does not fit even after evicting every other image, or the images already hold the
+    /// largest number of frames.
+    StorageLimitExceeded,
+}
+
+/// Empty animation state: the root image alone.
+priv fn kgfx_animation_new() -> KgfxAnimation {
+    KgfxAnimation {
+        frames: Vec.new<KgfxFrame>(),
+        root_gap_ms: 0u32,
+        current_index: 0u32,
+        state: KgfxAnimationState.Stopped,
+        max_loops: 0u32,
+        current_loop: 0u32,
+        frame_shown_at_ms: .None,
+    }
+}
+
+/// Number of frames of an image, the root included.
+priv fn kgfx_animation_frame_count(a: KgfxAnimation) -> u64 {
+    a.frames.len() + 1u64
+}
+
+/// Number of frames that all images hold after their roots.
+priv fn kgfx_frame_count(st: KgfxState) -> u64 {
+    let count: u64 = 0u64
+    for image in st.images { count += image.animation.frames.len() }
+    count
+}
+
+priv fn kgfx_frame_bytes(a: KgfxAnimation) -> u64 {
+    let total: u64 = 0u64
+    for i in 0..a.frames.len() {
+        total = total + a.frames[i].data.len()
+    }
+    total
+}
+
+/// Bytes an image holds against the storage limit: its root pixels and all frames.
+priv fn kgfx_image_bytes(img: KgfxImage) -> u64 {
+    img.data.len() + kgfx_frame_bytes(img.animation)
+}
+
+/// Index of the image addressed by `a=f`, `a=a`, `a=c` or `d=f`: by id when it is set, otherwise
+/// the newest image with the given number.
+priv fn kgfx_image_at(st: KgfxState, image_id: u32, image_number: u32) -> Option<u64> {
+    if image_id > 0u32 { return kgfx_image_index(st, image_id) }
+    kgfx_image_index_by_number(st, image_number)
+}
+
+/// Expands 24-bit RGB pixels to RGBA with opaque alpha. A trailing partial pixel is dropped.
+priv fn kgfx_expand_rgb(src: [u8]) -> Vec<u8> {
+    let pixels: u64 = src.len() / 3u64
+    let out: Vec<u8> = Vec.with_capacity<u8>(pixels * 4u64)
+    for p in 0u64..pixels {
+        out.push(src[p * 3u64])
+        out.push(src[p * 3u64 + 1u64])
+        out.push(src[p * 3u64 + 2u64])
+        out.push(255u8)
+    }
+    out
+}
+
+/// Packed background color (`Y=`, bytes R, G, B, A from the least significant) over every pixel of a
+/// canvas that is all zero.
+priv fn kgfx_fill_background(mut canvas: Vec<u8>, background: u32) {
+    if background == 0 { return }
+    let pixels: u64 = canvas.len() / 4u64
+    for p in 0u64..pixels {
+        canvas[p * 4u64] = (background & 255u32).to_u8()
+        canvas[p * 4u64 + 1u64] = ((background >> 8u32) & 255u32).to_u8()
+        canvas[p * 4u64 + 2u64] = ((background >> 16u32) & 255u32).to_u8()
+        canvas[p * 4u64 + 3u64] = (background >> 24u32).to_u8()
+    }
+}
+
+/// Source-over of the RGBA pixel at `src[s]` onto `dst[d]`, in 16-bit channel precision. The
+/// arithmetic stays below 2^32: every product has factors of at most 65535.
+priv fn kgfx_source_over(mut dst: Vec<u8>, d: u64, src: [u8], s: u64) {
+    let da: u32 = dst[d + 3u64].to_u32() * 257u32
+    if da == 0u32 {
+        for c in 0u64..4u64 {
+            dst[d + c] = src[s + c]
+        }
+        return
+    }
+    let sa: u32 = src[s + 3u64].to_u32() * 257u32
+    let inv: u32 = 65535u32 - sa
+    let out_a: u32 = sa + da * inv / 65535u32
+    for c in 0u64..3u64 {
+        let dc: u32 = dst[d + c].to_u32() * 257u32
+        let sc: u32 = src[s + c].to_u32() * 257u32
+        let dp: u32 = dc * da / 65535u32
+        let op: u32 = (sc * sa + dp * inv) / 65535u32
+        let out: u32 = op * 65535u32 / out_a
+        dst[d + c] = (out >> 8u32).to_u8()
+    }
+    dst[d + 3u64] = (out_a >> 8u32).to_u8()
+}
+
+/// Composes `src` (`src_w` by `src_h` RGBA) onto `dst` (`dst_w` by `dst_h` RGBA) at `(x, y)`,
+/// clipped to `dst`. Nothing changes when the origin lies outside `dst`.
+priv fn kgfx_compose_rect(mut dst: Vec<u8>, dst_w: u32, dst_h: u32, src: [u8], src_w: u32, src_h: u32, x: u32, y: u32, blend: KgfxBlend) {
+    if x >= dst_w || y >= dst_h {
+        return
+    }
+    let width: u64 = std.num.min(src_w.to_u64(), (dst_w - x).to_u64())
+    let height: u64 = std.num.min(src_h.to_u64(), (dst_h - y).to_u64())
+    for row in 0u64..height {
+        for col in 0u64..width {
+            let s: u64 = (row * src_w.to_u64() + col) * 4u64
+            let d: u64 = ((y.to_u64() + row) * dst_w.to_u64() + x.to_u64() + col) * 4u64
+            if blend == KgfxBlend.Overwrite {
+                for c in 0u64..4u64 {
+                    dst[d + c] = src[s + c]
+                }
+            } else {
+                kgfx_source_over(mut dst, d, src, s)
+            }
+        }
+    }
+}
+
+/// Pixels a frame starts from: the root for `base` 1, frame `base - 1` otherwise. `None` when no
+/// such frame exists. `base` is nonzero.
+priv fn kgfx_base_pixels(st: KgfxState, at: u64, base: u32) -> Option<[u8]> from { st } {
+    if base == 1u32 {
+        return .Some(st.images[at].data.view_of())
+    }
+    let k: u64 = base.to_u64() - 2u64
+    if k < st.images[at].animation.frames.len() {
+        return .Some(st.images[at].animation.frames[k].data.view_of())
+    }
+    .None
+}
+
+/// Converts a root that is stored as RGB to RGBA, the form every frame is composed in. It then takes a
+/// third more, for which other images can go. Returns the new place of the image, or `None` when it does
+/// not fit.
+priv fn kgfx_expand_root(mut st: KgfxState, at: u64) -> Option<u64> {
+    if st.images[at].format != ImageFormat.Rgb { return .Some(at) }
+    let id: u32 = st.images[at].id
+    let more: u64 = st.images[at].data.len() / 3u64
+    if kgfx_image_bytes(st.images[at]) + more > st.max_bytes { return .None }
+    let prospective: u64 = st.total_bytes + more
+    if prospective > st.max_bytes && !kgfx_evict_bytes(mut st, prospective - st.max_bytes, id) { return .None }
+    let now: u64 = kgfx_image_index(st, id)?
+    st.images[now].data = kgfx_expand_rgb(st.images[now].data.view_of())
+    st.images[now].format = ImageFormat.Rgba
+    st.total_bytes = st.total_bytes + more
+    kgfx_touch(mut st)
+    st.images[now].generation = kgfx_bump_generation(mut st)
+    .Some(now)
+}
+
+/// Frame number an `a=f` addresses: `edit` when it names an existing frame, otherwise the next one
+/// to append (zero and out-of-range numbers append).
+priv fn kgfx_frame_target(a: KgfxAnimation, edit: u32) -> u64 {
+    let count: u64 = kgfx_animation_frame_count(a)
+    if edit == 0u32 || edit.to_u64() > count + 1u64 {
+        count + 1u64
+    } else {
+        edit.to_u64()
+    }
+}
+
+/// Frame number the protocol reports for `edit` on this image, or `None` when the image is absent.
+priv fn kgfx_frame_number(st: KgfxState, image_id: u32, edit: u32) -> Option<u32> {
+    let at: u64 = kgfx_image_index(st, image_id) ?? return .None
+    .Some(kgfx_frame_target(st.images[at].animation, edit).to_u32())
+}
+
+/// Composes `src` (`src_w` by `src_h` RGBA) at `(x, y)` onto frame `number` of image `at`, the root for 1.
+priv fn kgfx_compose_onto(mut st: KgfxState, at: u64, number: u64, src: [u8], src_w: u32, src_h: u32, x: u32, y: u32, blend: KgfxBlend) {
+    let width: u32 = st.images[at].width
+    let height: u32 = st.images[at].height
+    if number == 1u64 {
+        kgfx_compose_rect(mut st.images[at].data, width, height, src, src_w, src_h, x, y, blend)
+    } else {
+        kgfx_compose_rect(mut st.images[at].animation.frames[number - 2u64].data, width, height, src, src_w, src_h, x, y, blend)
+    }
+}
+
+/// Stores one completed frame of image `image_id` (pinned to `image_stored`), either as a new
+/// frame or as an edit of an existing one, following the protocol's composition rules. `frame` is
+/// RGBA of `frame_width` by `frame_height`. The root is converted to RGBA first. A new frame that cannot
+/// fit is refused before that, so that no other image goes for it. Returns the frame number on success.
+priv fn kgfx_apply_frame(mut st: KgfxState, image_id: u32, image_stored: u64, frame_width: u32, frame_height: u32, move frame: Vec<u8>, keys: KgfxFrameTransmit) -> Result<u32, KgfxFrameError> {
+    let found: u64 = kgfx_image_index(st, image_id) ?? return .Err(KgfxFrameError.ImageNotFound)
+    if st.images[found].stored != image_stored {
+        return .Err(KgfxFrameError.ImageNotFound)
+    }
+    if frame_width > st.images[found].width || frame_height > st.images[found].height {
+        return .Err(KgfxFrameError.FrameDimensionsExceedImage)
+    }
+    let count: u64 = kgfx_animation_frame_count(st.images[found].animation)
+    let number: u64 = kgfx_frame_target(st.images[found].animation, keys.edit_frame)
+    if number == count + 1u64 {
+        if keys.base_frame > 0u32 && kgfx_base_pixels(st, found, keys.base_frame) is .None {
+            return .Err(KgfxFrameError.BaseFrameNotFound)
+        }
+        let frame_len: u64 = st.images[found].width.to_u64() * st.images[found].height.to_u64() * 4u64
+        if frame_len * number > st.max_bytes || kgfx_frame_count(st) >= KGFX_ANIMATION_MAX_FRAMES {
+            return .Err(KgfxFrameError.StorageLimitExceeded)
+        }
+    }
+    let at: u64 = kgfx_expand_root(mut st, found) ?? return .Err(KgfxFrameError.StorageLimitExceeded)
+    if number == count + 1u64 {
+        return kgfx_append_frame(mut st, image_id, frame_width, frame_height, move frame, keys)
+    }
+    kgfx_edit_frame(mut st, at, number, frame_width, frame_height, frame.view_of(), keys)
+}
+
+/// Appends a new frame built from its base (`c=`) or the background, composed with the frame. The caller
+/// has checked that the base exists and that the frame can fit.
+priv fn kgfx_append_frame(mut st: KgfxState, image_id: u32, frame_width: u32, frame_height: u32, move frame: Vec<u8>, keys: KgfxFrameTransmit) -> Result<u32, KgfxFrameError> {
+    let at: u64 = kgfx_image_index(st, image_id) ?? return .Err(KgfxFrameError.ImageNotFound)
+    let width: u32 = st.images[at].width
+    let height: u32 = st.images[at].height
+    let frame_len: u64 = width.to_u64() * height.to_u64() * 4u64
+    let prospective: u64 = st.total_bytes + frame_len
+    if prospective > st.max_bytes && !kgfx_evict_bytes(mut st, prospective - st.max_bytes, image_id) {
+        return .Err(KgfxFrameError.StorageLimitExceeded)
+    }
+    let now: u64 = kgfx_image_index(st, image_id) ?? return .Err(KgfxFrameError.ImageNotFound)
+    let canvas: Vec<u8> = match kgfx_base_pixels(st, now, std.num.max(keys.base_frame, 1u32)) {
+        .Some(base) if keys.base_frame > 0u32 => std.slice.to_vec(base)
+        _ => {
+            let blank = Vec.filled<u8>(frame_len, 0u8)
+            kgfx_fill_background(mut blank, keys.background)
+            blank
+        }
+    }
+    kgfx_compose_rect(mut canvas, width, height, frame.view_of(), frame_width, frame_height, keys.x, keys.y, keys.blend)
+    let gap: u32 = if keys.gap_ms.to_i32() > 0 {
+        keys.gap_ms
+    } else if keys.gap_ms.to_i32() < 0 {
+        0u32
+    } else {
+        KGFX_ANIMATION_DEFAULT_GAP_MS
+    }
+    let number: u64 = st.images[now].animation.frames.len() + 2u64
+    st.images[now].animation.frames.push(KgfxFrame { data: canvas, gap_ms: gap })
+    st.total_bytes = st.total_bytes + frame_len
+    kgfx_touch(mut st)
+    .Ok(number.to_u32())
+}
+
+/// Composes into an existing frame (`number` is its one-based number, the root for 1). The gap is
+/// set first when `z=` is given, and the frame shown right now gets a new generation.
+priv fn kgfx_edit_frame(mut st: KgfxState, at: u64, number: u64, frame_width: u32, frame_height: u32, frame: [u8], keys: KgfxFrameTransmit) -> Result<u32, KgfxFrameError> {
+    let displayed: bool = st.images[at].animation.current_index.to_u64() == number - 1u64
+    if keys.gap_ms != 0u32 {
+        let gap: u32 = if keys.gap_ms.to_i32() > 0 { keys.gap_ms } else { 0u32 }
+        kgfx_set_gap(mut st, at, number - 1u64, gap)
+    }
+    kgfx_compose_onto(mut st, at, number, frame, frame_width, frame_height, keys.x, keys.y, keys.blend)
+    if displayed {
+        st.images[at].animation.frame_shown_at_ms = .None
+    }
+    kgfx_touch(mut st)
+    if displayed {
+        st.images[at].generation = kgfx_bump_generation(mut st)
+    }
+    .Ok(number.to_u32())
+}
+
+/// Sets the gap of a frame by zero-based index (zero is the root).
+priv fn kgfx_set_gap(mut st: KgfxState, at: u64, index: u64, gap: u32) {
+    if index == 0u64 {
+        st.images[at].animation.root_gap_ms = gap
+    } else {
+        st.images[at].animation.frames[index - 1u64].gap_ms = gap
+    }
+}
+
+/// `d=f` / `d=F`: deletes one frame of an image. Frame 1 (the root) is replaced by frame 2, which
+/// is removed from the list. Without extra frames the image is removed only with `free` set, as
+/// `d=i` would. Frame numbers below one count as one and above the last count as the last.
+priv fn kgfx_delete_frame(mut st: KgfxState, image_id: u32, image_number: u32, frame: u32, free: bool) {
+    let at: u64 = kgfx_image_at(st, image_id, image_number) ?? return
+    if st.images[at].animation.frames.len() == 0u64 {
+        if free {
+            kgfx_delete_by_id(mut st, st.images[at].id, 0u32, true)
+        }
+        return
+    }
+    let count: u64 = kgfx_animation_frame_count(st.images[at].animation)
+    let number: u64 = if frame.to_u64() > count { count } else { frame.to_u64() }
+    let number: u64 = if number < 1u64 { 1u64 } else { number }
+    let freed: u64 = 0u64
+    if number == 1u64 {
+        let old_root_len: u64 = st.images[at].data.len()
+        let .Some(promoted) = st.images[at].animation.frames.try_remove(0u64) else { return }
+        st.images[at].data = promoted.data
+        st.images[at].animation.root_gap_ms = promoted.gap_ms
+        freed = old_root_len
+    } else {
+        let .Some(removed) = st.images[at].animation.frames.try_remove(number - 2u64) else { return }
+        freed = removed.data.len()
+    }
+    st.total_bytes = st.total_bytes - freed
+    kgfx_touch(mut st)
+    let removed_index: u64 = number - 1u64
+    let current: u64 = st.images[at].animation.current_index.to_u64()
+    if removed_index < current {
+        st.images[at].animation.current_index = (current - 1u64).to_u32()
+    } else if removed_index == current {
+        // The next frame is shown instead, or the last one if there is none.
+        st.images[at].animation.current_index = std.num.min(current, st.images[at].animation.frames.len()).to_u32()
+        st.images[at].animation.frame_shown_at_ms = .None
+        st.images[at].generation = kgfx_bump_generation(mut st)
+    }
+}
+
+/// Failures of `a=a` and `a=c`. Each maps to one protocol reply.
+@derive(Copy, Eq, Show)
+priv enum KgfxAnimationError {
+    ImageNotFound,
+    SourceFrameNotFound,
+    DestinationFrameNotFound,
+    DestinationRectangleOutOfBounds,
+    SourceRectangleOutOfBounds,
+    RectanglesOverlap,
+    /// The image does not fit as RGBA, the form frames are composed in.
+    StorageLimitExceeded,
+}
+
+/// Whether frame number `number` (one-based, the root is 1) exists on image `at`.
+priv fn kgfx_frame_exists(st: KgfxState, at: u64, number: u32) -> bool {
+    number >= 1u32 && number.to_u64() <= kgfx_animation_frame_count(st.images[at].animation)
+}
+
+priv fn kgfx_animation_state_of(action: KgfxAnimationAction) -> KgfxAnimationState {
+    match action {
+        .Run => KgfxAnimationState.Running
+        .RunWait => KgfxAnimationState.Loading
+        _ => KgfxAnimationState.Stopped
+    }
+}
+
+/// `a=a`: applies the gap of frame `r=`, the displayed frame `c=`, then the action `s=` and the loop
+/// count `v=`, in that order. Frame numbers that do not exist are ignored.
+priv fn kgfx_control_animation(mut st: KgfxState, image_id: u32, control: KgfxAnimationControl) -> Result<(), KgfxAnimationError> {
+    let at: u64 = kgfx_image_index(st, image_id) ?? return .Err(KgfxAnimationError.ImageNotFound)
+    let count: u64 = kgfx_animation_frame_count(st.images[at].animation)
+    let gap_changed: bool = false
+    let current_changed: bool = false
+    let later_changed: bool = false
+    if control.frame != 0u32 && control.frame.to_u64() <= count && control.gap_ms != 0u32 {
+        let gap: u32 = if control.gap_ms.to_i32() > 0 { control.gap_ms } else { 0u32 }
+        kgfx_set_gap(mut st, at, control.frame.to_u64() - 1u64, gap)
+        gap_changed = true
+    }
+    if control.current_frame != 0u32 && control.current_frame.to_u64() <= count && control.current_frame.to_u64() - 1u64 != st.images[at].animation.current_index.to_u64() {
+        st.images[at].animation.current_index = control.current_frame - 1u32
+        st.images[at].animation.frame_shown_at_ms = .None
+        current_changed = true
+    }
+    if control.action != KgfxAnimationAction.Invalid {
+        let old: KgfxAnimationState = st.images[at].animation.state
+        let next: KgfxAnimationState = kgfx_animation_state_of(control.action)
+        st.images[at].animation.state = next
+        if old == KgfxAnimationState.Stopped && next != KgfxAnimationState.Stopped {
+            st.images[at].animation.frame_shown_at_ms = .None
+        }
+        st.images[at].animation.current_loop = 0u32
+        later_changed = true
+    }
+    if control.loops != 0u32 {
+        st.images[at].animation.max_loops = control.loops - 1u32
+        later_changed = true
+    }
+    if gap_changed {
+        kgfx_touch(mut st)
+    }
+    if current_changed {
+        kgfx_touch(mut st)
+        st.images[at].generation = kgfx_bump_generation(mut st)
+    }
+    if later_changed {
+        kgfx_touch(mut st)
+    }
+    .Ok(())
+}
+
+/// Whether two spans of one axis overlap, given their starts and a common length.
+priv fn kgfx_spans_overlap(a: u64, b: u64, length: u64) -> bool {
+    std.num.max(a, b) < std.num.min(a, b) + length
+}
+
+/// Copies the `width` by `height` rectangle at `(x, y)` out of an RGBA canvas `stride` pixels wide.
+priv fn kgfx_crop(src: [u8], stride: u64, x: u64, y: u64, width: u64, height: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(width * height * 4u64)
+    for row in 0u64..height {
+        let start: u64 = ((y + row) * stride + x) * 4u64
+        out.push_bytes(src[start..start + width * 4u64])
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// `a=c`: composes the rectangle at `(left_edge, top_edge)` of frame `r=` onto frame `c=` at `(x, y)`
+/// with the blend `C=`. A zero `w=` or `h=` means the whole image. Rectangles of one frame must not
+/// overlap. The source is copied first, so a frame can be composed onto itself.
+priv fn kgfx_compose_animation(mut st: KgfxState, image_id: u32, c: KgfxAnimationComposition) -> Result<(), KgfxAnimationError> {
+    let found: u64 = kgfx_image_index(st, image_id) ?? return .Err(KgfxAnimationError.ImageNotFound)
+    if !kgfx_frame_exists(st, found, c.edit_frame) {
+        return .Err(KgfxAnimationError.SourceFrameNotFound)
+    }
+    if !kgfx_frame_exists(st, found, c.frame) {
+        return .Err(KgfxAnimationError.DestinationFrameNotFound)
+    }
+    let image_w: u32 = st.images[found].width
+    let image_h: u32 = st.images[found].height
+    let width: u32 = if c.width > 0u32 { c.width } else { image_w }
+    let height: u32 = if c.height > 0u32 { c.height } else { image_h }
+    if c.x.to_u64() + width.to_u64() > image_w.to_u64() || c.y.to_u64() + height.to_u64() > image_h.to_u64() {
+        return .Err(KgfxAnimationError.DestinationRectangleOutOfBounds)
+    }
+    if c.left_edge.to_u64() + width.to_u64() > image_w.to_u64() || c.top_edge.to_u64() + height.to_u64() > image_h.to_u64() {
+        return .Err(KgfxAnimationError.SourceRectangleOutOfBounds)
+    }
+    if c.edit_frame == c.frame && kgfx_spans_overlap(c.left_edge.to_u64(), c.x.to_u64(), width.to_u64()) && kgfx_spans_overlap(c.top_edge.to_u64(), c.y.to_u64(), height.to_u64()) {
+        return .Err(KgfxAnimationError.RectanglesOverlap)
+    }
+    let at: u64 = kgfx_expand_root(mut st, found) ?? return .Err(KgfxAnimationError.StorageLimitExceeded)
+    let source: [u8] = kgfx_base_pixels(st, at, c.edit_frame) ?? return .Err(KgfxAnimationError.SourceFrameNotFound)
+    let piece: Vec<u8> = kgfx_crop(source, image_w.to_u64(), c.left_edge.to_u64(), c.top_edge.to_u64(), width.to_u64(), height.to_u64())
+    let displayed: bool = st.images[at].animation.current_index.to_u64() == c.frame.to_u64() - 1u64
+    kgfx_compose_onto(mut st, at, c.frame.to_u64(), piece.view_of(), width, height, c.x, c.y, c.blend)
+    kgfx_touch(mut st)
+    if displayed {
+        st.images[at].generation = kgfx_bump_generation(mut st)
+    }
+    .Ok(())
+}
+
+/// Pixels image `index` shows now: the displayed frame, or the root when no frame after it is shown.
+/// Borrowed from the state, so the view ends at the next change to it.
+priv fn kgfx_shown_pixels(st: KgfxState, index: u64) -> [u8] {
+    let k: u64 = st.images[index].animation.current_index.to_u64()
+    if k > 0u64 && k - 1u64 < st.images[index].animation.frames.len() {
+        return st.images[index].animation.frames[k - 1u64].data.view_of()
+    }
+    st.images[index].data.view_of()
+}
+
+/// Display time of frame `index` (zero is the root). Zero means gapless.
+priv fn kgfx_animation_gap(a: KgfxAnimation, index: u64) -> u32 {
+    if index == 0u64 {
+        return a.root_gap_ms
+    }
+    a.frames[index - 1u64].gap_ms
+}
+
+/// Sum of the display times of all frames, saturating.
+priv fn kgfx_animation_duration(a: KgfxAnimation) -> u64 {
+    let total: u64 = a.root_gap_ms.to_u64()
+    for i in 0u64..a.frames.len() {
+        total = kgfx_add_u64_saturating(total, a.frames[i].gap_ms.to_u64())
+    }
+    total
+}
+
+/// Frame that playback moves to from the displayed one, or `None` when it waits (loading) or the loop
+/// budget is spent. Zero-gap frames are passed over, and each wrap to the root counts one loop unless
+/// the image is loading. A wait ends within two passes over the frames, since a timed frame exists.
+priv fn kgfx_next_frame(mut st: KgfxState, at: u64) -> Option<u64> {
+    let count: u64 = kgfx_animation_frame_count(st.images[at].animation)
+    let index: u64 = st.images[at].animation.current_index.to_u64()
+    for _ in 0u64..2u64 * count + 1u64 {
+        let next: u64 = (index + 1u64) % count
+        if next == 0u64 {
+            if st.images[at].animation.state == KgfxAnimationState.Loading {
+                return .None
+            }
+            if st.images[at].animation.current_loop < 4294967295u32 {
+                st.images[at].animation.current_loop = st.images[at].animation.current_loop + 1u32
+            }
+            if st.images[at].animation.max_loops > 0u32 && st.images[at].animation.current_loop >= st.images[at].animation.max_loops {
+                return .None
+            }
+        }
+        index = next
+        if kgfx_animation_gap(st.images[at].animation, index) != 0u32 {
+            return .Some(index)
+        }
+    }
+    .None
+}
+
+/// Whether playback of an image with these animation fields and this many placements is left alone.
+priv fn kgfx_tick_skips(a: KgfxAnimation, placements: u32) -> bool {
+    a.state == KgfxAnimationState.Stopped || a.frames.len() == 0u64 || placements == 0u32 || kgfx_animation_duration(a) == 0u64 || (a.max_loops > 0u32 && a.current_loop >= a.max_loops)
+}
+
+/// Advances one image to `now_ms`: at most one frame change per call. Returns whether the displayed
+/// frame changed and the time until the next frame is due, `None` when playback needs no timer.
+priv fn kgfx_tick_image(mut st: KgfxState, at: u64, now_ms: u64) -> (bool, Option<u64>) {
+    if kgfx_tick_skips(st.images[at].animation, st.images[at].placement_count) {
+        return (false, .None)
+    }
+    let shown_at: u64 = now_ms
+    if st.images[at].animation.frame_shown_at_ms is .Some(v) && v <= now_ms {
+        shown_at = v
+    }
+    st.images[at].animation.frame_shown_at_ms = .Some(shown_at)
+    let index: u64 = st.images[at].animation.current_index.to_u64()
+    let gap: u64 = kgfx_animation_gap(st.images[at].animation, index).to_u64()
+    if now_ms - shown_at < gap {
+        return (false, .Some(gap - (now_ms - shown_at)))
+    }
+    let to: u64 = kgfx_next_frame(mut st, at) ?? return (false, .None)
+    st.images[at].animation.current_index = to.to_u32()
+    st.images[at].animation.frame_shown_at_ms = .Some(now_ms)
+    st.images[at].generation = kgfx_bump_generation(mut st)
+    kgfx_touch(mut st)
+    (true, .Some(kgfx_animation_gap(st.images[at].animation, to).to_u64()))
+}
+
+/// The shorter of a delay and the current one, where `None` is no delay at all.
+priv fn kgfx_min_delay(current: Option<u64>, delay: u64) -> Option<u64> {
+    if current is .Some(c) && c <= delay {
+        return .Some(c)
+    }
+    .Some(delay)
+}
+
+/// Advances every animated image on this screen to `now_ms`. Images that are stopped or cannot
+/// animate cost one comparison each. See `Terminal.tick_images`.
+priv fn kgfx_animation_tick(mut st: KgfxState, now_ms: u64) -> ImageTick {
+    let changed: bool = false
+    let delay: Option<u64> = .None
+    for i in 0u64..st.images.len() {
+        if st.images[i].animation.state == KgfxAnimationState.Stopped {
+            continue
+        }
+        let (moved, due): (bool, Option<u64>) = kgfx_tick_image(mut st, i, now_ms)
+        if moved {
+            changed = true
+        }
+        if due is .Some(d) {
+            delay = kgfx_min_delay(delay, d)
+        }
+    }
+    ImageTick { changed: changed, next_delay_ms: delay }
+}

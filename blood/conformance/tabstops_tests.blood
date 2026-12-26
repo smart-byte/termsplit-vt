@@ -1,0 +1,10 @@
+/// Translated from Ghostty terminal/Tabstops.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "Tabstops: count on 80" {
+    let t = terminal(80, 24)
+    feed(mut t, "\t\t\t\t\t\t\t\t\t")
+    assert t.cursor().x == 72
+    feed(mut t, "\t")
+    assert t.cursor().x == 79
+}

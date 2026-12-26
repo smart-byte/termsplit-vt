@@ -1,0 +1,798 @@
+/// Resizing and reflow.
+///
+/// The rows of a screen are taken out of its page as a `Grid` first, and put back at the end. When
+/// the width changes, every row of the primary screen and its scrollback is written into a new
+/// scrollback at the new width, and the last rows then become the grid.
+namespace tsvt
+
+/// A position that follows its text through a resize. `row` is an absolute row number.
+@derive(Copy)
+priv struct Pin {
+    row: u64
+    x: u64
+}
+
+priv const PIN_CURSOR: u64 = 0
+priv const PIN_SAVED: u64 = 1
+priv const PIN_PROMPT: u64 = 2
+/// Pin of the first image placement; the others follow in order.
+priv const PIN_GRAPHICS: u64 = 3
+priv const PIN_NONE: u64 = 0xFFFF_FFFF_FFFF_FFFF
+/// Marks a pin that already has its row number after the reflow.
+priv const PIN_MOVED: u64 = 0x8000_0000_0000_0000
+
+/// Changes the size of the grid. With wraparound on, the primary screen and its scrollback reflow.
+/// `host.cell_width` and `host.cell_height` have to be up to date: a program that turned mode 2048 on
+/// gets a reply with the new size, also when only the size of a cell changed. A size of zero or above
+/// 65,535 changes nothing.
+pub fn Terminal.resize(mut t: Terminal, cols: u64, rows: u64) {
+    if cols == 0 || rows == 0 || cols > 0xFFFF || rows > 0xFFFF { return }
+    t.modes &= ~MODE_SYNC
+    if cols != t.cols || rows != t.rows { grid_resize(mut t, cols, rows) }
+    if t.modes & MODE_REPORT_SIZE != 0 { report_size_change(mut t) }
+}
+
+priv fn grid_resize(mut t: Terminal, cols: u64, rows: u64) {
+    t.epoch += 1
+    t.resizes += 1
+    let alternate = t.alternate
+    let old_cols = t.cols
+    let old_rows = t.rows
+    if alternate { screens_swap(mut t) }
+    screen_resize(mut t, cols, rows, t.modes & MODE_WRAPAROUND != 0)
+    if t.other.rows != 0 {
+        screens_swap(mut t)
+        t.cols = old_cols
+        t.rows = old_rows
+        screen_resize(mut t, cols, rows, false)
+        if !alternate { screens_swap(mut t) }
+    }
+    if cols != old_cols { t.tabs = std.buf.new<u64>() }
+    if t.extras.len() != 0 { cursors_fit(mut t.extras[0].cursors, cols, rows) }
+    margins_reset(mut t)
+    styles_collect(mut t)
+    let _ = clusters_have_room(mut t.screen, 0)
+    let _ = clusters_have_room(mut t.other, 0)
+    t.print_flags |= PRINT_PEN
+}
+
+/// The rows of a screen while its size changes: headers, the cells they point to and their clusters.
+priv struct Grid {
+    cols: u64
+    rows: u64
+    lines: buf<u64>
+    cells: buf<u64>
+    clusters: buf<u32>
+}
+
+@overflow(wrap)
+priv fn grid_new(cols: u64, rows: u64) -> Grid {
+    let g = Grid { cols, rows, lines: std.buf.filled<u64>(rows, 0), cells: std.buf.filled<u64>(cols * rows, 0), clusters: std.buf.new<u32>() }
+    for y in 0..rows { g.lines.set(y, y * cols) }
+    g
+}
+
+/// Takes the rows off the screen. The page then ends with the scrollback.
+priv fn grid_take(mut s: Screen) -> Grid {
+    for y in 0..s.rows { let _ = row_open(mut s, y) }
+    let lines = std.buf.filled<u64>(s.rows, 0)
+    lines.copy_from_slice(0, std.buf.view_of(s.history.page.lines), s.history.base, s.rows)
+    let cells = std.mem.replace(mut s.cells, std.buf.new<u64>())
+    let clusters = std.buf.new<u32>()
+    if s.history.page.clusters.len() != 0 {
+        for line in std.buf.view_of(lines) {
+            let at = line & ROW_OFFSET
+            clusters_move(mut std.buf.slice_mut(mut cells, at, at + row_used(line)), s.history.page.clusters, mut clusters)
+        }
+    }
+    if s.history.row_limit == 0 { history_clear(mut s.history, 0) }
+    if s.history.base >> s.history.shift != 0 { history_seal(mut s.history, mut s.cells, 0) }
+    Grid { cols: s.cols, rows: s.rows, lines: move lines, cells: move cells, clusters: move clusters }
+}
+
+/// Makes the grid the rows of the screen.
+@overflow(wrap)
+priv fn grid_give(mut s: Screen, g: Grid) {
+    history_enforce(mut s.history, 0)
+    history_reopen(mut s.history)
+    s.cols = g.cols
+    s.rows = g.rows
+    s.cells = std.buf.new<u64>()
+    s.free = SLOT_NONE
+    s.history.revisions = std.buf.new<u64>()
+    let base = s.history.base
+    let spare = if s.history.row_limit == 0 { g.rows } else { std.num.min(g.rows, (1u64 << s.history.shift) - base) }
+    s.history.page.lines = grown(s.history.page.lines, base, base + g.rows + spare)
+    for y in 0..g.rows {
+        let line = g.lines.get(y)
+        let cells = grid_row(g, y)
+        if cells_bits(cells) & ~0xFF == 0 {
+            line = row_pack_text(mut s.history, y, line, cells)
+        } else {
+            let at = slot_take(mut s)
+            s.cells.copy_from_slice(at, cells, 0, cells.len())
+            clusters_move(mut std.buf.slice_mut(mut s.cells, at, at + cells.len()), g.clusters, mut s.history.page.clusters)
+            line = (line & ROW_KEEP) | at
+        }
+        s.history.page.lines.set(base + y, line | ROW_DIRTY)
+    }
+}
+
+/// The cells of row `y`.
+@overflow(wrap)
+priv fn grid_row(g: Grid, y: u64) -> [u64] from { g } {
+    let line = g.lines.get(y)
+    let at = line & ROW_OFFSET
+    std.buf.slice(g.cells, at, at + row_used(line))
+}
+
+/// Resizes the current screen.
+@overflow(wrap)
+priv fn screen_resize(mut t: Terminal, cols: u64, rows: u64, reflow: bool) {
+    let top = t.screen.scrolled
+    let pins = std.buf.filled<Pin>(PIN_GRAPHICS, Pin { row: PIN_NONE, x: 0 })
+    pins.set(PIN_CURSOR, Pin { row: top + t.screen.y, x: t.screen.x })
+    if t.screen.has_saved && t.screen.saved.x < t.cols && t.screen.saved.y < t.rows {
+        pins.set(PIN_SAVED, Pin { row: top + t.screen.saved.y, x: t.screen.saved.x })
+    }
+    let prompt = if t.alternate { PIN_NONE } else { prompt_redraw_start(t, reflow && cols != t.cols) }
+    if prompt != PIN_NONE { pins.set(PIN_PROMPT, Pin { row: prompt, x: 0 }) }
+    if t.extras.len() != 0 {
+        graphics_prune(mut t)
+        for i in 0..kgfx_placement_count(t.extras[0].graphics) {
+            let (row, x) = kgfx_anchor(t.extras[0].graphics, i)
+            pins.push(Pin { row, x })
+        }
+    }
+    let y = t.screen.y
+    t.screen.history.hidden = history_place(t.screen.history, 0)
+    let g = grid_take(mut t.screen)
+    // Before rows return to the screen: a restored terminal does not have the blocks that are due to be dropped.
+    history_enforce(mut t.screen.history, 0)
+    if !reflow {
+        if cols != g.cols { grid_cut(mut t, mut g, cols, mut pins) }
+        grid_resize_rows(mut t, mut g, rows, y, mut pins)
+    } else if cols >= g.cols {
+        if cols != g.cols { grid_reflow(mut t, mut g, cols, y, mut pins) }
+        grid_resize_rows(mut t, mut g, rows, y, mut pins)
+    } else {
+        // Rows that leave the screen here can be part of lines that stay on it.
+        let limit = t.screen.history.row_limit
+        t.screen.history.row_limit = std.num.max(limit, limit + g.rows)
+        grid_resize_rows(mut t, mut g, rows, y, mut pins)
+        let now = pins.get(PIN_CURSOR).row
+        grid_reflow(mut t, mut g, cols, if now >= t.screen.scrolled { now - t.screen.scrolled } else { y }, mut pins)
+        t.screen.history.row_limit = limit
+    }
+    grid_give(mut t.screen, g)
+    t.cols = cols
+    t.rows = rows
+
+    for i in PIN_GRAPHICS..pins.len() {
+        let pin = pins.get(i)
+        kgfx_anchor_set(mut t.extras[0].graphics, i - PIN_GRAPHICS, pin.row, pin.x)
+    }
+    let cursor = pins.get(PIN_CURSOR)
+    let visible = cursor.row >= t.screen.scrolled && cursor.row < t.screen.scrolled + rows
+    t.screen.y = if visible { cursor.row - t.screen.scrolled } else { 0 }
+    t.screen.x = if visible { cursor.x } else { 0 }
+    if !visible { t.screen.pending_wrap = false }
+    if t.screen.pending_wrap && t.screen.x + 1 != cols {
+        t.screen.pending_wrap = false
+        t.screen.x += 1
+    }
+    if t.screen.has_saved {
+        let saved = pins.get(PIN_SAVED)
+        if saved.row != PIN_NONE && saved.row >= t.screen.scrolled && saved.row < t.screen.scrolled + rows {
+            t.screen.saved.x = saved.x
+            t.screen.saved.y = saved.row - t.screen.scrolled
+            if t.screen.saved.pending_wrap && saved.x + 1 != cols {
+                t.screen.saved.pending_wrap = false
+                t.screen.saved.x += 1
+            }
+        } else {
+            t.screen.saved.x = 0
+            t.screen.saved.y = 0
+            t.screen.saved.pending_wrap = false
+        }
+    }
+    if prompt != PIN_NONE {
+        let oldest = t.first_row()
+        let row = pins.get(PIN_PROMPT).row
+        let start = std.num.max(row, oldest)
+        let bottom = t.screen.scrolled + rows
+        let end = if t.prompt_redraw is .Last { std.num.min(row + 1, bottom) } else { bottom }
+        // The prompt can have left the screen.
+        let above = std.num.min(end, t.screen.scrolled)
+        if start < above { history_blank(mut t.screen.history, start - oldest, above - oldest) }
+        for i in std.num.max(start, t.screen.scrolled)..end { row_erase(mut t.screen, i - t.screen.scrolled, 0, cols, 0) }
+    }
+}
+
+/// First absolute row of the prompt the shell draws again after a resize, or `PIN_NONE`.
+@overflow(wrap)
+priv fn prompt_redraw_start(t: Terminal, reflows: bool) -> u64 {
+    if t.screen.marks & CELL_SEMANTIC == 0 || t.prompt_redraw is .False { return PIN_NONE }
+    let row = t.screen.scrolled + t.screen.y
+    let oldest = t.first_row()
+    if t.prompt_redraw is .Last {
+        // Output can wrap onto the prompt's first row; the shell does not draw that again.
+        while reflows && row > oldest && row_header(t, row) & ROW_CONTINUED != 0 && row_header(t, row - 1) & ROW_PROMPT_MASK != 0 {
+            row -= 1
+        }
+        return row
+    }
+    prompt_first_row(t, row, oldest)
+}
+
+/// Walks up from `row` to the row where its prompt starts.
+@overflow(wrap)
+priv fn prompt_first_row(t: Terminal, row: u64, oldest: u64) -> u64 {
+    let at = row
+    // Input that continues without a mark still belongs to the prompt above it.
+    while row_header(t, at) & ROW_PROMPT_MASK == 0 {
+        if at == oldest { return PIN_NONE }
+        at -= 1
+    }
+    while row_header(t, at) & ROW_PROMPT == 0 {
+        if at == oldest || row_header(t, at - 1) & ROW_PROMPT_MASK == 0 { return at }
+        at -= 1
+    }
+    at
+}
+
+/// Flags of a row by absolute number, wherever it is stored.
+@overflow(wrap)
+priv fn row_header(t: Terminal, row: u64) -> u64 {
+    history_line(t.screen.history, row - t.first_row())
+}
+
+/// Cuts or pads every row to `cols` cells without moving text between rows. A row that becomes wider
+/// no longer reaches the edge, so it does not continue in the next one.
+@overflow(wrap)
+priv fn grid_cut(mut t: Terminal, mut g: Grid, cols: u64, mut pins: buf<Pin>) {
+    let old = g.cols
+    for i in 0..pins.len() {
+        let pin = pins.get(i)
+        pins.set(i, Pin { row: pin.row, x: std.num.min(pin.x, cols - 1) })
+    }
+    let next = grid_new(cols, g.rows)
+    next.clusters = std.mem.replace(mut g.clusters, std.buf.new<u32>())
+    let keep = if cols > old { ROW_KEEP & ~(ROW_WRAP | ROW_CONTINUED) } else { ROW_KEEP }
+    for y in 0..g.rows {
+        let line = g.lines.get(y) & keep
+        let cells = grid_row(g, y)
+        let used = std.num.min(cells.len(), cols)
+        if used == cols && cols < old && cells[cols - 1] & CELL_WIDTH == WIDTH_WIDE { used = cols - 1 }
+        next.cells.copy_from_slice(y * cols, cells, 0, used)
+        if used == old && cols > old { cell_make_narrow_head(mut next.cells, y * cols + old - 1) }
+        next.lines.set(y, row_with_used(line, used) | (y * cols))
+    }
+    g = move next
+    if !t.alternate { history_cut(mut t.screen.history, old, cols) }
+}
+
+/// A row that became wider does not end with a spacer head any more.
+@inline
+priv fn cell_make_narrow_head(mut cells: buf<u64>, at: u64) {
+    if cells.get(at) & CELL_WIDTH == WIDTH_HEAD { cells.set(at, cells.get(at) & ~CELL_WIDTH) }
+}
+
+/// Does the same for the scrollback.
+@overflow(wrap)
+priv fn history_cut(mut h: History, old_cols: u64, cols: u64) {
+    let old = std.mem.replace(mut h, history_new(h.row_limit, h.byte_limit))
+    let cells = std.buf.filled<u64>(std.num.max(old_cols, cols), 0)
+    for i in 0..history_count(old) {
+        let page = history_page(old, i)
+        let line = history_line(old, i)
+        if history_begins_page(old, i) { h.stamp += 1 }
+        row_unpack(page, line, mut cells)
+        let used = row_used(line)
+        if cols > old_cols {
+            line &= ~(ROW_WRAP | ROW_CONTINUED)
+            if used == old_cols { cell_make_narrow_head(mut cells, used - 1) }
+        } else if used > cols {
+            used = if cells.get(cols - 1) & CELL_WIDTH == WIDTH_WIDE { cols - 1 } else { cols }
+        }
+        history_push(mut h, row_with_used(line, used), std.buf.slice(cells, 0, used), page.styles, page.clusters)
+    }
+    // Rows that follow use the styles of the terminal.
+    h.stamp += 1
+}
+
+/// Changes the number of rows. `y` decides whether scrollback comes back into view.
+@overflow(wrap)
+priv fn grid_resize_rows(mut t: Terminal, mut g: Grid, rows: u64, y: u64, mut pins: buf<Pin>) {
+    let old = g.rows
+    if rows == old { return }
+    let pull: u64 = 0
+    let push: u64 = 0
+    if rows > old {
+        if y + 1 >= old { pull = std.num.min(rows - old, history_count(t.screen.history)) }
+    } else {
+        // Blank rows below the text go before rows above it do.
+        let keep = old
+        while keep > rows && !row_is_pinned(pins, t.screen.scrolled + keep - 1) && !cells_have_text(grid_row(g, keep - 1)) { keep -= 1 }
+        push = keep - rows
+        for i in 0..push { history_push(mut t.screen.history, g.lines.get(i), grid_row(g, i), t.styles.items, g.clusters) }
+        t.screen.scrolled += push
+    }
+
+    let next = grid_new(g.cols, rows)
+    next.clusters = std.mem.replace(mut g.clusters, std.buf.new<u32>())
+    for i in 0..std.num.min(old - push, rows - pull) {
+        let cells = grid_row(g, push + i)
+        let at = (pull + i) * g.cols
+        next.cells.copy_from_slice(at, cells, 0, cells.len())
+        next.lines.set(pull + i, (g.lines.get(push + i) & ROW_KEEP) | at)
+    }
+    g = move next
+    if pull != 0 { history_pull(mut t, mut g, pull) }
+}
+
+priv fn row_is_pinned(pins: buf<Pin>, row: u64) -> bool {
+    for i in 0..pins.len() {
+        if pins.get(i).row == row { return true }
+    }
+    false
+}
+
+priv fn cells_have_text(cells: [u64]) -> bool {
+    for cell in cells {
+        if cell & CELL_TAG == TAG_CLUSTER || (cell & CELL_TAG == 0 && cell & CELL_PAYLOAD != 0) { return true }
+    }
+    false
+}
+
+/// Moves the newest `count` scrollback rows into the first rows of the grid.
+@overflow(wrap)
+priv fn history_pull(mut t: Terminal, mut g: Grid, count: u64) {
+    let cells = std.buf.filled<u64>(g.cols, 0)
+    for i in 0..count {
+        let index = history_count(t.screen.history) - 1
+        let y = count - 1 - i
+        let at = y * g.cols
+        {
+            let page = history_page(t.screen.history, index)
+            let line = history_line(t.screen.history, index)
+            row_unpack(page, line, mut cells)
+            for x in 0..row_used(line) {
+                g.cells.set(at + x, cell_import(cells.get(x), page.styles, page.clusters, mut t.styles, mut g.clusters))
+            }
+            g.lines.set(y, (line & ROW_KEEP) | at)
+        }
+        history_pop(mut t.screen.history)
+        t.screen.scrolled -= 1
+    }
+}
+
+/// Rewrites a cell of a scrollback page to use the terminal's styles and copies in `clusters`.
+@overflow(wrap)
+priv fn cell_import(cell: u64, from: buf<Style>, from_clusters: buf<u32>, mut styles: StyleTable, mut clusters: buf<u32>) -> u64 {
+    let out = cluster_move(cell, from_clusters, mut clusters)
+    let word = (cell >> 32).to_u32()
+    if word & WORD_TABLE == 0 { return out }
+    (out & CELL_CONTENT) | (styles.intern(from.get((word >> 2).to_u64())).to_u64() << 32)
+}
+
+/// Rows being written at a new width.
+priv struct Reflow {
+    history: History
+    cols: u64
+    /// Cells and flags of the row under construction.
+    cells: buf<u64>
+    used: u64 = 0
+    flags: u64 = 0
+    x: u64 = 0
+    pending_wrap: bool = false
+    /// Whether a wide character follows the source row, so that a spacer head may end it.
+    headed: bool = false
+    /// Line breaks not written yet, so that blank rows at the end never are.
+    breaks: u64 = 0
+    /// Whether a row is under construction. It has the number `done`.
+    open: bool = true
+    /// Rows completed.
+    done: u64 = 0
+    /// Absolute number of the first row.
+    first: u64
+    /// Smallest row number of a pin that was not reached yet.
+    next_pin: u64
+    /// Empty tables: the cells under construction already use those of the scrollback.
+    adopted_styles: buf<Style>
+    adopted_clusters: buf<u32>
+}
+
+/// How much of the text from the prompt on is written as blank rows.
+@derive(Copy)
+priv enum ReflowBlank {
+    Off
+    /// The line that starts at the prompt pin.
+    Line
+    /// Everything from the prompt pin on.
+    Rest
+}
+
+/// Rewraps the primary screen and its scrollback to `cols`. `y` is the cursor row.
+@overflow(wrap)
+priv fn grid_reflow(mut t: Terminal, mut g: Grid, cols: u64, y: u64, mut pins: buf<Pin>) {
+    let rows = g.rows
+    let cursor = pins.get(PIN_CURSOR)
+    let below: u64 = if y + 1 < rows { rows - y - 1 } else { 0 }
+    let wrapped_before: u64 = 0
+    if cursor.row >= t.screen.scrolled {
+        for i in 0..cursor.row - t.screen.scrolled + 1 {
+            if g.lines.get(i) & ROW_CONTINUED != 0 { wrapped_before += 1 }
+        }
+    }
+
+    let limit = t.screen.history.row_limit
+    let old = std.mem.replace(mut t.screen.history, history_new(limit, t.screen.history.byte_limit))
+    let kept = history_count(old)
+    // The screen's rows pass through the new scrollback too.
+    let spare = rows * 2
+    let first = t.screen.scrolled - kept
+    let r = Reflow {
+        history: history_new(if limit > std.u64.MAX - spare { std.u64.MAX } else { limit + spare }, std.u64.MAX)
+        cols
+        cells: std.buf.filled<u64>(cols, 0)
+        first
+        next_pin: pins_next(pins, first)
+        adopted_styles: std.buf.new<Style>()
+        adopted_clusters: std.buf.new<u32>()
+    }
+    r.history.shift = old.shift
+    let prompt = pins.get(PIN_PROMPT).row
+    let extent: ReflowBlank = if prompt == PIN_NONE { .Off } else if t.prompt_redraw is .Last { .Line } else { .Rest }
+    let blanking = false
+    let scratch = std.buf.filled<u64>(g.cols, 0)
+    let total = kept + rows
+    let i: u64 = 0
+    while i < total {
+        let row = first + i
+        let line = if i < kept { history_line(old, i) } else { g.lines.get(i - kept) }
+        // Each page and the screen number their styles in their own way.
+        if i == 0 || i == kept || (i < kept && history_begins_page(old, i)) { r.history.stamp += 1 }
+        if blanking && extent is .Line && line & ROW_PROMPT_MASK == 0 { blanking = false }
+        if row == prompt { blanking = true }
+        if blanking {
+            reflow_blank_row(mut r, line, row, mut pins)
+            if extent is .Line { blanking = line & ROW_WRAP != 0 }
+            i += 1
+            continue
+        }
+        if i < kept {
+            let done = reflow_line(mut r, old, i, kept, g.cols)
+            if done != 0 {
+                i += done
+                continue
+            }
+        }
+        // A spacer head belongs to the wide character that starts the next row. Without one it is a blank.
+        r.headed = line & ROW_WIDE != 0 && i + 1 < total && reflow_starts_wide(old, g, i + 1)
+        if i < kept {
+            let page = history_page(old, i)
+            row_unpack(page, line, mut scratch)
+            reflow_row(mut r, line, row, std.buf.slice(scratch, 0, row_used(line)), g.cols, page.styles, page.clusters, mut pins)
+        } else {
+            reflow_row(mut r, line, row, grid_row(g, i - kept), g.cols, t.styles.items, g.clusters, mut pins)
+        }
+        i += 1
+    }
+    if r.open { reflow_next_row(mut r) }
+    for i in 0..pins.len() {
+        let pin = pins.get(i)
+        if pin.row != PIN_NONE { pins.set(i, Pin { row: pin.row & ~PIN_MOVED, x: pin.x }) }
+    }
+
+    // Rows the cursor had below it stay below it, less those that new wraps above it need.
+    let written = r.done
+    let height = std.num.max(written, rows)
+    let place = pins.get(PIN_CURSOR).row - first
+    if place < written && place + rows >= height {
+        let above = height - rows
+        let wrapped: u64 = 0
+        for k in above..place + 1 {
+            if k < written && reflow_header(r, k) & ROW_CONTINUED != 0 { wrapped += 1 }
+        }
+        let extra: u64 = if wrapped > wrapped_before { wrapped - wrapped_before } else { 0 }
+        let want: u64 = if below > extra { below - extra } else { 0 }
+        let now = height - place - 1
+        if want > now { height += want - now }
+    }
+
+    // The last rows become the screen.
+    t.screen.history = move r.history
+    g = grid_new(cols, rows)
+    let blank = std.num.min(height - written, rows)
+    t.screen.scrolled = first + written
+    history_pull(mut t, mut g, std.num.min(rows - blank, history_count(t.screen.history)))
+    t.screen.scrolled = first + height - rows
+    t.screen.history.row_limit = limit
+    t.screen.history.byte_limit = old.byte_limit
+}
+
+/// Whether row `i`, counted from the oldest one of the scrollback, starts with a wide character.
+@overflow(wrap)
+priv fn reflow_starts_wide(h: History, g: Grid, i: u64) -> bool {
+    let kept = history_count(h)
+    if i < kept {
+        let line = history_line(h, i)
+        return line & ROW_RAW != 0 && row_used(line) != 0 && history_page(h, i).words.get(line & ROW_OFFSET) & CELL_WIDTH == WIDTH_WIDE
+    }
+    let cells = grid_row(g, i - kept)
+    cells.len() != 0 && cells[0] & CELL_WIDTH == WIDTH_WIDE
+}
+
+@overflow(wrap)
+priv fn reflow_header(r: Reflow, index: u64) -> u64 {
+    history_line(r.history, index + history_count(r.history) - r.done)
+}
+
+/// Stores the row under construction, if there is one, and begins the next.
+@overflow(wrap)
+priv fn reflow_next_row(mut r: Reflow) {
+    if r.open {
+        let line = r.flags | (r.used << ROW_USED_SHIFT)
+        history_push(mut r.history, line, std.buf.slice(r.cells, 0, r.used), r.adopted_styles, r.adopted_clusters)
+        r.done += 1
+    }
+    for i in 0..r.used { r.cells.set(i, 0) }
+    r.open = true
+    r.used = 0
+    r.flags = 0
+    r.x = 0
+    r.pending_wrap = false
+}
+
+@inline
+@overflow(wrap)
+priv fn reflow_write_breaks(mut r: Reflow) {
+    while r.breaks != 0 {
+        reflow_next_row(mut r)
+        r.breaks -= 1
+    }
+}
+
+/// Rewraps the line that starts in scrollback row `i` by copying its characters and looks, if all its
+/// rows are stored that way and nothing has to follow them. Returns how many rows it has, or zero, with
+/// nothing done, for other lines.
+@overflow(wrap)
+priv fn reflow_line(mut r: Reflow, old: History, i: u64, kept: u64, cols: u64) -> u64 {
+    if r.breaks == 0 { return 0 }
+    let left: u64 = 0
+    let forms: u64 = 0
+    let end = i
+    while true {
+        if end == kept || r.first + end == r.next_pin { return 0 }
+        let line = history_line(old, end)
+        if line & (ROW_TEXT | ROW_RUNS) == 0 || line & ROW_PROMPT_MASK != 0 { return 0 }
+        forms |= line
+        let used = row_used(line)
+        end += 1
+        if line & ROW_WRAP == 0 {
+            used = row_filled(history_page(old, end - 1), line)
+            if used == 0 { return 0 }
+            left += used
+            break
+        }
+        if used != cols { return 0 }
+        left += used
+    }
+    reflow_write_breaks(mut r)
+
+    // The source row, the next cell of it, and the run that holds that cell: its place and its end.
+    let row = i
+    let x: u64 = 0
+    let run: u64 = 0
+    let run_end: u64 = 0
+    let flags: u64 = 0
+    while left != 0 {
+        let count = std.num.min(left, r.cols)
+        // Runs hold up to 255 cells.
+        if forms & ROW_RUNS != 0 { page_reserve(mut r.history, 0, count, count + count / 128 + 8) } else { text_reserve(mut r.history, 0, count) }
+        let out = ROW_TEXT | flags | r.history.page.text_end
+        let need = count
+        while need != 0 {
+            if x == cols {
+                x = 0
+                run = 0
+                run_end = 0
+                row += 1
+                if history_begins_page(old, row) { r.history.stamp += 1 }
+            }
+            let page = history_page(old, row)
+            let line = history_line(old, row)
+            let n = std.num.min(need, cols - x)
+            let look: u64 = 0
+            if line & ROW_RUNS != 0 {
+                while run_end <= x {
+                    run += 1
+                    run_end += page.words.get((line & ROW_OFFSET) + run) & 0xFF
+                }
+                look = history_adopt(mut r.history, page.words.get((line & ROW_OFFSET) + run) & ~0xFF, page.styles)
+                n = std.num.min(n, run_end - x)
+            }
+            if look == 0 && out & ROW_TEXT != 0 {
+                out += n << ROW_USED_SHIFT
+            } else {
+                n = std.num.min(n, 255)
+                out = runs_extend(mut r.history.page, out, look, n)
+            }
+            text_append(mut r.history.page, row_chars(page, line)[x..x + n])
+            x += n
+            need -= n
+        }
+        left -= count
+        history_commit(mut r.history, if left != 0 { out | ROW_WRAP } else { out })
+        r.done += 1
+        flags = ROW_CONTINUED
+    }
+    r.open = false
+    r.breaks = 1
+    end - i
+}
+
+/// How many cells a row that is stored as text or as runs has without the blanks at its end.
+@overflow(wrap)
+priv fn row_filled(page: Page, line: u64) -> u64 {
+    let text = row_chars(page, line)
+    let used = text.len()
+    // The run that holds the last cell begins in cell `start`.
+    let start = used
+    let at = line & ROW_OFFSET
+    let runs: u64 = if line & ROW_RUNS != 0 { page.words.get(at) >> 32 } else { 0 }
+    while used != 0 && text[used - 1] == 0 {
+        if used == start && runs != 0 {
+            let run = page.words.get(at + runs)
+            // The character of a colored blank is its color.
+            if run & CELL_TAG != 0 { break }
+            start -= run & 0xFF
+            runs -= 1
+        }
+        used -= 1
+    }
+    used
+}
+
+/// The characters of a row that is stored as text or as runs.
+@inline
+priv fn row_chars(page: Page, line: u64) -> [u8] from { page } {
+    let at = line & ROW_OFFSET
+    if line & ROW_RUNS != 0 { at = page.words.get(at) & ROW_OFFSET }
+    std.buf.slice(page.text, at, at + row_used(line))
+}
+
+/// Writes one source row of `cols` cells, of which `cells` holds those that may be nonzero.
+@overflow(wrap)
+priv fn reflow_row(mut r: Reflow, line: u64, row: u64, cells: [u64], cols: u64, styles: buf<Style>, clusters: buf<u32>, mut pins: buf<Pin>) {
+    let len = cols
+    if line & ROW_WRAP == 0 {
+        len = cells.len()
+        while len > 0 && cells[len - 1] & (CELL_PAYLOAD | CELL_TAG | CELL_WIDTH) == 0 { len -= 1 }
+        if len == 0 && line & ROW_PROMPT_MASK != 0 { len = 1 }
+    }
+    let pinned = row == r.next_pin
+    if pinned {
+        let start: u64 = if r.breaks != 0 || r.pending_wrap { 0 } else { r.x }
+        for i in 1..pins.len() {
+            let pin = pins.get(i)
+            if pin.row != row { continue }
+            if pin.x >= len {
+                pin.x = std.num.min(pin.x, r.cols - 1 - start)
+                pins.set(i, pin)
+            }
+            len = std.num.max(len, pin.x + 1)
+        }
+        // Blanks before the cursor come before the next character, so they move with it.
+        let cursor = pins.get(PIN_CURSOR)
+        if cursor.row == row { len = std.num.max(len, cursor.x + 1) }
+    }
+    if len == 0 {
+        r.breaks += 1
+        return
+    }
+    reflow_write_breaks(mut r)
+    // A row takes the prompt mark of the source row that starts it. One that joins it only fills in
+    // a missing mark, so that a prompt that starts further right is still found.
+    if line & ROW_CONTINUED == 0 || (!r.pending_wrap && (r.x == 0 || r.flags & ROW_PROMPT_MASK == 0)) {
+        r.flags = (r.flags & ~ROW_PROMPT_MASK) | (line & ROW_PROMPT_MASK)
+    }
+
+    let x: u64 = 0
+    while x < len {
+        if r.pending_wrap {
+            r.flags |= ROW_WRAP
+            reflow_next_row(mut r)
+            r.flags = ROW_CONTINUED | (if line & ROW_PROMPT != 0 { ROW_PROMPT_CONT } else { line & ROW_PROMPT_MASK })
+        }
+        let count: u64 = 1
+        if line & (ROW_WIDE | ROW_PLACEHOLDER) == 0 {
+            count = std.num.min(len - x, r.cols - r.x)
+            if pinned { pins_move(mut pins, row, x, count, r.first + r.done, r.x) }
+            let stored: u64 = if x < cells.len() { std.num.min(count, cells.len() - x) } else { 0 }
+            for i in 0..stored {
+                let cell = history_adopt(mut r.history, cluster_move(cells[x + i], clusters, mut r.history.page.clusters), styles)
+                r.cells.set(r.x + i, cell)
+            }
+            if stored != 0 { r.used = r.x + stored }
+        } else {
+            let cell: u64 = if x < cells.len() { cells[x] } else { 0 }
+            if cell & CELL_WIDTH == WIDTH_HEAD && !r.headed { cell &= ~CELL_WIDTH }
+            let width = cell & CELL_WIDTH
+            if width == WIDTH_WIDE && r.cols != 1 && r.x + 1 == r.cols {
+                r.cells.set(r.x, WIDTH_HEAD | (cell & CELL_SEMANTIC))
+                r.used = r.cols
+                r.flags |= ROW_WIDE
+                r.pending_wrap = true
+                continue
+            }
+            if pinned { pins_move(mut pins, row, x, 1, r.first + r.done, r.x) }
+            if width == WIDTH_HEAD || (width == WIDTH_TAIL && r.cols == 1) {
+                x += 1
+                continue
+            }
+            if width == WIDTH_WIDE && r.cols == 1 {
+                // One column cannot hold a wide character; it becomes a blank.
+                if pinned { pins_move(mut pins, row, x + 1, 1, r.first + r.done, r.x) }
+                r.pending_wrap = true
+                x += 2
+                continue
+            }
+            if line & ROW_PLACEHOLDER != 0 && cell_codepoint(cell, clusters) == PLACEHOLDER { r.flags |= ROW_PLACEHOLDER }
+            let copy = history_adopt(mut r.history, cluster_move(cell, clusters, mut r.history.page.clusters), styles)
+            r.cells.set(r.x, copy)
+            if cell != 0 { r.used = r.x + 1 }
+            if width != 0 { r.flags |= ROW_WIDE }
+        }
+        x += count
+        r.x += count
+        if r.x == r.cols {
+            r.x -= 1
+            r.pending_wrap = true
+        }
+    }
+    if line & ROW_WRAP == 0 { r.breaks += 1 }
+    if pinned { r.next_pin = pins_next(pins, row + 1) }
+}
+
+/// Writes a source row that the shell is going to draw again as one blank row. It keeps its prompt
+/// mark and its pins, and never joins the rows around it.
+@overflow(wrap)
+priv fn reflow_blank_row(mut r: Reflow, line: u64, row: u64, mut pins: buf<Pin>) {
+    if r.breaks == 0 && (r.x != 0 || r.pending_wrap) { r.breaks = 1 }
+    let pinned = row == r.next_pin
+    if line & ROW_PROMPT_MASK != 0 || pinned {
+        reflow_write_breaks(mut r)
+        r.flags = (r.flags & ~ROW_PROMPT_MASK) | (line & ROW_PROMPT_MASK)
+        if pinned {
+            for i in 0..pins.len() {
+                let pin = pins.get(i)
+                if pin.row == row { pins.set(i, Pin { row: (r.first + r.done) | PIN_MOVED, x: std.num.min(pin.x, r.cols - 1) }) }
+            }
+            r.next_pin = pins_next(pins, row + 1)
+        }
+    }
+    r.breaks += 1
+}
+
+/// Moves the pins on cells `x..x + count` of source row `row` to `(to_x, to)` and following.
+@overflow(wrap)
+priv fn pins_move(mut pins: buf<Pin>, row: u64, x: u64, count: u64, to: u64, to_x: u64) {
+    for i in 0..pins.len() {
+        let pin = pins.get(i)
+        if pin.row == row && pin.x >= x && pin.x - x < count {
+            pins.set(i, Pin { row: to | PIN_MOVED, x: to_x + pin.x - x })
+        }
+    }
+}
+
+/// The smallest row from `from` on that has a pin.
+priv fn pins_next(pins: buf<Pin>, from: u64) -> u64 {
+    let next = PIN_NONE
+    for i in 0..pins.len() {
+        let row = pins.get(i).row
+        if row & PIN_MOVED == 0 && row >= from && row < next { next = row }
+    }
+    next
+}

@@ -1,0 +1,314 @@
+/// OSC 133 semantic prompt marks: the action and the raw `key=value` options.
+namespace tsvt
+
+/// The action of an OSC 133 mark.
+@derive(Copy, Eq, Show)
+priv enum OscPromptAction {
+    /// `L`, with no options.
+    FreshLine
+    /// `A`.
+    FreshLineNewPrompt
+    /// `N`.
+    NewCommand
+    /// `P`.
+    PromptStart
+    /// `B`.
+    EndPromptStartInput
+    /// `I`.
+    EndPromptStartInputTerminateEol
+    /// `C`.
+    EndInputStartOutput
+    /// `D`.
+    EndCommand
+}
+
+/// OSC 133. `options` is the raw text after the action, read on demand by the functions below.
+struct OscPrompt {
+    priv action: OscPromptAction
+    priv options: std.bytes.Bytes
+}
+
+/// The `k` prompt kind.
+@derive(Copy, Eq, Show)
+pub enum PromptKind {
+    Initial
+    Right
+    Continuation
+    Secondary
+}
+
+/// The `redraw` option.
+@derive(Copy, Eq, Show)
+priv enum OscPromptRedraw {
+    False
+    True
+    Last
+}
+
+/// The `cl` cursor-motion capability.
+@derive(Copy, Eq, Show)
+pub enum PromptClickKeys {
+    Line
+    Multiple
+    ConservativeVertical
+    SmartVertical
+}
+
+/// The `click_events` option.
+@derive(Copy, Eq, Show)
+pub enum PromptClickEvents {
+    Absolute
+    Relative
+}
+
+/// Value range of the first field named `key` in `options`, after its `=`.
+priv fn osc_prompt_option(options: [u8], key: [u8]) -> Option<(u64, u64)> {
+    let start: u64 = 0
+    let more = true
+    while more {
+        let end = osc_find_byte(options, start, ';')
+        let equals = osc_find_in(options, start, end, '=')
+        if equals < end && equals - start == key.len() && options[start..equals].eq(key) {
+            return .Some((equals + 1, end))
+        }
+        if end == options.len() {
+            more = false
+        } else {
+            start = end + 1
+        }
+    }
+    .None
+}
+
+/// Lowercase ASCII `s` equals `lower`, ignoring the case of `s`.
+priv fn osc_ascii_fold_eq(s: [u8], lower: [u8]) -> bool {
+    if s.len() != lower.len() { return false }
+    let i: u64 = 0
+    while i < s.len() {
+        let c: u8 = if s[i] >= 'A' && s[i] <= 'Z' { s[i] + 32 } else { s[i] }
+        if c != lower[i] { return false }
+        i += 1
+    }
+    true
+}
+
+/// Parses a decimal that fits in `i32` and may have a sign.
+priv fn osc_decimal_i32(value: [u8]) -> Option<i32> {
+    let negative = value.len() > 0 && value[0] == '-'
+    let start: u64 = if negative || (value.len() > 0 && value[0] == '+') { 1 } else { 0 }
+    let size = osc_decimal(value[start..], if negative { 2147483648 } else { 2147483647 })?
+    .Some((if negative { -size.to_i64() } else { size.to_i64() }).to_i32())
+}
+
+/// Parses an unsigned decimal that fits in `u64`, with no sign or separators.
+priv fn osc_decimal_u64_strict(value: [u8]) -> Option<u64> {
+    if value.len() == 0 { return .None }
+    let result: u64 = 0
+    let i: u64 = 0
+    while i < value.len() {
+        if value[i] < '0' || value[i] > '9' { return .None }
+        let digit = (value[i] - '0').to_u64()
+        if result > (std.u64.MAX - digit) / 10 { return .None }
+        result = result * 10 + digit
+        i += 1
+    }
+    .Some(result)
+}
+
+/// Byte of a hexadecimal digit, in either case.
+priv fn osc_hex_nibble(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10) }
+    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10) }
+    .None
+}
+
+/// Decodes a `cmdline` value: an optional `$'...'` or `'...'` quote around printf-style
+/// backslash escapes. Malformed input gives `None`.
+priv fn osc_decode_printf_q(value: [u8]) -> Option<std.bytes.Bytes> {
+    let data_start: u64 = 0
+    let data_end: u64 = value.len()
+    if value.len() >= 2 && value[0] == '$' && value[1] == '\'' {
+        if value.len() < 3 || value[value.len() - 1] != '\'' { return .None }
+        data_start = 2
+        data_end = value.len() - 1
+    } else if value.len() >= 1 && value[0] == '\'' {
+        if value.len() < 2 || value[value.len() - 1] != '\'' { return .None }
+        data_start = 1
+        data_end = value.len() - 1
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i = data_start
+    while i < data_end {
+        if value[i] != '\\' {
+            out.push_byte(value[i])
+            i += 1
+        } else {
+            if i + 1 >= data_end { return .None }
+            let escaped = value[i + 1]
+            match escaped {
+                ' ' | '\\' | '"' | '\'' | '$' => out.push_byte(escaped)
+                'e' => out.push_byte(0x1b)
+                'n' => out.push_byte('\n')
+                'r' => out.push_byte('\r')
+                't' => out.push_byte('\t')
+                'v' => out.push_byte(0x0b)
+                _ => return .None
+            }
+            i += 2
+        }
+    }
+    .Some(out)
+}
+
+/// Decodes a `cmdline_url` value, where `%XX` stands for one byte. Malformed input gives `None`.
+priv fn osc_decode_url_percent(value: [u8]) -> Option<std.bytes.Bytes> {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < value.len() {
+        if value[i] != '%' {
+            out.push_byte(value[i])
+            i += 1
+        } else {
+            if i + 2 >= value.len() { return .None }
+            let high = osc_hex_nibble(value[i + 1])
+            let low = osc_hex_nibble(value[i + 2])
+            if high is .Some(h) && low is .Some(l) {
+                out.push_byte((h << 4) | l)
+            } else {
+                return .None
+            }
+            i += 3
+        }
+    }
+    .Some(out)
+}
+
+/// The OSC 133 mark for `data`, the body after `133;`. Only the bare `L` form has no options.
+priv fn osc_prompt_parse(data: [u8]) -> Option<OscPrompt> {
+    if data.len() == 0 { return .None }
+    let action: OscPromptAction = match data[0] {
+        'A' => OscPromptAction.FreshLineNewPrompt
+        'B' => OscPromptAction.EndPromptStartInput
+        'I' => OscPromptAction.EndPromptStartInputTerminateEol
+        'C' => OscPromptAction.EndInputStartOutput
+        'D' => OscPromptAction.EndCommand
+        'L' if data.len() == 1 => OscPromptAction.FreshLine
+        'N' => OscPromptAction.NewCommand
+        'P' => OscPromptAction.PromptStart
+        _ => return .None
+    }
+    if data.len() == 1 {
+        return .Some(OscPrompt { action: action, options: std.bytes.Bytes.new() })
+    }
+    if action == OscPromptAction.FreshLine || data[1] != ';' { return .None }
+    .Some(OscPrompt { action: action, options: osc_bytes(data[2..data.len()]) })
+}
+
+/// The bare OSC 9;12 mark, which is a fresh line that starts a new prompt.
+priv fn osc_prompt_fresh_line_new() -> OscPrompt {
+    OscPrompt { action: OscPromptAction.FreshLineNewPrompt, options: std.bytes.Bytes.new() }
+}
+
+/// The action of the mark.
+fn OscPrompt.action(p: OscPrompt) -> OscPromptAction {
+    p.action
+}
+
+/// The first `k` value, or `None` when it is absent or unknown.
+fn OscPrompt.kind(p: OscPrompt) -> Option<PromptKind> {
+    let raw = p.options.view_of()
+    if osc_prompt_option(raw, b"k") is .Some((from, to)) {
+        let v = raw[from..to]
+        if v.eq(b"i") { return .Some(PromptKind.Initial) }
+        if v.eq(b"r") { return .Some(PromptKind.Right) }
+        if v.eq(b"c") { return .Some(PromptKind.Continuation) }
+        if v.eq(b"s") { return .Some(PromptKind.Secondary) }
+    }
+    .None
+}
+
+/// The first `redraw` value, or `None` when it is absent or unknown.
+fn OscPrompt.redraw(p: OscPrompt) -> Option<OscPromptRedraw> {
+    let raw = p.options.view_of()
+    if osc_prompt_option(raw, b"redraw") is .Some((from, to)) {
+        let v = raw[from..to]
+        if v.eq(b"1") { return .Some(OscPromptRedraw.True) }
+        if v.eq(b"0") { return .Some(OscPromptRedraw.False) }
+        if v.eq(b"last") { return .Some(OscPromptRedraw.Last) }
+    }
+    .None
+}
+
+/// The first `cl` value, or `None` when it is absent or unknown.
+fn OscPrompt.click(p: OscPrompt) -> Option<PromptClickKeys> {
+    let raw = p.options.view_of()
+    if osc_prompt_option(raw, b"cl") is .Some((from, to)) {
+        let v = raw[from..to]
+        if v.eq(b"line") { return .Some(PromptClickKeys.Line) }
+        if v.eq(b"m") { return .Some(PromptClickKeys.Multiple) }
+        if v.eq(b"v") { return .Some(PromptClickKeys.ConservativeVertical) }
+        if v.eq(b"w") { return .Some(PromptClickKeys.SmartVertical) }
+    }
+    .None
+}
+
+/// The first `click_events` value, or `None` when it is absent or unknown.
+fn OscPrompt.click_events(p: OscPrompt) -> Option<PromptClickEvents> {
+    let raw = p.options.view_of()
+    if osc_prompt_option(raw, b"click_events") is .Some((from, to)) {
+        let v = raw[from..to]
+        if v.eq(b"1") { return .Some(PromptClickEvents.Absolute) }
+        if v.eq(b"2") { return .Some(PromptClickEvents.Relative) }
+    }
+    .None
+}
+
+/// The first `special_key` value, or `None` when it is absent or unknown.
+fn OscPrompt.special_key(p: OscPrompt) -> Option<bool> {
+    let raw = p.options.view_of()
+    if osc_prompt_option(raw, b"special_key") is .Some((from, to)) {
+        let v = raw[from..to]
+        if v.eq(b"0") { return .Some(false) }
+        if v.eq(b"1") { return .Some(true) }
+    }
+    .None
+}
+
+/// The exit code: the first option field read as a signed decimal, or `None`.
+fn OscPrompt.exit_code(p: OscPrompt) -> Option<i32> {
+    let raw = p.options.view_of()
+    osc_decimal_i32(raw[0..osc_find_byte(raw, 0, ';')])
+}
+
+/// The first `aid` value, including an empty one.
+fn OscPrompt.aid(p: OscPrompt) -> Option<std.bytes.Bytes> {
+    let raw = p.options.view_of()
+    if osc_prompt_option(raw, b"aid") is .Some((from, to)) {
+        return .Some(osc_bytes(raw[from..to]))
+    }
+    .None
+}
+
+/// The first `err` value, including an empty one.
+fn OscPrompt.err(p: OscPrompt) -> Option<std.bytes.Bytes> {
+    let raw = p.options.view_of()
+    if osc_prompt_option(raw, b"err") is .Some((from, to)) {
+        return .Some(osc_bytes(raw[from..to]))
+    }
+    .None
+}
+
+/// The decoded command line: the first `cmdline` value through the printf-style decoder, or
+/// else the first `cmdline_url` value through the percent decoder. `None` when neither option
+/// is present or the value is malformed.
+fn OscPrompt.command_line(p: OscPrompt) -> Option<std.bytes.Bytes> {
+    let raw = p.options.view_of()
+    if osc_prompt_option(raw, b"cmdline") is .Some((from, to)) {
+        return osc_decode_printf_q(raw[from..to])
+    }
+    if osc_prompt_option(raw, b"cmdline_url") is .Some((from, to)) {
+        return osc_decode_url_percent(raw[from..to])
+    }
+    .None
+}

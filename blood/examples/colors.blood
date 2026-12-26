@@ -1,0 +1,27 @@
+/// Colors and themes: the embedder sets the background, a program changes it with OSC 11 and resets it with OSC 111.
+namespace tsvt_examples.colors
+
+fn rgb_text(c: Option<tsvt.Rgb>) -> str {
+    match c {
+        .Some(v) => "${v.r},${v.g},${v.b}"
+        .None => "none"
+    }
+}
+
+/// The background as the embedder set it, as a program changed it, and after the program reset it.
+pub fn color_report() -> str {
+    let t = tsvt.Terminal.new(tsvt.Config { cols: 10, rows: 2 })
+    t.set_default_color(tsvt.ColorSlot.Background, tsvt.Rgb { r: 9, g: 9, b: 9 })
+    let set = rgb_text(t.color(tsvt.ColorSlot.Background))
+    let _ = t.write(std.bytes.of_str("\x1b]11;rgb:01/02/03\x07"))
+    let program = rgb_text(t.color(tsvt.ColorSlot.Background))
+    let replaced = t.replaced_color(tsvt.ColorSlot.Background).is_some()
+    let _ = t.write(std.bytes.of_str("\x1b]111\x07"))
+    let reset = rgb_text(t.color(tsvt.ColorSlot.Background))
+    "set ${set}; program ${program}; replaced ${replaced}; reset ${reset}\n"
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(std.bytes.of_str(color_report()))?
+    0
+}

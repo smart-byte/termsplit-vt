@@ -1,0 +1,141 @@
+/// Tests of erasing and editing: ED, EL, ECH, ICH, DCH, protected cells, selective erase and
+/// background color erase.
+namespace tsvt
+
+test "ED 0 erases from the cursor to the end of the screen" {
+    let t = test_terminal(3, 3, "abc\r\ndef\r\nghi\x1b[2;2H\x1b[J")
+    assert test_screen(t) == "abc\nd"
+    assert t.cursor().x == 1 && t.cursor().y == 1
+}
+
+test "ED 1 erases from the top of the screen through the cursor" {
+    let t = test_terminal(3, 2, "abc\r\ndef\x1b[2;2H\x1b[1J")
+    assert test_screen(t) == "\n  f"
+}
+
+test "ED 2 erases the whole screen and keeps the cursor" {
+    let t = test_terminal(3, 2, "abc\r\ndef\x1b[2J")
+    assert test_screen(t) == ""
+    assert t.cursor().x == 2 && t.cursor().y == 1
+}
+
+test "EL 0 erases from the cursor to the end of the line" {
+    let t = test_terminal(6, 1, "abcdef\x1b[1;3H\x1b[K")
+    assert test_screen(t) == "ab"
+}
+
+test "EL 1 erases from the start of the line through the cursor" {
+    let t = test_terminal(6, 1, "abcdef\x1b[1;3H\x1b[1K")
+    assert test_screen(t) == "   def"
+}
+
+test "EL 2 erases the whole line and leaves the other rows alone" {
+    let t = test_terminal(3, 2, "abc\r\ndef\x1b[1;2H\x1b[2K")
+    assert test_screen(t) == "\ndef"
+}
+
+test "EL ignores a parameter above 2" {
+    for sequence in ["\x1b[3K", "\x1b[4K", "\x1b[?4K"] {
+        let t = test_terminal(8, 2, "abcd$sequence")
+        assert test_row(t, 0) == "abcd"
+    }
+}
+
+test "ECH erases the given number of cells without moving the cursor" {
+    let t = test_terminal(6, 1, "abcdef\x1b[1;2H\x1b[3X")
+    assert test_screen(t) == "a   ef"
+    assert t.cursor().x == 1
+}
+
+test "ECH with no parameter erases one cell" {
+    let t = test_terminal(3, 1, "abc\x1b[1;1H\x1b[X")
+    assert test_screen(t) == " bc"
+}
+
+test "ECH stops at the right edge of the screen" {
+    let t = test_terminal(3, 1, "abc\x1b[1;2H\x1b[9X")
+    assert test_screen(t) == "a"
+}
+
+test "ECH erases one half of a wide character and so the whole character" {
+    let t = test_terminal(4, 1, "界a\x1b[1;2H\x1b[X")
+    assert test_screen(t) == "  a"
+}
+
+test "ECH that ends inside a wide character erases the whole character" {
+    let t = test_terminal(5, 1, "a界bc\x1b[1;1H\x1b[2X")
+    assert test_screen(t) == "   bc"
+}
+
+test "erasing uses the current background color and not the other attributes" {
+    let t = test_terminal(4, 1, "abcd\x1b[1;44m\x1b[1;1H\x1b[2K")
+    assert t.cell(0, 0) == TAG_BG_PALETTE | 4
+}
+
+test "ED erases with the current background color" {
+    let t = test_terminal(3, 2, "\x1b[42m\x1b[2J")
+    assert t.cell(2, 1) == TAG_BG_PALETTE | 2
+}
+
+test "ICH inserts blanks at the cursor and moves the rest of the line right" {
+    let t = test_terminal(6, 1, "abcdef\x1b[1;2H\x1b[2@")
+    assert test_screen(t) == "a  bcd"
+    assert t.cursor().x == 1
+}
+
+test "ICH drops the characters that move past the right edge" {
+    let t = test_terminal(5, 1, "abcde\x1b[1;2H\x1b[1@")
+    assert test_screen(t) == "a bcd"
+}
+
+test "DCH deletes characters at the cursor and moves the rest of the line left" {
+    let t = test_terminal(6, 1, "abcdef\x1b[1;2H\x1b[2P")
+    assert test_screen(t) == "adef"
+}
+
+test "DCH with a count larger than the rest of the line deletes to the end" {
+    let t = test_terminal(6, 1, "abcdef\x1b[1;4H\x1b[9P")
+    assert test_screen(t) == "abc"
+}
+
+test "ICH and DCH stay between the left and right margins" {
+    let t = test_terminal(6, 1, "abcdef\x1b[?69h\x1b[2;4s\x1b[1;2H\x1b[1P")
+    assert test_screen(t) == "acd ef"
+}
+
+test "DECSED erases the unprotected characters and keeps the protected ones" {
+    let t = test_terminal(4, 1, "\x1b[1\"qab\x1b[0\"qcd\x1b[1;1H\x1b[?2J")
+    assert test_screen(t) == "ab"
+}
+
+test "ED without the selective flag erases protected characters too" {
+    let t = test_terminal(4, 1, "\x1b[1\"qab\x1b[0\"qcd\x1b[1;1H\x1b[2J")
+    assert test_screen(t) == ""
+}
+
+test "DECSEL erases the unprotected characters of the line and keeps the protected ones" {
+    let t = test_terminal(4, 1, "\x1b[1\"qab\x1b[0\"qcd\x1b[1;1H\x1b[?2K")
+    assert test_screen(t) == "ab"
+}
+
+test "ECH erases DEC-protected characters" {
+    let t = test_terminal(4, 1, "\x1b[1\"qabc\x1b[0\"q\x1b[1;1H\x1b[2X")
+    assert test_screen(t) == "  c"
+}
+
+test "after ED 2 the next character goes to the cursor, also when a wrap was pending" {
+    let t = test_terminal(2, 2, "ab\x1b[2Jc")
+    assert test_screen(t) == " c"
+}
+
+test "ED and EL leave characters between SPA and EPA untouched" {
+    for (erase, left) in [("0J", "ab"), ("1J", "abc"), ("2J", "ab"), ("0K", "ab"), ("1K", "abc"), ("2K", "ab")] {
+        let t = test_terminal(4, 1, "\x1bVab\x1bWc\x1b[1;2H\x1b[$erase")
+        assert "$erase ${test_screen(t)}" == "$erase $left"
+    }
+}
+
+test "ECH leaves characters between SPA and EPA untouched" {
+    let t = test_terminal(4, 1, "\x1bVabc\x1bW\x1b[1;1H\x1b[2X")
+    assert test_screen(t) == "abc"
+}

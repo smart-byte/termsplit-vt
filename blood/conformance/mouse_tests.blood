@@ -1,0 +1,10 @@
+/// Translated from Ghostty terminal/mouse.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "mouse: cursor shape from string" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]22;help\x07")
+    assert t.mouse_shape() == .Help
+    feed(mut t, "\x1b]22;default\x07")
+    assert t.mouse_shape() == .Default
+}

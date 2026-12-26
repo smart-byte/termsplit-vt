@@ -1,0 +1,41 @@
+/// The state that a plan leaves, for comparing the interfaces of the engine (the C library and the
+/// browser module print the same). Only the calls that every interface has take part: write,
+/// resize, reset and clear the scrollback. Events are off, so that no request ends a write early and
+/// no answer is needed. Replies are taken after every write and resize, so none is left in the
+/// snapshot. The result is the snapshot of the terminal.
+namespace tsvt_fuzz
+
+/// The snapshot of the terminal after the plan's writes, resizes, resets and scrollback clears, in
+/// lowercase hex. Empty when a write makes no progress.
+pub fn state_hex(p: Plan) -> str {
+    let s = p.setup
+    let config = tsvt.Config { cols: s.cols, rows: s.rows, scrollback_rows: s.scrollback, graphics_bytes: s.graphics, events: false }
+    let t = tsvt.Terminal.new(config)
+    let replies = std.bytes.Bytes.new()
+    for step in p.steps {
+        match step {
+            Step.Write(b) => {
+                let data = b.view_of()
+                let at: u64 = 0
+                while at < data.len() {
+                    let used = t.write(data[at..])
+                    t.take_replies(mut replies)
+                    if used == 0 { return "" }
+                    at += used
+                }
+            },
+            Step.Resize(cols, rows) => {
+                t.resize(cols, rows)
+                t.take_replies(mut replies)
+            },
+            Step.Reset => t.reset(),
+            Step.Clear => t.clear_scrollback(),
+            _ => {},
+        }
+    }
+    let snap = std.bytes.Bytes.new()
+    t.snapshot(mut snap)
+    let out = std.bytes.Bytes.new()
+    hex_put(mut out, snap.view_of())
+    out.into_str() ?? ""
+}

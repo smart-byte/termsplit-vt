@@ -1,0 +1,463 @@
+/// Tests of `Terminal.format`: the plain, VT and HTML forms, the VT extras, and the round trip of
+/// the full VT form into a new terminal.
+namespace tsvt
+
+priv fn fmt_text(t: Terminal, options: FormatOptions) -> str {
+    let out = std.bytes.Bytes.new()
+    t.format(options, mut out)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+test "a wrapped wide character at the last column leaves a head cell in that column" {
+    let t = test_terminal(4, 2, "abc\u{4e2d}")
+    let row = Row.new()
+    assert t.read_row(t.scrollback_rows(), mut row)
+    assert row.used >= 4
+    assert format_cell(row, 3) & CELL_WIDTH == WIDTH_HEAD
+}
+
+test "plain output ends each screen row with LF" {
+    let t = test_terminal(3, 2, "ab\r\ncd")
+    assert fmt_text(t, FormatOptions { kind: .Plain }) == "ab\ncd"
+}
+
+test "plain output drops trailing blanks when trim is set" {
+    let t = test_terminal(5, 2, "ab   \r\ncd")
+    assert fmt_text(t, FormatOptions { kind: .Plain, trim: true }) == "ab\ncd"
+}
+
+test "unwrap joins the rows of a wrapped line" {
+    let t = test_terminal(3, 2, "abcdef")
+    assert fmt_text(t, FormatOptions { kind: .Plain, unwrap: true }) == "abcdef"
+    assert fmt_text(t, FormatOptions { kind: .Plain }) == "abc\ndef"
+}
+
+test "the HTML form ends rows with LF, not CRLF" {
+    let t = test_terminal(3, 2, "ab\r\ncd")
+    let html = fmt_text(t, FormatOptions { kind: .Html })
+    assert html.contains("ab\ncd")
+    assert !html.contains("\r")
+}
+
+test "the HTML wrapper carries the foreground and background colors" {
+    let t = test_terminal(3, 1, "a")
+    let html = fmt_text(t, FormatOptions { kind: .Html, foreground: .Some(Rgb { r: 1, g: 2, b: 3 }), background: .Some(Rgb { r: 255, g: 0, b: 16 }) })
+    assert html.contains("background-color: #ff0010;")
+    assert html.contains("color: #010203;")
+}
+
+priv fn fmt_vt(t: Terminal, extra: u32) -> str {
+    let out = std.bytes.Bytes.new()
+    t.format(FormatOptions { kind: .Vt, extra }, mut out)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// A new terminal of the same size with the full VT form of `t`.
+priv fn fmt_replay(t: Terminal) -> Terminal {
+    let back = Terminal.new(Config { cols: t.cols, rows: t.rows, scrollback_rows: t.config.scrollback_rows })
+    test_feed(mut back, fmt_vt(t, FORMAT_ALL))
+    back
+}
+
+test "the full VT form written into a terminal of the same size gives the same form again" {
+    let t = test_terminal(12, 4, "\x1b[1;31mred\x1b[0m \x1b]8;id=a;https://example.org/x\x1b\\link\x1b]8;;\x1b\\ \u{4e2d}\u{301}x\r\n\x1b[2;4r\x1b[?25l\x1b[?2004h\x1b[3g\x1b[6G\x1bH\x1b[1\"q\x1b]2;my title\x1b\\\x1b[3;8H\x1b[4;6H\x1b[8G")
+    let back = fmt_replay(t)
+    assert test_screen(back) == test_screen(t)
+    assert back.cursor().x == t.cursor().x && back.cursor().y == t.cursor().y
+    assert back.top == t.top && back.bottom == t.bottom
+    assert back.modes == t.modes
+    assert fmt_vt(back, FORMAT_ALL) == fmt_vt(t, FORMAT_ALL)
+}
+
+/// The columns of screen row `y` as one letter each: `.` for a cell without anything, `#` for one that
+/// only has a background, and `x` for one with a character.
+priv fn fmt_cells(t: Terminal, y: u64) -> str {
+    let row = Row.new()
+    t.read_row(t.scrollback_rows() + y, mut row)
+    let out = std.bytes.Bytes.new()
+    for x in 0..t.cols {
+        let cell = format_cell(row, x)
+        out.push_byte(if cell_has_text(cell) { 'x' } else if cell & CELL_TAG != 0 { '#' } else { '.' })
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+test "gaps between colored text stay blank and without its background" {
+    let t = test_terminal(8, 1, "\x1b[44mA\x1b[0m\x1b[3C\x1b[44mB")
+    assert fmt_vt(t, 0) == "\x1b[0m\x1b[48;5;4mA\x1b[3CB\x1b[0m"
+    assert fmt_cells(fmt_replay(t), 0) == "x...x..."
+    let html = fmt_text(t, FormatOptions { kind: .Html })
+    assert html.contains("A</div>   <div")
+}
+
+test "cells that only have a background are erased with it" {
+    let t = test_terminal(6, 3, "a\r\n\x1b[41m\x1b[2;2H\x1b[3X\x1b[0m\x1b[3;1Hb")
+    let back = fmt_replay(t)
+    assert fmt_cells(back, 1) == ".###.."
+    assert fmt_vt(back, FORMAT_ALL) == fmt_vt(t, FORMAT_ALL)
+}
+
+test "the VT form keeps the hyperlinks of the text" {
+    let t = test_terminal(9, 1, "a\x1b]8;id=k;http://x\x1b\\bc\x1b]8;;\x1b\\ d")
+    assert fmt_vt(t, 0) == "a\x1b]8;id=k;http://x\x1b\\bc\x1b]8;;\x1b\\ d"
+}
+
+test "the cursor is on its row again when rows have scrolled off and the last ones are blank" {
+    let t = test_terminal(3, 2, "a\r\nb\r\n\x1b[H")
+    let back = fmt_replay(t)
+    test_feed(mut t, "X")
+    test_feed(mut back, "X")
+    assert fmt_text(back, FormatOptions { kind: .Plain }) == "a\nX"
+    assert fmt_text(t, FormatOptions { kind: .Plain }) == "a\nX"
+}
+
+test "without trim the VT form keeps the blank rows at the end" {
+    let t = test_terminal(3, 3, "a")
+    assert fmt_text(t, FormatOptions { kind: .Vt, trim: false }) == "a\r\n\r\n"
+    assert fmt_text(t, FormatOptions { kind: .Vt }) == "a"
+}
+
+test "in origin mode the position of the cursor counts from the margins" {
+    let t = test_terminal(9, 6, "\x1b[?69h\x1b[2;5r\x1b[3;8s\x1b[?6h\x1b[2;3H")
+    assert t.cursor().y == 2 && t.cursor().x == 4
+    let back = fmt_replay(t)
+    assert back.cursor().y == 2 && back.cursor().x == 4
+}
+
+test "in origin mode the cursor is restored on every side of the margins, with its pending wrap" {
+    // The cursor of the other screen comes back to where it was, whatever the margins are by then.
+    for at in ["\x1b[1;5H", "\x1b[6;5H", "\x1b[3;1H", "\x1b[3;9H", "\x1b[1;1H", "\x1b[6;9H", "\x1b[1;9Hx", "\x1b[6;9Hx", "\x1b[3;9H\x1b[41mx", "\x1b[3;5H"] {
+        let t = test_terminal(9, 6, "\x1b[?69h\x1b[?6h$at\x1b[?1049h\x1b[2;5r\x1b[3;8s\x1b[?1049l")
+        let back = fmt_replay(t)
+        assert back.cursor() == t.cursor()
+        assert back.modes == t.modes && (back.top, back.bottom, back.left, back.right) == (t.top, t.bottom, t.left, t.right)
+        assert fmt_vt(back, FORMAT_ALL) == fmt_vt(t, FORMAT_ALL)
+    }
+}
+
+test "a pending wrap is restored at the edge, over a blank cell and at the right margin" {
+    // The last two save the cursor with the wrap, erase the cell and restore the wrap.
+    for input in ["abc", "\x1b[2;2H\u{4e2d}", "\x1b[?69h\x1b[1;2s\x1b[1;1Hab", "abc\x1b7\x1b[X\x1b8", "abc\x1b[41m\x1b7\x1b[X\x1b8"] {
+        let t = test_terminal(3, 3, input)
+        assert t.cursor().pending_wrap
+        let back = fmt_replay(t)
+        assert back.cursor().pending_wrap
+        assert back.cursor().x == t.cursor().x && back.cursor().y == t.cursor().y
+        assert fmt_vt(back, FORMAT_ALL) == fmt_vt(t, FORMAT_ALL)
+    }
+}
+
+test "in a terminal of one column the VT form keeps the look and the link of the blank cell that a wide character leaves" {
+    for (input, form) in [
+        ("\x1b[4;41m\u{4e2d}", "\x1b[0m\x1b[4m\x1b[48;5;1m \x1b[0m"),
+        ("\x1b]8;id=k;http://a\x1b\\\u{4e2d}", "\x1b]8;id=k;http://a\x1b\\ \x1b]8;;\x1b\\"),
+    ] {
+        let t = test_terminal(1, 2, input)
+        assert t.cursor().pending_wrap && fmt_vt(t, 0) == form
+        let back = fmt_replay(t)
+        assert back.cursor().pending_wrap && fmt_vt(back, 0) == form
+    }
+}
+
+/// One of the control sequences and characters that `fmt_random` mixes.
+priv const FMT_PIECES: [str; 41] = [
+    "a", "bc ", "word", " ", "\u{e9}", "\u{4e2d}", "\u{1f600}", "e\u{301}", "\r\n", "\n", "\r", "\t",
+    "\x1b[0m", "\x1b[1;31m", "\x1b[4:3m", "\x1b[48;5;9m", "\x1b[48;2;1;2;3m", "\x1b[58;5;3;7m",
+    "\x1b[H", "\x1b[2;3H", "\x1b[4;1H", "\x1b[2C", "\x1b[A", "\x1b[B", "\x1b[K", "\x1b[1K", "\x1b[J", "\x1b[2X",
+    "\x1b[2@", "\x1b[P", "\x1b[L", "\x1b[M", "\x1b[S", "\x1bM", "\x1b[2;4r", "\x1b[?6h", "\x1b[1\"q",
+    "\x1b]8;id=k;http://a\x1b\\", "\x1b]8;;\x1b\\", "\x1b[?7l", "\x1b[4 q",
+]
+
+/// Forty pieces, chosen by `seed`.
+@overflow(wrap)
+priv fn fmt_random(seed: u64) -> str {
+    let state = seed * 0x9E37_79B9_7F4A_7C15 + 1
+    let out = std.bytes.Bytes.new()
+    for _ in 0..40 {
+        state ^= state << 13
+        state ^= state >> 7
+        state ^= state << 17
+        out.push_str(FMT_PIECES[state % 41])
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+test "random contents have the same VT form after they are written to a new terminal" {
+    for seed in 1..400 {
+        let t = test_terminal(3 + seed % 9, 2 + seed % 4, fmt_random(seed))
+        let back = fmt_replay(t)
+        let wanted = fmt_vt(t, FORMAT_ALL & ~FORMAT_PALETTE)
+        assert "$seed ${fmt_vt(back, FORMAT_ALL & ~FORMAT_PALETTE)}" == "$seed $wanted"
+        assert test_screen(back) == test_screen(t)
+        // With joined rows the lines wrap at the same places.
+        let joined = Terminal.new(t.config)
+        test_feed(mut joined, fmt_text(t, FormatOptions { kind: .Vt, unwrap: true, extra: FORMAT_ALL }))
+        assert "$seed ${test_screen(joined)}" == "$seed ${test_screen(t)}"
+        assert joined.scrollback_rows() == t.scrollback_rows() && joined.cursor() == t.cursor()
+    }
+}
+
+test "the VT form keeps the scrollback of the screen" {
+    let t = test_terminal(5, 2, "a\r\nb\r\nc\r\nd\r\ne")
+    let text = fmt_vt(t, FORMAT_ALL)
+    let back = test_terminal(5, 2, "")
+    test_feed(mut back, text)
+    assert back.scrollback_rows() == t.scrollback_rows()
+    assert fmt_text(back, FormatOptions { kind: .Plain }) == fmt_text(t, FormatOptions { kind: .Plain })
+}
+
+test "the VT form restores the shape of the cursor that a program chose" {
+    for style in 1..7 {
+        let t = test_terminal(10, 2, "\x1b[$style q")
+        let back = test_terminal(10, 2, "")
+        test_feed(mut back, fmt_vt(t, FORMAT_CURSOR))
+        assert back.cursor() == t.cursor()
+    }
+    assert !fmt_vt(test_terminal(10, 2, "\x1b[5 q\x1b[0 q"), FORMAT_CURSOR).contains(" q")
+}
+
+test "joined rows wrap in the copy at the same places, with autowrap off as well" {
+    for end in ["", "\x1b[?7l", "\x1b[?7l\r\nnext"] {
+        let t = test_terminal(5, 4, "abcdefgh${end}")
+        let back = test_terminal(5, 4, "")
+        let text = fmt_text(t, FormatOptions { kind: .Vt, unwrap: true, extra: FORMAT_ALL & ~FORMAT_PALETTE })
+        test_feed(mut back, text)
+        assert test_screen(back) == test_screen(t)
+        assert back.modes & MODE_WRAPAROUND == t.modes & MODE_WRAPAROUND
+        t.resize(8, 4)
+        back.resize(8, 4)
+        assert test_screen(back) == test_screen(t)
+        assert end != "" || test_row(back, 0) == "abcdefgh"
+    }
+}
+
+test "a colored line that wraps on the last row leaves no color behind its end" {
+    let t = test_terminal(4, 2, "one\r\n\x1b[41mabcdef")
+    t.write(b"\x1b[0m\x1b[K")
+    for unwrap in [false, true] {
+        let back = test_terminal(4, 2, "")
+        test_feed(mut back, fmt_text(t, FormatOptions { kind: .Vt, unwrap, extra: FORMAT_ALL }))
+        assert "${fmt_cells(t, 1)} ${fmt_cells(back, 1)}" == "xx.. xx.."
+    }
+}
+
+test "the VT form keeps an empty cell with a color on a row without text" {
+    // The unused column before a wide character that wrapped is an empty cell of its own once the screen is wider.
+    let t = test_terminal(4, 2, "\x1b[?47h\x1b[1;4H\x1b[41m\u{4e2d}")
+    t.resize(6, 2)
+    let back = fmt_replay(t)
+    let row = Row.new()
+    for y in 0..2 {
+        for x in 0..6 {
+            t.read_row(y, mut row)
+            let look = t.row_style(row, x).bg
+            back.read_row(y, mut row)
+            assert "$y $x ${back.row_style(row, x).bg}" == "$y $x $look"
+        }
+    }
+    t.read_row(0, mut row)
+    assert t.row_style(row, 3).bg == COLOR_PALETTE | 1
+}
+
+test "the VT form of the primary screen stays there, whatever screen modes are left on" {
+    let t = test_terminal(4, 2, "\x1b[?1049h\x1b[?47la\r\nb\r\nc")
+    let back = fmt_replay(t)
+    assert "${back.scrollback_rows()} ${test_screen(back)}" == "1 b\nc"
+}
+
+test "the VT form restores the window title" {
+    let t = test_terminal(10, 1, "\x1b]2;build 7\x1b\\")
+    let back = test_terminal(10, 1, "")
+    test_feed(mut back, fmt_vt(t, FORMAT_TITLE))
+    assert back.title().len() == 7
+}
+
+test "without trim, trailing blanks that were printed are kept and unprinted cells are not" {
+    let t = test_terminal(5, 2, "ab   \r\ncd")
+    assert fmt_text(t, FormatOptions { kind: .Plain, trim: false }) == "ab   \ncd"
+}
+
+test "accented letters in the scrollback are written as UTF-8" {
+    let t = test_terminal(4, 1, "\u{e9} b\r\n")
+    assert t.scrollback_rows() == 1
+    assert fmt_text(t, FormatOptions { kind: .Plain }) == "\u{e9} b"
+    assert fmt_text(t, FormatOptions { kind: .Html }).contains("&#233; b")
+}
+
+test "a wide character is written once" {
+    let t = test_terminal(6, 1, "a\u{4e2d}b")
+    assert fmt_text(t, FormatOptions { kind: .Plain }) == "a\u{4e2d}b"
+}
+
+test "a combining mark stays with its base character" {
+    let t = test_terminal(5, 1, "e\u{301}x")
+    assert fmt_text(t, FormatOptions { kind: .Plain }) == "e\u{301}x"
+}
+
+test "HTML escapes the markup characters of the text" {
+    let t = test_terminal(10, 1, "<&>\"'")
+    let html = fmt_text(t, FormatOptions { kind: .Html })
+    assert html.contains("&lt;&amp;&gt;&quot;&#39;")
+}
+
+/// The `href` that the HTML form writes for a hyperlink.
+priv fn fmt_href(uri: str) -> str {
+    let html = fmt_text(test_terminal(20, 1, "\x1b]8;;$uri\x1b\\x\x1b]8;;\x1b\\"), FormatOptions { kind: .Html })
+    let start = std.text.split_once(html, "<a href=\"") catch { std.NotFound {} => return "none" }
+    let target = std.text.split_once(start.after, "\">x</a>") catch { std.NotFound {} => return "open" }
+    target.before
+}
+
+test "a hyperlink target in HTML is escaped and has a safe scheme" {
+    assert fmt_href("https://a.example/\"><b>") == "https://a.example/&quot;&gt;&lt;b&gt;"
+    assert fmt_href("HTTP://a/\u{e9} b") == "HTTP://a/%C3%A9%20b"
+    assert fmt_href("mailto:a@b") == "mailto:a@b"
+    assert fmt_href("javascript:alert(1)") == "#"
+    assert fmt_href(" javascript:alert(1)") == "#"
+}
+
+test "a hyperlink goes on over a line break" {
+    let t = test_terminal(4, 4, "\x1b]8;;http://a\x1b\\ab\r\n\x1b[1mcd\r\n\x1b[0me\x1b]8;;\x1b\\\r\nf")
+    let link = "\x1b]8;;http://a\x1b\\"
+    assert fmt_text(t, FormatOptions { kind: .Vt }) == "${link}ab\r\n\x1b[0m\x1b[1mcd\x1b[0m\r\ne\r\n\x1b]8;;\x1b\\f"
+    let html = fmt_text(t, FormatOptions { kind: .Html })
+    assert html.contains(">ab\n</a><div style=\"display: inline;font-weight: bold;\"><a href=\"http://a\">cd</a></div>\n<a href=\"http://a\">e\n</a>f</div>")
+}
+
+test "in HTML the hyperlink is inside of the style" {
+    let t = test_terminal(4, 1, "\x1b[1m\x1b]8;;http://a\x1b\\x\x1b[3my")
+    let html = fmt_text(t, FormatOptions { kind: .Html })
+    assert html.contains("font-weight: bold;\"><a href=\"http://a\">x</a></div><div")
+    assert html.contains(">y</a></div></div>")
+}
+
+test "a selection past the end of the rows is clamped to the last row" {
+    let t = test_terminal(3, 2, "ab\r\ncd")
+    let sel = Selection { start: Point { row: 500, x: 0 }, end: Point { row: 900, x: 1 } }
+    assert fmt_text(t, FormatOptions { kind: .Plain, selection: .Some(sel) }) == "cd"
+}
+
+test "a selection whose start is after its end selects the same cells as the reverse" {
+    let t = test_terminal(3, 2, "ab\r\ncd")
+    let forward = Selection { start: Point { row: 0, x: 0 }, end: Point { row: 1, x: 0 } }
+    let backward = Selection { start: Point { row: 1, x: 0 }, end: Point { row: 0, x: 0 } }
+    assert fmt_text(t, FormatOptions { kind: .Plain, selection: .Some(forward) }) == "ab\nc"
+    assert fmt_text(t, FormatOptions { kind: .Plain, selection: .Some(backward) }) == "ab\nc"
+}
+
+test "an empty row inside of a wrapped line counts as its blanks" {
+    let joined = FormatOptions { unwrap: true }
+    let indented = test_terminal(20, 4, "b\r\n\t\tf")
+    indented.resize(10, 4)
+    assert fmt_text(indented, joined) == "b\n                f"
+    let wide = test_terminal(4, 4, "\x1b[3C\u{754c}H")
+    assert fmt_text(wide, joined) == "   \u{754c}H"
+    let erased = test_terminal(3, 4, "abcdefghi\x1b[2;3H\x1b[1K")
+    assert fmt_text(erased, joined) == "abc   ghi"
+    assert fmt_text(erased, FormatOptions { unwrap: true, kind: .Vt }) == "abc   ghi"
+    let middle = Selection { start: Point { row: 1, x: 1 }, end: Point { row: 2, x: 0 } }
+    assert fmt_text(erased, FormatOptions { unwrap: true, selection: .Some(middle) }) == "  g"
+    let rectangle = Selection { start: Point { row: 1, x: 0 }, end: Point { row: 2, x: 1 }, rectangle: true }
+    assert fmt_text(erased, FormatOptions { unwrap: true, selection: .Some(rectangle) }) == "\ngh"
+    // The blank after "a" ends its row and does not move behind the line break.
+    let gap = test_terminal(2, 4, "a\u{d624}\x1b[K\u{3060}x")
+    let all = Selection { start: Point { row: 0, x: 0 }, end: Point { row: 3, x: 1 }, rectangle: true }
+    assert fmt_text(gap, FormatOptions { unwrap: true, selection: .Some(all) }) == "a\n\u{3060}x"
+    let ended = test_terminal(3, 5, "abcdef\x1b[2;1H\x1b[2K\x1b[4;1Hx")
+    assert fmt_text(ended, joined) == "abc\n\nx"
+}
+
+test "a rectangle has a line for a row whose only selected cell is the one before a wrapped wide character" {
+    let t = test_terminal(3, 3, "ab\u{4e2d}cdef")
+    let last = Selection { start: Point { row: 0, x: 2 }, end: Point { row: 2, x: 2 }, rectangle: true }
+    assert fmt_text(t, FormatOptions { selection: .Some(last) }) == "\nc\nf"
+}
+
+test "an overwritten wide character leaves a blank before the text that replaced it" {
+    let t = Terminal.new(Config { cols: 3, rows: 1 })
+    test_feed(mut t, "ab界\rcd")
+    assert fmt_text(t, FormatOptions { unwrap: true }) == "ab cd"
+    t.resize(6, 1)
+    assert fmt_text(t, FormatOptions { unwrap: true }) == "ab cd"
+}
+
+test "a replay keeps a wrap that is pending after a backward tab, and a single shift" {
+    for (cols, input) in [(8u64, "abcdefgh\x1b[Z"), (20, "abcdefghijklmnopqrst\x1b[2Z"), (20, "\x1b[3g\x1b[5G\x1bH\x1b[Habcdefghijklmnopqrst\x1b[Z"), (8, "\x1b*0\x1bN"), (8, "\x1b+0\x1bO")] {
+        let t = test_terminal(cols, 2, input)
+        let back = test_terminal(cols, 2, fmt_vt(t, FORMAT_ALL))
+        assert back.cursor() == t.cursor()
+        test_feed(mut t, "q")
+        test_feed(mut back, "q")
+        assert test_screen(back) == test_screen(t)
+    }
+}
+
+test "a pending wrap left of the margins is kept, with and without their origin mode" {
+    let t = test_terminal(20, 3, "\x1b[?6h\x1b[1;20Ha\x1b[10Z\x1b7\x1b[?69h\x1b[4;9s\x1b8")
+    assert t.cursor().pending_wrap && t.cursor().x == 0
+    for extra in [FORMAT_ALL, FORMAT_CURSOR] { assert test_terminal(20, 3, fmt_vt(t, extra)).cursor() == t.cursor() }
+}
+
+test "a selection that begins on the blank that an overwritten wide character left has it" {
+    let t = Terminal.new(Config { cols: 3, rows: 1 })
+    test_feed(mut t, "ab界\rcd")
+    let last = Selection { start: Point { row: 0, x: 2 }, end: Point { row: 1, x: 1 } }
+    assert fmt_text(t, FormatOptions { unwrap: true, selection: .Some(last) }) == " cd"
+}
+
+test "a replay does not ask for the size that DECCOLM stands for" {
+    let t = test_terminal(132, 2, "\x1b[?40h")
+    t.write(std.bytes.of_str("\x1b[?3h"))
+    assert t.has_mode(MODE_132_COLUMNS) && t.has_mode(MODE_ALLOW_132_COLUMNS)
+    let back = test_terminal(100, 2, "")
+    back.write(std.bytes.of_str(fmt_vt(t, FORMAT_ALL)))
+    assert back.has_mode(MODE_ALLOW_132_COLUMNS)
+    assert sizes_asked(mut back) == ""
+}
+
+test "a replay keeps a pending wrap where the tab stop is gone" {
+    for input in ["abcdefghij\x1b[Z\x1b[g", "abcdefghij\x1b[Z\x1b[3g", "abcdefghij\x1b[Z\x1b[3g\x1b[4G\x1bH\x1b[10Gj\x1b[Z\x1b[g"] {
+        let t = test_terminal(10, 2, input)
+        assert t.cursor().pending_wrap
+        let back = fmt_replay(t)
+        assert back.cursor() == t.cursor()
+        for x in 0..10u64 { assert tab_stop_at(back, x) == tab_stop_at(t, x) }
+        test_feed(mut t, "X")
+        test_feed(mut back, "X")
+        assert test_screen(back) == test_screen(t)
+    }
+}
+
+test "a pending wrap before a wide character that wrapped does not end the line" {
+    let t = test_terminal(3, 2, "abc\x1b7\rab\x1b[31m界\x1b[0m\x1b8")
+    for unwrap in [true, false] {
+        let out = std.bytes.Bytes.new()
+        t.format(FormatOptions { kind: .Vt, extra: FORMAT_ALL, unwrap }, mut out)
+        let back = test_terminal(3, 2, std.text.from_utf8_lossy(out.view_of()))
+        assert back.cursor() == t.cursor()
+        assert test_screen(back) == test_screen(t)
+        assert back.style(back.cell(0, 1)) == t.style(t.cell(0, 1))
+        assert fmt_text(back, FormatOptions { unwrap: true }) == if unwrap { "ab界" } else { "ab\n界" }
+    }
+}
+
+test "a replay joins text that replaced a wrapped wide character" {
+    let t = Terminal.new(Config { cols: 3, rows: 1 })
+    test_feed(mut t, "ab界\rcd")
+    let out = std.bytes.Bytes.new()
+    t.format(FormatOptions { kind: .Vt, extra: FORMAT_ALL, unwrap: true }, mut out)
+    let back = Terminal.new(Config { cols: 3, rows: 1 })
+    test_feed(mut back, std.text.from_utf8_lossy(out.view_of()))
+    assert fmt_text(back, FormatOptions { unwrap: true }) == "ab cd"
+}
+
+test "the copy of a match that begins on the blank a wide character left has it" {
+    let t = Terminal.new(Config { cols: 3, rows: 1 })
+    test_feed(mut t, "ab界\rcd")
+    let s = stest_search(" cd")
+    s.update(t)
+    let _ = s.step(t, 10)
+    let .Some(m) = s.get(0) else { assert false; return }
+    let found = Selection { start: m.start, end: m.end }
+    assert fmt_text(t, FormatOptions { unwrap: true, selection: .Some(found) }) == " cd"
+}

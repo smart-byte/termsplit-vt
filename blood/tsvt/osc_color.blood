@@ -1,0 +1,331 @@
+/// OSC 4, 5, 10 through 19, 104 and 110 through 119 color requests, and OSC 21 Kitty color requests.
+namespace tsvt
+
+/// What an OSC color request addresses.
+@derive(Copy, Eq, Show)
+priv enum OscColorTarget {
+    /// A 256-color palette entry.
+    Palette(u8)
+    /// An ANSI special color, OSC 4 indices 256 through 260.
+    Special(ColorSpecial)
+    /// A dynamic color, addressed by its OSC number.
+    Dynamic(ColorDynamic)
+}
+
+/// One OSC color request, in the order it was sent.
+@derive(Copy, Eq, Show)
+priv enum OscColorRequest {
+    Set { target: OscColorTarget, color: Rgb }
+    Query(OscColorTarget)
+    Reset(OscColorTarget)
+    /// OSC 104 with no valid palette index.
+    ResetPalette
+    /// The special-color reset of OSC 105. The prefix grammar cannot reach OSC 105, so no
+    /// parsed command produces this request.
+    ResetSpecial
+}
+
+/// A Kitty OSC 21 color key: a palette index or a named key. Keys without a terminal
+/// effect are kept so that queries can echo them.
+@derive(Copy, Eq, Show)
+enum OscKittyColorKey {
+    Palette(u8)
+    Foreground
+    Background
+    SelectionForeground
+    SelectionBackground
+    Cursor
+    CursorText
+    VisualBell
+    SecondTransparentBackground
+}
+
+/// Appends the key as Kitty spells it: a decimal palette index or a lowercase name.
+fn OscKittyColorKey.write(key: OscKittyColorKey, mut out: std.bytes.Bytes) {
+    match key {
+        .Palette(n) => out.push_u64(n.to_u64())
+        .Foreground => out.push_str("foreground")
+        .Background => out.push_str("background")
+        .SelectionForeground => out.push_str("selection_foreground")
+        .SelectionBackground => out.push_str("selection_background")
+        .Cursor => out.push_str("cursor")
+        .CursorText => out.push_str("cursor_text")
+        .VisualBell => out.push_str("visual_bell")
+        .SecondTransparentBackground => out.push_str("second_transparent_background")
+    }
+}
+
+/// Whether terminal-owned state answers a query for this key: every palette entry and the
+/// foreground, background and cursor colors.
+fn OscKittyColorKey.answers_query(key: OscKittyColorKey) -> bool {
+    match key {
+        .Palette(_) => true
+        .Foreground => true
+        .Background => true
+        .Cursor => true
+        _ => false
+    }
+}
+
+/// One Kitty OSC 21 request, in the order it was sent.
+@derive(Copy, Eq, Show)
+priv enum OscKittyColorRequest {
+    Set { key: OscKittyColorKey, color: Rgb }
+    Query(OscKittyColorKey)
+    Reset(OscKittyColorKey)
+}
+
+/// The Kitty OSC 21 request limit; a further item invalidates the whole command.
+priv const OSC_KITTY_COLOR_MAX_REQUESTS: u64 = 526
+
+/// Offsets of the non-empty `;`-separated tokens of `body`, as `(start, end)` pairs.
+priv fn osc_token_spans(body: [u8]) -> Vec<(u64, u64)> {
+    let spans: Vec<(u64, u64)> = []
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < body.len() {
+        if body[i] == ';' {
+            if i > start { spans.push((start, i)) }
+            start = i + 1
+        }
+        i += 1
+    }
+    if body.len() > start { spans.push((start, body.len())) }
+    spans
+}
+
+/// Index of the first `b` in `s[from..to]`, or `to` when there is none.
+priv fn osc_find_in(s: [u8], from: u64, to: u64, b: u8) -> u64 {
+    let i = from
+    while i < to {
+        if s[i] == b { return i }
+        i += 1
+    }
+    to
+}
+
+/// Index of the first `b` at or after `from`, or `s.len()` when there is none.
+priv fn osc_find_byte(s: [u8], from: u64, b: u8) -> u64 {
+    osc_find_in(s, from, s.len(), b)
+}
+
+/// Parses a number of at most `limit` that consists of digits only.
+priv fn osc_decimal(value: [u8], limit: u64) -> Option<u64> {
+    if value.len() == 0 { return .None }
+    let result: u64 = 0
+    for c in value {
+        if c < '0' || c > '9' { return .None }
+        result = result * 10 + (c - '0').to_u64()
+        if result > limit { return .None }
+    }
+    .Some(result)
+}
+
+/// Maps an ANSI special-color ordinal, 0 through 4, to its target.
+priv fn osc_special_target(ordinal: u64) -> Option<OscColorTarget> {
+    if ordinal > 255 { return .None }
+    match color_special_from_ordinal(ordinal.to_u8()) {
+        .Some(s) => .Some(OscColorTarget.Special(s))
+        .None => .None
+    }
+}
+
+/// Target of an OSC 4 or 104 index (`palette`) or an OSC 5 index. OSC 4 indices 256 through
+/// 260 address the special colors; OSC 5 indices are special-color ordinals.
+priv fn osc_ansi_target(palette: bool, color: u64) -> Option<OscColorTarget> {
+    if palette {
+        if color <= 255 { return .Some(OscColorTarget.Palette(color.to_u8())) }
+        if color > 260 { return .None }
+        return osc_special_target(color - 256)
+    }
+    if color > 255 { return .None }
+    osc_special_target(color)
+}
+
+/// Requests of OSC 4 (`palette`) or OSC 5: `index;spec` pairs. A query spec is `?`. Parsing
+/// stops at the first pair that is malformed; earlier requests are kept.
+priv fn osc_ansi_get_set(body: [u8], palette: bool) -> Vec<OscColorRequest> {
+    let out: Vec<OscColorRequest> = []
+    let spans = osc_token_spans(body)
+    let i: u64 = 0
+    while i + 1 < spans.len() {
+        let (cs, ce) = spans[i]
+        let (ss, se) = spans[i + 1]
+        i += 2
+        let color: u64 = 0
+        if osc_decimal(body[cs..ce], 511) is .Some(c) {
+            color = c
+        } else {
+            return out
+        }
+        let target: OscColorTarget = OscColorTarget.Palette(0)
+        if osc_ansi_target(palette, color) is .Some(t) {
+            target = t
+        } else {
+            return out
+        }
+        if body[ss..se].eq(b"?") {
+            out.push(OscColorRequest.Query(target))
+        } else if color_parse(body[ss..se]) is .Some(c) {
+            out.push(OscColorRequest.Set { target: target, color: c })
+        } else {
+            return out
+        }
+    }
+    out
+}
+
+/// Requests of OSC 104: one reset per valid index. Without one, the whole palette is reset.
+priv fn osc_ansi_reset(body: [u8]) -> Vec<OscColorRequest> {
+    let out: Vec<OscColorRequest> = []
+    let spans = osc_token_spans(body)
+    let i: u64 = 0
+    while i < spans.len() {
+        let (s, e) = spans[i]
+        if osc_decimal(body[s..e], 511) is .Some(color) {
+            if osc_ansi_target(true, color) is .Some(target) {
+                out.push(OscColorRequest.Reset(target))
+            }
+        }
+        i += 1
+    }
+    if out.len() == 0 { out.push(OscColorRequest.ResetPalette) }
+    out
+}
+
+/// Requests of OSC 10 through 19. Each spec takes the next dynamic color in sequence, and
+/// the list stops at the first malformed spec or after the last dynamic color.
+priv fn osc_dynamic_get_set(number: u64, body: [u8]) -> Vec<OscColorRequest> {
+    let out: Vec<OscColorRequest> = []
+    let current: ColorDynamic = match color_dynamic_from_ordinal(number.to_u8()) {
+        .Some(d) => d
+        .None => return out
+    }
+    let spans = osc_token_spans(body)
+    let i: u64 = 0
+    while i < spans.len() {
+        let (s, e) = spans[i]
+        i += 1
+        if body[s..e].eq(b"?") {
+            out.push(OscColorRequest.Query(OscColorTarget.Dynamic(current)))
+        } else if color_parse(body[s..e]) is .Some(c) {
+            out.push(OscColorRequest.Set { target: OscColorTarget.Dynamic(current), color: c })
+        } else {
+            return out
+        }
+        if ColorDynamic.next(current) is .Some(n) {
+            current = n
+        } else {
+            return out
+        }
+    }
+    out
+}
+
+/// Requests of OSC 110 through 119 and OSC 112: a bare reset of the dynamic color, which is
+/// empty when the body has any token.
+priv fn osc_dynamic_reset(number: u64, body: [u8]) -> Vec<OscColorRequest> {
+    let out: Vec<OscColorRequest> = []
+    if osc_token_spans(body).len() > 0 { return out }
+    let ordinal: u64 = if number >= 110 { number - 100 } else { number }
+    if color_dynamic_from_ordinal(ordinal.to_u8()) is .Some(d) {
+        out.push(OscColorRequest.Reset(OscColorTarget.Dynamic(d)))
+    }
+    out
+}
+
+/// Whether `number` is one of the OSC color operations parsed by `osc_color_requests`.
+priv fn osc_is_color_number(number: u64) -> bool {
+    number == 4 || number == 5 || number == 104 || number == 112
+        || (number >= 10 && number <= 19) || (number >= 110 && number <= 119)
+}
+
+/// Requests of the color operation `number` for `body`, which may be empty.
+priv fn osc_color_requests(number: u64, body: [u8]) -> Vec<OscColorRequest> {
+    if number == 4 || number == 5 { return osc_ansi_get_set(body, number == 4) }
+    if number == 104 { return osc_ansi_reset(body) }
+    if number >= 10 && number <= 19 { return osc_dynamic_get_set(number, body) }
+    osc_dynamic_reset(number, body)
+}
+
+/// Kitty key name, or a decimal palette index.
+priv fn osc_kitty_key(value: [u8]) -> Option<OscKittyColorKey> {
+    if value.eq(b"foreground") { return .Some(OscKittyColorKey.Foreground) }
+    if value.eq(b"background") { return .Some(OscKittyColorKey.Background) }
+    if value.eq(b"selection_foreground") { return .Some(OscKittyColorKey.SelectionForeground) }
+    if value.eq(b"selection_background") { return .Some(OscKittyColorKey.SelectionBackground) }
+    if value.eq(b"cursor") { return .Some(OscKittyColorKey.Cursor) }
+    if value.eq(b"cursor_text") { return .Some(OscKittyColorKey.CursorText) }
+    if value.eq(b"visual_bell") { return .Some(OscKittyColorKey.VisualBell) }
+    if value.eq(b"second_transparent_background") {
+        return .Some(OscKittyColorKey.SecondTransparentBackground)
+    }
+    match osc_decimal(value, 255) {
+        .Some(n) => .Some(OscKittyColorKey.Palette(n.to_u8()))
+        .None => .None
+    }
+}
+
+/// One `key=value` item of OSC 21. An empty value resets the key, `?` queries it, and an
+/// unparsable color skips the item.
+priv fn osc_kitty_item(item: [u8]) -> Option<OscKittyColorRequest> {
+    let equals = osc_find_in(item, 0, item.len(), '=')
+    let key_bytes = item[0..equals]
+    let raw_start = equals
+    if equals < item.len() { raw_start = equals + 1 }
+    if key_bytes.len() == 0 { return .None }
+    let key = match osc_kitty_key(key_bytes) {
+        .Some(k) => k
+        .None => return .None
+    }
+    let raw = item[raw_start..item.len()]
+    let value_start: u64 = 0
+    while value_start < raw.len() && raw[value_start] == ' ' { value_start += 1 }
+    let value_end = raw.len()
+    while value_end > value_start && raw[value_end - 1] == ' ' { value_end -= 1 }
+    let value = raw[value_start..value_end]
+    if value.len() == 0 { return .Some(OscKittyColorRequest.Reset(key)) }
+    if value.eq(b"?") { return .Some(OscKittyColorRequest.Query(key)) }
+    if color_parse(value) is .Some(c) {
+        return .Some(OscKittyColorRequest.Set { key: key, color: c })
+    }
+    .None
+}
+
+/// Requests of OSC 21, split at every `;`. Empty and unknown items are skipped. The command
+/// is invalid, `None`, when a further item follows the request limit.
+priv fn osc_kitty_color_requests(data: [u8]) -> Option<Vec<OscKittyColorRequest>> {
+    let out: Vec<OscKittyColorRequest> = []
+    let start: u64 = 0
+    let more = true
+    while more {
+        if out.len() >= OSC_KITTY_COLOR_MAX_REQUESTS { return .None }
+        let end = osc_find_byte(data, start, ';')
+        if osc_kitty_item(data[start..end]) is .Some(r) { out.push(r) }
+        if end == data.len() {
+            more = false
+        } else {
+            start = end + 1
+        }
+    }
+    .Some(out)
+}
+
+/// Parses an OSC 4, 5, 10 through 19, 104, 112 or 110 through 119 command. `body` is empty for
+/// the bare form. A bare OSC 104 or OSC 112 resets the palette or the cursor color.
+priv fn osc_color_command(number: u64, body: [u8], end: StringEnd) -> OscCommand {
+    if number == 104 && body.len() == 0 { return OscCommand.ColorReset(OscColorReset.Palette) }
+    if number == 112 && body.len() == 0 { return OscCommand.ColorReset(OscColorReset.DynamicCursor) }
+    if osc_is_color_number(number) {
+        return OscCommand.ColorOperation { requests: osc_color_requests(number, body), end: end }
+    }
+    OscCommand.None
+}
+
+/// Parses an OSC 21 body into a Kitty color command.
+priv fn osc_kitty_color_command(body: [u8], end: StringEnd) -> OscCommand {
+    match osc_kitty_color_requests(body) {
+        .Some(requests) => OscCommand.KittyColor { requests: requests, end: end }
+        .None => OscCommand.None
+    }
+}

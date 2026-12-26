@@ -1,0 +1,62 @@
+/// Translated from Ghostty terminal/search/terminal.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "search/terminal: starts feed required and runs to complete" {
+    let t = terminal(10, 2)
+    feed(mut t, "Fizz\r\nBuzz\r\nFizz\r\nBang")
+    let s = search_new("Fizz")
+    search_all(mut s, t)
+    assert s.count() == 2
+}
+
+test "search/terminal: viewport matches are cached until the next feed" {
+    let t = terminal(10, 10)
+    feed(mut t, "Fizz\r\nBuzz\r\nFizz\r\nBang")
+    let s = search_new("Fizz")
+    search_all(mut s, t)
+    assert s.count() == 2
+    assert s.count() == 2
+    feed(mut t, "\r\nFizz")
+    search_all(mut s, t)
+    assert s.count() == 3
+}
+
+test "search/terminal: select after active screen removal" {
+    let t = terminal(20, 2)
+    feed(mut t, "\x1b[?1049h")
+    let s = search_new("needle")
+    s.update(t)
+    feed(mut t, "\x1b[?1049l")
+    s.update(t)
+    assert s.count() == 0
+    assert !s.select_next()
+    assert s.selected() is .None
+}
+
+test "search/terminal: no matches selects nothing" {
+    let t = terminal(10, 2)
+    let s = search_new("Fizz")
+    search_all(mut s, t)
+    assert !s.select_next()
+    assert !s.select_previous()
+}
+
+test "search/terminal: feed after complete discovers prepended snapshot history" {
+    let source = terminal_with(10, 2, 10000)
+    feed(mut source, times("needle\r\n", 300))
+    let saved = std.bytes.Bytes.new()
+    source.snapshot(mut saved)
+    let t = terminal_with(10, 2, 10000)
+    assert t.restore(saved.view_of()) is .Ok(_)
+    let fresh = search_new("needle")
+    search_all(mut fresh, t)
+    assert fresh.count() == 300
+}
+
+test "search/terminal: needle folds the capital Z like the other capitals" {
+    let t = terminal(10, 2)
+    feed(mut t, "ZEBRA")
+    let s = search_new("zebra")
+    search_all(mut s, t)
+    assert s.count() == 1
+}

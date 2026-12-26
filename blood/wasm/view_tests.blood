@@ -1,0 +1,373 @@
+/// Tests of rows as cells for the GPU, with a page that answers every request.
+namespace tsvt_wasm
+
+/// A canvas and what its page knows. Requests are answered with tiles numbered from 1 on.
+priv struct Canvas {
+    v: View
+    tiles: Tiles
+    row: tsvt.Row
+    scalars: buf<u32>
+    picture: Vec<u32>
+    /// The buffer on the GPU, as `packed` filled it.
+    cells: buf<u32>
+    flags: Vec<u32>
+    first: u64 = 0
+    packed: Vec<u32>
+    /// Kind and first scalar of every request since the canvas was made.
+    asked: Vec<(u32, u32)>
+    /// Colors get different greys.
+    greys: bool = false
+    drawn: u32 = 0
+    /// Kind, first scalar, flags and color of each tile that was drawn.
+    drawings: Vec<(u32, u32, u32, u32)>
+}
+
+priv const TEST_KEY: [u8; 16] = [7u8; 16]
+/// The page has no tile for this character.
+priv const TEST_NEVER: u32 = 0x2603
+
+priv fn canvas_new() -> Canvas {
+    let key = std.crypto.SipKey.from_bytes(TEST_KEY)
+    let picture = [0u32; 11]
+    let c = Canvas { v: view_new(), tiles: tiles_new(key), row: tsvt.Row.new(), scalars: std.buf.new<u32>(), picture: [], cells: std.buf.new<u32>(), flags: [], packed: [], asked: [], drawings: [] }
+    for word in picture { c.picture.push(word) }
+    c.picture[VIEW_FONT] = 1
+    let width = std.f64.to_bits(8.0)
+    c.picture[VIEW_WIDTH] = (width & 0xFFFF_FFFF).to_u32()
+    c.picture[VIEW_WIDTH + 1] = (width >> 32).to_u32()
+    c.picture[VIEW_UNPAINTED] = 0x101010
+    c.picture[VIEW_BASE] = NO_COLOR
+    c.picture[VIEW_SELECTED_TEXT] = 0xAAAAAA
+    c.picture[VIEW_SELECTED] = 0xBBBBBB
+    c
+}
+
+/// Shows `b`, scrolled up by `scrolled` rows.
+priv fn canvas_show(mut c: Canvas, mut b: Browser, scrolled: u32) {
+    let _ = browser_update(mut b)
+    let (cols, rows) = (b.t.cols(), b.t.rows())
+    c.picture[VIEW_ROWS] = rows.to_u32()
+    c.picture[VIEW_SCROLLED] = scrolled
+    if c.cells.len() != rows * cols * GPU_WORDS {
+        c.cells = std.buf.filled<u32>(rows * cols * GPU_WORDS, 0)
+        c.picture[VIEW_ALL] = 1
+    }
+    let words = OUT_ROWS + rows * 2 + rows * cols * GPU_WORDS
+    let out = std.buf.filled<u32>(words, 0xDEAD)
+    let key = std.crypto.SipKey.from_bytes(TEST_KEY)
+    let rounds: u64 = 0
+    while true {
+        assert view_pack(mut c.v, mut b, mut c.tiles, mut c.row, mut c.scalars, key, c.picture[0..c.picture.len()], mut std.buf.slice_mut(mut out, 0, words))
+        if out.get(OUT_REQUESTS) == 0 { break }
+        assert out.get(OUT_PACKED) == 0 && out.get(OUT_REQUESTS).to_u64() == c.tiles.requests.len()
+        canvas_answer(mut c)
+        rounds += 1
+        assert rounds < 10
+    }
+    c.first = out.get(OUT_FIRST).to_u64()
+    c.packed = []
+    c.flags = []
+    for y in 0..rows { c.flags.push(out.get(OUT_ROWS + y)) }
+    for i in 0..out.get(OUT_PACKED).to_u64() {
+        let place = out.get(OUT_ROWS + rows + i)
+        c.packed.push(place)
+        for w in 0..cols * GPU_WORDS { c.cells.set(place.to_u64() * cols * GPU_WORDS + w, out.get(OUT_ROWS + rows * 2 + i * cols * GPU_WORDS + w)) }
+    }
+    c.picture[VIEW_ALL] = 0
+    b.frame.drawn()
+}
+
+priv fn canvas_answer(mut c: Canvas) {
+    let (at, request) = (0u64, 0u64)
+    while at < c.tiles.requests.len() {
+        let (kind, first) = (c.tiles.requests.get(at), c.tiles.requests.get(at + 1))
+        c.asked.push((kind, first))
+        if kind == ASK_GREY {
+            tiles_answer(mut c.tiles, request, if c.greys { c.tiles.requests.get(at + 4) & 0xC0C0C0 } else { 0x808080 }, TILE_NONE)
+        } else if first == TEST_NEVER {
+            tiles_answer(mut c.tiles, request, ANSWER_NEVER, TILE_NONE)
+        } else if (kind == DRAW_MASK && first != 0x2588 && first != 32) || (kind == DRAW_TINT && first == 0x1F600) {
+            tiles_answer(mut c.tiles, request, ANSWER_OTHER_KIND, TILE_NONE)
+        } else {
+            c.drawn += 1
+            c.drawings.push((kind, first, c.tiles.requests.get(at + 2), c.tiles.requests.get(at + 4)))
+            let paint = (1u64 << GPU_PAGE_SHIFT.to_u64()) | (if kind == DRAW_COLOR { 0u64 } else { GPU_TINT.to_u64() << 32 })
+            tiles_answer(mut c.tiles, request, ANSWER_DRAWN, Tile { place: c.drawn.to_u64() | (0x10_0008u64 << 32), paint })
+        }
+        at += REQUEST_WORDS + c.tiles.requests.get(at + 8).to_u64()
+        request += 1
+    }
+}
+
+/// Word `word` of the cell in row `y` of the picture.
+priv fn canvas_cell(c: Canvas, y: u64, x: u64, word: u64) -> u32 {
+    let rows = c.picture[VIEW_ROWS].to_u64()
+    let cols = c.cells.len() / GPU_WORDS / rows
+    c.cells.get((((c.first + y) % rows) * cols + x) * GPU_WORDS + word)
+}
+
+/// Lays `kind` over columns `from` to `end` of row `y`.
+priv fn canvas_over(mut c: Canvas, y: u32, from: u32, end: u32, kind: u32) { for word in [y, from, end, kind] { c.picture.push(word) } }
+
+priv fn canvas_clear(mut c: Canvas) { while c.picture.len() > VIEW_OVER { let _ = c.picture.try_pop() } }
+
+test "a cell has its tile, its colors and its width" {
+    let b = browser_of(6, 2, "\x1b[38;2;1;2;3;48;2;4;5;6mA\x1b[0;5m漢\x1b[0;7mx")
+    let c = canvas_new()
+    canvas_show(mut c, mut b, 0)
+    assert canvas_cell(c, 0, 0, 1) == 0x10_0008
+    assert canvas_cell(c, 0, 0, 2) == 0x040506 | (1 << GPU_CELLS_SHIFT) | (1 << GPU_PAGE_SHIFT)
+    assert canvas_cell(c, 0, 0, 3) == 0x010203 | GPU_TINT
+    // The default background is not painted.
+    assert canvas_cell(c, 0, 1, 2) == 1 << GPU_PAGE_SHIFT
+    assert canvas_cell(c, 0, 1, 3) == 0xFFFFFF | GPU_TINT | GPU_BLINK
+    for word in 0..GPU_WORDS { assert canvas_cell(c, 0, 2, word) == 0 }
+    assert canvas_cell(c, 0, 3, 2) & 0x3FF_FFFF == 0xFFFFFF | (1 << GPU_CELLS_SHIFT)
+    assert canvas_cell(c, 0, 3, 3) == 0x101010 | GPU_TINT
+    assert canvas_cell(c, 0, 4, 1) == 0
+    assert c.flags[0] == ROW_BLINK && c.flags[1] == 0
+}
+
+test "the background under a wide character is two cells wide" {
+    let b = browser_of(6, 1, "\x1b[41m漢")
+    let c = canvas_new()
+    canvas_show(mut c, mut b, 0)
+    assert (canvas_cell(c, 0, 0, 2) >> GPU_CELLS_SHIFT) & 3 == 2
+    assert canvas_cell(c, 0, 1, 2) == 0
+}
+
+test "each tile is asked for once, whatever its color" {
+    let b = browser_of(20, 3, "\x1b[31maaa\x1b[32maaa\r\n\x1b[33ma\u{2588}\x1b[34m\u{2588}\u{1F600}\x1b[35m\u{1F600}")
+    let c = canvas_new()
+    canvas_show(mut c, mut b, 0)
+    let count = (0u64, 0u64, 0u64)
+    for ask in c.asked {
+        if ask.0 == DRAW_TINT && ask.1 == 'a' { count.0 += 1 }
+        if ask.0 == DRAW_MASK && ask.1 == 0x2588 { count.1 += 1 }
+        if ask.0 == DRAW_COLOR && ask.1 == 0x1F600 { count.2 += 1 }
+    }
+    // Emoji have their own colors, but the page is not told that they don't depend on the text's.
+    assert count.0 == 1 && count.1 == 1 && count.2 == 2
+    let asked = c.asked.len()
+    c.picture[VIEW_ALL] = 1
+    canvas_show(mut c, mut b, 0)
+    assert c.asked.len() == asked && c.packed.len() == 3
+}
+
+test "rows that did not change stay where they are when the terminal scrolls" {
+    let b = browser_of(10, 5, "one\r\ntwo\r\nthree\r\nfour\r\nfive")
+    let c = canvas_new()
+    canvas_show(mut c, mut b, 0)
+    canvas_show(mut c, mut b, 0)
+    assert c.packed.len() == 0
+    browser_write(mut b, b"\r\nsix")
+    canvas_show(mut c, mut b, 0)
+    assert c.packed.len() == 1 && c.first == 1
+    browser_write(mut b, b"\r\nseven\r\neight")
+    canvas_show(mut c, mut b, 0)
+    assert c.packed.len() == 2 && c.first == 3
+    canvas_same(mut c, mut b, 0)
+}
+
+test "scrolling back only packs the rows that come into view" {
+    let b = browser_of(10, 5, "")
+    for _ in 0..30 { browser_write(mut b, b"\r\nline") }
+    let c = canvas_new()
+    canvas_show(mut c, mut b, 0)
+    canvas_show(mut c, mut b, 2)
+    assert c.packed.len() == 2
+    canvas_show(mut c, mut b, 4)
+    canvas_show(mut c, mut b, 3)
+    assert c.packed.len() == 1
+    canvas_same(mut c, mut b, 3)
+    // Colors of history are resolved while it is packed.
+    browser_write(mut b, b"\x1b]10;#123456\x07")
+    canvas_show(mut c, mut b, 3)
+    assert c.packed.len() == 5
+    canvas_same(mut c, mut b, 3)
+}
+
+test "selection and links only pack the rows they cover" {
+    let b = browser_of(10, 4, "abcdefgh\r\n\x1b[7mabcdefgh\x1b[0m\r\n\x1b]8;;http://a\x1b\\link\x1b]8;;\x1b\\\r\nd")
+    let c = canvas_new()
+    canvas_show(mut c, mut b, 0)
+    let tile = canvas_cell(c, 1, 3, 0)
+    canvas_over(mut c, 1, 2, 5, OVER_SELECTED)
+    canvas_show(mut c, mut b, 0)
+    assert c.packed.len() == 1
+    assert canvas_cell(c, 1, 1, 2) & 0xFFFFFF == 0xFFFFFF
+    assert canvas_cell(c, 1, 2, 2) & 0xFFFFFF == 0xBBBBBB && canvas_cell(c, 1, 2, 3) & 0xFFFFFF == 0xAAAAAA
+    assert canvas_cell(c, 1, 4, 2) & 0xFFFFFF == 0xBBBBBB && canvas_cell(c, 1, 5, 2) & 0xFFFFFF == 0xFFFFFF
+    assert canvas_cell(c, 1, 3, 0) == tile
+    canvas_clear(mut c)
+    canvas_over(mut c, 0, 0, 2, OVER_LINK)
+    c.picture[VIEW_LINK] = 1
+    canvas_show(mut c, mut b, 0)
+    // The row that was selected, the one with the piece and the one with the link.
+    assert c.packed.len() == 3
+    let (a, l) = (c.asked.len(), canvas_cell(c, 2, 0, 0))
+    canvas_clear(mut c)
+    c.picture[VIEW_LINK] = 0
+    canvas_show(mut c, mut b, 0)
+    assert c.packed.len() == 2 && c.asked.len() == a && canvas_cell(c, 2, 0, 0) != l
+    canvas_same(mut c, mut b, 0)
+}
+
+test "a row with a character that has no tile has no cells" {
+    let b = browser_of(10, 3, "ok\r\na\u{2603}b\x1b]8;;http://a\x1b\\\x1b[5mlink")
+    let c = canvas_new()
+    canvas_show(mut c, mut b, 0)
+    assert c.flags[0] == 0 && c.flags[1] == ROW_NEVER | ROW_BLINK | ROW_LINK
+    for x in 0..10u64 { for word in 0..GPU_WORDS { assert canvas_cell(c, 1, x, word) == 0 } }
+}
+
+test "tiles of a page that is gone are drawn again" {
+    let b = browser_of(10, 2, "abc \u{e9}")
+    let c = canvas_new()
+    canvas_show(mut c, mut b, 0)
+    let (drawn, asked) = (c.drawn, c.asked.len())
+    tiles_drop(mut c.tiles, 2)
+    c.picture[VIEW_ALL] = 1
+    canvas_show(mut c, mut b, 0)
+    assert c.asked.len() == asked
+    tiles_drop(mut c.tiles, 1)
+    c.picture[VIEW_ALL] = 1
+    canvas_show(mut c, mut b, 0)
+    assert c.drawn == drawn * 2 && canvas_cell(c, 0, 0, 0) > drawn
+    c.picture[VIEW_ALL] = 1
+    canvas_show(mut c, mut b, 0)
+    assert c.drawn == drawn * 2
+}
+
+test "a picture that does not fit the terminal is refused" {
+    let b = browser_of(4, 2, "ab")
+    let _ = browser_update(mut b)
+    let c = canvas_new()
+    let key = std.crypto.SipKey.from_bytes(TEST_KEY)
+    let out = [0u32; 39]
+    for (rows, scrolled, words, fits) in [(2u32, 0u32, 39u64, true), (0, 0, 39, false), (3, 0, 39, false), (2, 1, 39, false), (2, 0, 38, false), (2, 0xFFFF_FFFF, 39, false)] {
+        c.picture[VIEW_ROWS] = rows
+        c.picture[VIEW_SCROLLED] = scrolled
+        assert view_pack(mut c.v, mut b, mut c.tiles, mut c.row, mut c.scalars, key, c.picture[0..c.picture.len()], mut out[0..words]) == fits
+    }
+    assert !view_pack(mut c.v, mut b, mut c.tiles, mut c.row, mut c.scalars, key, c.picture[0..VIEW_OVER - 1], mut out[0..39])
+}
+
+test "tables that are full are emptied with the next picture" {
+    let b = browser_of(4, 1, "ab")
+    let c = canvas_new()
+    canvas_show(mut c, mut b, 0)
+    let drawn = c.drawn
+    c.tiles.full = true
+    c.picture[VIEW_ALL] = 1
+    canvas_show(mut c, mut b, 0)
+    assert !c.tiles.full && c.drawn == drawn * 2
+}
+
+/// Whether the buffer shows the same as one that is filled from nothing.
+priv fn canvas_same(mut c: Canvas, mut b: Browser, scrolled: u32) {
+    let fresh = view_new()
+    std.mem.swap(mut fresh, mut c.v)
+    let (cells, first, flags) = (c.cells.clone(), c.first, c.flags.clone())
+    canvas_show(mut c, mut b, scrolled)
+    let rows = b.t.rows()
+    assert c.packed.len() == rows
+    for y in 0..rows {
+        assert flags[y] == c.flags[y]
+        let width = b.t.cols() * GPU_WORDS
+        let (old, new) = ((first + y) % rows * width, (c.first + y) % rows * width)
+        for w in 0..width { assert cells.get(old + w) == c.cells.get(new + w) }
+    }
+    std.mem.swap(mut fresh, mut c.v)
+    c.cells = move cells
+    c.first = first
+}
+
+test "packing only what changed gives the same as packing everything" {
+    let (seed, words) = (12345u64, ["a", "xyz ", "\u{6f22}", "e\u{301}", "\u{2588}", "\u{2603}", "\x1b[31m", "\x1b[44;5m", "\x1b[4;58;5;9m", "\x1b[7m", "\x1b[8m", "\x1b[m",
+        "\r\n", "\r\n\n\n", "\x1b[2;6r\x1b[6H\n\n", "\x1b[r", "\x1b[H", "\x1b[3;4H", "\x1b[K", "\x1b[2J", "\x1b[3L", "\x1b[2M", "\x1b]8;;http://a\x1b\\", "\x1b]8;;http://b\x1b\\", "\x1b]8;;\x1b\\",
+        "\x1b]4;1;#445566\x07", "\x1b]11;#001122\x07", "\x1b[?5h", "\x1b[?5l", "\x1b[?1049h", "\x1b[?1049l", "\x1b[3J", "\x1bc"])
+    let b = browser_of(17, 9, "")
+    let c = canvas_new()
+    let scrolled: u32 = 0
+    for turn in 0..1500u64 {
+        seed = test_next(seed)
+        for _ in 0..(seed >> 20) % 6 {
+            seed = test_next(seed)
+            browser_write(mut b, std.bytes.of_str(words[(seed >> 20) % words.len()]))
+        }
+        seed = test_next(seed)
+        if (seed >> 20) % 16 == 0 { browser_resize(mut b, 5 + (seed >> 30) % 20, 2 + (seed >> 40) % 10) }
+        canvas_clear(mut c)
+        for _ in 0..(seed >> 24) % 3 {
+            seed = test_next(seed)
+            canvas_over(mut c, ((seed >> 20) % 12).to_u32(), ((seed >> 30) % 17).to_u32(), ((seed >> 36) % 25).to_u32(), ((seed >> 44) % 2).to_u32())
+        }
+        c.picture[VIEW_LINK] = ((seed >> 50) % 3).to_u32()
+        let _ = browser_update(mut b)
+        if (seed >> 54) % 3 == 0 { scrolled = ((seed >> 16) & 7).to_u32() }
+        scrolled = std.num.min(scrolled, b.t.scrollback_rows().to_u32())
+        canvas_show(mut c, mut b, scrolled)
+        canvas_same(mut c, mut b, scrolled)
+    }
+}
+
+@overflow(wrap)
+priv fn test_next(seed: u64) -> u64 { (seed ^ (seed >> 27)) * 0x9E37_79B9_7F4A_7C15 + 0x1234_5679 }
+
+test "a grey that was asked before the rule was known is not the grey of a class" {
+    let t = tiles_new(std.crypto.SipKey.from_bytes(TEST_KEY))
+    tiles_begin(mut t)
+    // As a color 0x000002 is black, as a class it is a quarter of the light.
+    for color in [0xFFFFFFu32, 0x000002] { assert tiles_grey(mut t, 1, color) == GREY_LATER }
+    tiles_answer(mut t, 0, 0xEEEEEE, TILE_NONE)
+    tiles_rule(mut t, 2)
+    tiles_answer(mut t, 1, 0x111111, TILE_NONE)
+    assert tiles_grey(mut t, 1, 0xBCBCBC) == GREY_LATER
+}
+
+test "each cell has the tile of its own character, look and grey" {
+    let seed: u64 = 99
+    let c = canvas_new()
+    c.greys = true
+    // More tiles than `Tiles.recent` has slots, and each screen twice, so that slots change hands.
+    for turn in 0..24u64 {
+        if turn % 12 == 0 { seed = 99 }
+        let b = browser_of(40, 25, "")
+        let expected: Vec<(u32, u32, u32, u32)> = []
+        for y in 0..25u64 {
+            browser_write(mut b, std.bytes.of_str("\x1b[${y + 1}H"))
+            for _ in 0..40 {
+                seed = test_next(seed)
+                let pick = (seed >> 20) % 4
+                let place = ((seed >> 24) % 26).to_u32()
+                let char = match pick { 0 => 0x61u32 + place, 1 => 0x430 + place, 2 => 0x2588, _ => 0x2500 + place }
+                let (red, green) = (((seed >> 32) & 0xFF).to_u32(), ((seed >> 40) & 0xFF).to_u32())
+                let (bold, italic) = ((seed >> 48) & 1 != 0, (seed >> 49) & 1 != 0)
+                browser_write(mut b, std.bytes.of_str("\x1b[0;38;2;${red};${green};64m"))
+                if bold { browser_write(mut b, b"\x1b[1m") }
+                if italic { browser_write(mut b, b"\x1b[3m") }
+                browser_write(mut b, std.bytes.of_str(std.text.from_scalar(char)))
+                let flags = (if bold { FLAG_BOLD } else { 0 }) | (if italic { FLAG_ITALIC } else { 0 })
+                let grey = ((red << 16) | (green << 8) | 64) & 0xC0C0C0
+                expected.push(if char == 0x2588 { (DRAW_MASK, char, flags, 0) } else { (DRAW_TINT, char, flags, grey) })
+            }
+        }
+        c.picture[VIEW_ALL] = 1
+        canvas_show(mut c, mut b, 0)
+        for i in 0..expected.len() {
+            let found = c.drawings[(canvas_cell(c, i / 40, i % 40, 0) - 1).to_u64()]
+            assert found.0 == expected[i].0 && found.1 == expected[i].1 && found.2 == expected[i].2 && found.3 == expected[i].3
+        }
+    }
+    assert c.drawn.to_u64() > RECENT
+}
+
+test "looks that differ only in their color have numbers of their own" {
+    let t = tiles_new(std.crypto.SipKey.from_bytes(TEST_KEY))
+    tiles_begin(mut t)
+    for color in 0..(2 * RECENT).to_u32() {
+        let number = tiles_look(mut t, Look { font: 1, kind: DRAW_COLOR, flags: 0, color, underline: NO_COLOR, hover: 0 })
+        assert t.looks.get(number.to_u64()).color == color
+    }
+}

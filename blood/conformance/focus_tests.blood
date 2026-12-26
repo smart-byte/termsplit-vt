@@ -1,0 +1,14 @@
+/// Translated from Ghostty terminal/focus.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "focus: encode focus gained" {
+    let out = std.bytes.Bytes.new()
+    tsvt.focus_encode(true, mut out)
+    assert input_is(out, b"\x1b[I")
+}
+
+test "focus: encode focus lost" {
+    let out = std.bytes.Bytes.new()
+    tsvt.focus_encode(false, mut out)
+    assert input_is(out, b"\x1b[O")
+}

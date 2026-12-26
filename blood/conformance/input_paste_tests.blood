@@ -1,0 +1,48 @@
+/// Translated from Ghostty input/paste.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "input/paste: encodeWriter bracketed" {
+    assert input_is(input_paste_encoded(b"hel\x1blo\nworld", true), b"\x1b[200~hel lo\nworld\x1b[201~")
+}
+
+test "input/paste: encodeWriter unbracketed" {
+    assert input_is(input_paste_encoded(b"hel\x00lo\r\nworld", false), b"hel lo\r\rworld")
+}
+
+test "input/paste: encodeWriter empty" {
+    assert input_is(input_paste_encoded(b"", true), b"\x1b[200~\x1b[201~")
+    assert input_is(input_paste_encoded(b"", false), b"")
+}
+
+/// The writer's staging buffer is left out: the data is checked as one call.
+test "input/paste: encodeWriter chunks through a small writer buffer" {
+    assert input_is(input_paste_encoded(b"line one\nline\x1btwo\nline three\n", true), b"\x1b[200~line one\nline two\nline three\n\x1b[201~")
+}
+
+test "input/paste: encode bracketed" {
+    assert input_is(input_paste_encoded(b"hello", true), b"\x1b[200~hello\x1b[201~")
+}
+
+test "input/paste: encode unbracketed no newlines" {
+    assert input_is(input_paste_encoded(b"hello", false), b"hello")
+}
+
+test "input/paste: encode unbracketed newlines" {
+    assert input_is(input_paste_encoded(b"hello\nworld", false), b"hello\rworld")
+}
+
+test "input/paste: encode unbracketed windows-stye newline" {
+    assert input_is(input_paste_encoded(b"hello\r\nworld", false), b"hello\r\rworld")
+}
+
+test "input/paste: encode strip unsafe bytes mutable bracketed" {
+    assert input_is(input_paste_encoded(b"hel\x1blo\x00world", true), b"\x1b[200~hel lo world\x1b[201~")
+}
+
+test "input/paste: encode strip unsafe bytes mutable unbracketed" {
+    assert input_is(input_paste_encoded(b"hel\x03lo", false), b"hel lo")
+}
+
+test "input/paste: encode strip multiple unsafe bytes" {
+    assert input_is(input_paste_encoded(b"\x00\x08\x7f", true), b"\x1b[200~   \x1b[201~")
+}

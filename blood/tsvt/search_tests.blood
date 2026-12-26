@@ -1,0 +1,487 @@
+/// Tests of finding text in the screen and the scrollback.
+namespace tsvt
+
+/// A search for the text `needle`.
+priv fn stest_search(needle: str) -> Search {
+    let bytes = std.bytes.of_str(needle)
+    Search.new(bytes.view_of())
+}
+
+/// Start row, start column, end row and end column of match `i`; all zero when there is none.
+priv fn stest_at(s: Search, i: u64) -> (u64, u64, u64, u64) {
+    match s.get(i) {
+        .Some(m) => (m.start.row, m.start.x, m.end.row, m.end.x)
+        .None => (0, 0, 0, 0)
+    }
+}
+
+/// Whether two searches hold the same matches in the same order.
+priv fn stest_same(a: Search, b: Search) -> bool {
+    if a.count() != b.count() { return false }
+    for i in 0..a.count() {
+        let x = a.get(i)
+        let y = b.get(i)
+        if !(x is .Some(p) && y is .Some(q) && p == q) { return false }
+    }
+    true
+}
+
+/// Lets `step` run until no older rows are left.
+priv fn stest_drain(mut s: Search, t: Terminal, rows: u64) {
+    while !s.step(t, rows) {}
+}
+
+/// One step of a linear congruential generator, which keeps the random tests repeatable.
+@overflow(wrap)
+priv fn stest_next(seed: u64) -> u64 { seed * 6364136223846793005 + 1442695040888963407 }
+
+/// Appends one random piece of text: letters of both cases, a space, a wide character, a cluster or a
+/// line break.
+priv fn stest_piece(mut out: std.bytes.Bytes, pick: u64) {
+    match pick % 9 {
+        0 => out.push_str("a")
+        1 => out.push_str("b")
+        2 => out.push_str("A")
+        3 => out.push_str(" ")
+        4 => out.push_str("中")
+        5 => out.push_str("\r\n")
+        6 => out.push_bytes(b"e\xCC\x81")
+        7 => out.push_str("ab")
+        _ => out.push_str("\r\n\r\n")
+    }
+}
+
+test "a needle is found on the screen, first and last cell included" {
+    let t = test_terminal(10, 3, "hello world")
+    let s = stest_search("wor")
+    s.update(t)
+    assert s.count() == 1
+    assert stest_at(s, 0) == (0, 6, 0, 8)
+}
+
+test "matches ignore ASCII case" {
+    let t = test_terminal(20, 2, "Hello HELLO hello")
+    let s = stest_search("hello")
+    s.update(t)
+    assert s.count() == 3
+    assert stest_at(s, 1) == (0, 6, 0, 10)
+}
+
+test "a wrapped line joins without a separator" {
+    let t = test_terminal(4, 3, "abcdefgh")
+    let s = stest_search("defg")
+    s.update(t)
+    assert s.count() == 1
+    assert stest_at(s, 0) == (0, 3, 1, 2)
+}
+
+test "a line break in the needle matches the break between rows" {
+    let t = test_terminal(5, 3, "ab\r\ncd")
+    let s = stest_search("b\nc")
+    s.update(t)
+    assert s.count() == 1
+    assert stest_at(s, 0) == (0, 1, 1, 0)
+}
+
+test "a wide character matches at its first cell" {
+    let t = test_terminal(8, 2, "a中b")
+    let s = stest_search("中b")
+    s.update(t)
+    assert s.count() == 1
+    assert stest_at(s, 0) == (0, 1, 0, 3)
+}
+
+test "a cluster matches as one cell" {
+    let t = test_terminal(8, 2, "e\u{301}x")
+    let s = stest_search("e\u{301}x")
+    s.update(t)
+    assert s.count() == 1
+    assert stest_at(s, 0) == (0, 0, 0, 1)
+}
+
+test "overlapping matches are all found" {
+    let t = test_terminal(8, 2, "aaaa")
+    let s = stest_search("aa")
+    s.update(t)
+    assert s.count() == 3
+    assert stest_at(s, 2) == (0, 2, 0, 3)
+}
+
+test "an empty needle has no matches" {
+    let t = test_terminal(8, 2, "aaaa")
+    let s = stest_search("")
+    s.update(t)
+    assert s.count() == 0
+    assert !(s.select_next())
+}
+
+test "selection walks toward older matches and wraps around" {
+    let t = test_terminal(8, 2, "a a a")
+    let s = stest_search("a")
+    s.update(t)
+    assert s.count() == 3
+    assert s.select_next()
+    assert stest_selected(s) == 2
+    assert s.select_next()
+    assert stest_selected(s) == 1
+    assert s.select_next()
+    assert stest_selected(s) == 0
+    assert s.select_next()
+    assert stest_selected(s) == 2
+    assert s.select_previous()
+    assert stest_selected(s) == 0
+}
+
+/// Oldest-first index of the selected match, or 99 when nothing is selected.
+priv fn stest_selected(s: Search) -> u64 {
+    let m = s.selected() ?? return 99
+    for i in 0..s.count() {
+        if s.get(i) is .Some(c) && c == m { return i }
+    }
+    99
+}
+
+test "the selected match stays selected when matches are added around it" {
+    let t = test_terminal(8, 2, "a a")
+    let s = stest_search("a")
+    s.update(t)
+    assert s.select_previous()
+    assert stest_selected(s) == 0
+    test_feed(mut t, "\r\na a")
+    s.update(t)
+    assert s.count() == 4
+    assert stest_selected(s) == 0
+}
+
+test "matches in the scrollback come with step" {
+    let t = Terminal.new(Config { cols: 3, rows: 2, scrollback_rows: 10 })
+    test_feed(mut t, "ab\r\ncd\r\nef\r\ngh\r\nij")
+    let s = stest_search("ef")
+    s.update(t)
+    assert s.count() == 0
+    stest_drain(mut s, t, 1)
+    assert s.count() == 1
+    assert stest_at(s, 0) == (2, 0, 2, 1)
+}
+
+test "a match may span the scrollback and the screen" {
+    let t = Terminal.new(Config { cols: 2, rows: 1, scrollback_rows: 10 })
+    test_feed(mut t, "abcd")
+    let s = stest_search("bc")
+    s.update(t)
+    assert s.count() == 1
+    assert stest_at(s, 0) == (0, 1, 1, 0)
+}
+
+test "scrolled out matches are dropped once their rows are gone" {
+    let t = Terminal.new(Config { cols: 3, rows: 1, scrollback_rows: 1 })
+    test_feed(mut t, "xx\r\nyy\r\nzz")
+    let s = stest_search("x")
+    s.update(t)
+    stest_drain(mut s, t, 8)
+    assert s.count() == 0
+    let u = stest_search("y")
+    u.update(t)
+    stest_drain(mut u, t, 8)
+    assert u.count() == 2
+}
+
+test "a selected match is no longer selected once its row is gone, whether update or step comes first" {
+    for steps in [false, true] {
+        let t = Terminal.new(Config { cols: 3, rows: 1, scrollback_rows: 2 })
+        test_feed(mut t, "x\r\nx\r\nx")
+        let s = stest_search("x")
+        s.update(t)
+        stest_drain(mut s, t, 8)
+        assert s.select_previous()
+        assert stest_selected(s) == 0
+        test_feed(mut t, "\r\ny")
+        if steps { assert s.step(t, 8) } else { s.update(t) }
+        assert s.count() == 2
+        assert s.selected() is .None
+    }
+}
+
+test "step drops the matches that an update found on the screen once their rows are gone" {
+    let t = Terminal.new(Config { cols: 3, rows: 2, scrollback_rows: 1 })
+    test_feed(mut t, "x\r\nx")
+    let s = stest_search("x")
+    s.update(t)
+    assert s.count() == 2
+    test_feed(mut t, "\r\ny\r\ny")
+    assert s.step(t, 8)
+    assert s.count() == 1 && stest_at(s, 0) == (1, 0, 1, 0)
+    test_feed(mut t, "\r\ny")
+    assert s.step(t, 8)
+    assert s.count() == 0
+}
+
+test "a resize starts the search over" {
+    let t = test_terminal(10, 2, "ab ab")
+    let s = stest_search("ab")
+    s.update(t)
+    assert s.count() == 2
+    t.resize(3, 2)
+    s.update(t)
+    assert s.count() == 2
+    assert stest_at(s, 1) == (1, 0, 1, 1)
+}
+
+test "switching to the alternate screen shows the alternate rows" {
+    let t = test_terminal(10, 2, "primary")
+    let s = stest_search("prim")
+    s.update(t)
+    assert s.count() == 1
+    test_feed(mut t, "\x1b[?1049h")
+    s.update(t)
+    assert s.count() == 0
+    test_feed(mut t, "\x1b[?1049l")
+    s.update(t)
+    assert s.count() == 1
+}
+
+test "incremental search equals one search at the end" {
+    let seed: u64 = 7
+    for round in 0..40 {
+        let cols = 2 + seed % 6
+        seed = stest_next(seed)
+        let rows = 1 + seed % 4
+        seed = stest_next(seed)
+        let keep = 1 + seed % 30
+        seed = stest_next(seed)
+        let t = Terminal.new(Config { cols, rows, scrollback_rows: keep })
+        let s = stest_search(if round % 2 == 0 { "ab" } else { "a\nb" })
+        let bytes = std.bytes.Bytes.new()
+        for _step in 0..60 {
+            let pieces = 1 + seed % 6
+            seed = stest_next(seed)
+            for _p in 0..pieces {
+                stest_piece(mut bytes, seed)
+                seed = stest_next(seed)
+            }
+            test_feed(mut t, std.text.from_utf8_lossy(bytes.view_of()))
+            bytes.clear()
+            s.update(t)
+            if seed % 3 == 0 {
+                let _ = s.step(t, 1 + seed % 5)
+            }
+            seed = stest_next(seed)
+        }
+        let fresh = stest_search(if round % 2 == 0 { "ab" } else { "a\nb" })
+        fresh.update(t)
+        stest_drain(mut fresh, t, 1000)
+        s.update(t)
+        stest_drain(mut s, t, 1000)
+        assert stest_same(s, fresh)
+    }
+}
+
+/// Appends one random piece of text for the candidate scan test: letters of both cases, blanks, wide
+/// and combining characters, clusters, line breaks, styled runs, and cells that were skipped or erased.
+priv fn stest_text_piece(mut out: std.bytes.Bytes, pick: u64) {
+    match pick % 15 {
+        0 => out.push_str("a")
+        1 => out.push_str("b")
+        2 => out.push_str("A")
+        3 => out.push_str(" ")
+        4 => out.push_str("中")
+        5 => out.push_str("\r\n")
+        6 => out.push_bytes(b"e\xCC\x81")
+        7 => out.push_str("\x1b[1mab\x1b[0m")
+        8 => out.push_str("\x1b[31mBa\x1b[0m")
+        9 => out.push_str("a\x1b[2Cb")
+        10 => out.push_str("a\x1b[44m\x1b[K\x1b[0m\x1b[2Cb")
+        11 => out.push_str("ab  a\u{E4}b a")
+        12 => out.push_str("abab ab a  ba")
+        13 => out.push_str("\x1b[1Kb")
+        _ => out.push_str("ba")
+    }
+}
+
+/// The needle of the candidate scan test: plain, folded and with repeats.
+priv fn stest_plain_needle(pick: u64) -> str {
+    match pick % 15 {
+        7 => "abab"
+        8 => "a  b"
+        9 => "b  a"
+        10 => " ab"
+        11 => "ab a  ba"
+        12 => "babab ab a"
+        13 => "bab"
+        0 => "a"
+        1 => "AB"
+        2 => "b"
+        3 => "ab"
+        4 => "aBa"
+        5 => "a b"
+        6 => "B a"
+        _ => "e"
+    }
+}
+
+/// The needle folded the way `Search.new` folds it.
+priv fn stest_folded(text: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let src = std.bytes.of_str(text)
+    for i in 0..src.len() { out.push_byte(search_fold(src[i])) }
+    out
+}
+
+/// Whether two match lists hold the same matches in the same order.
+priv fn stest_lists_same(a: Vec<Match>, b: Vec<Match>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+test "the candidate scan finds the same matches as the full scan" {
+    let seed: u64 = 19
+    let found: u64 = 0
+    for round in 0..600 {
+        let cols = 2 + seed % (if round % 2 == 0 { 12u64 } else { 60u64 })
+        seed = stest_next(seed)
+        let rows = 1 + seed % 5
+        seed = stest_next(seed)
+        let keep = if round % 3 == 0 { 0 } else { 1 + seed % 60 }
+        seed = stest_next(seed)
+        let t = Terminal.new(Config { cols, rows, scrollback_rows: keep })
+        let bytes = std.bytes.Bytes.new()
+        for _p in 0..(40 + seed % 120) {
+            stest_text_piece(mut bytes, seed)
+            seed = stest_next(seed)
+        }
+        test_feed(mut t, std.text.from_utf8_lossy(bytes.view_of()))
+        let needle = stest_folded(stest_plain_needle(seed))
+        seed = stest_next(seed)
+        let first = t.first_row()
+        let end = first + t.scrollback_rows() + t.rows()
+        let full = search_scan_all(t, needle.view_of(), first, end)
+        let fast = search_scan_candidates(t, needle.view_of(), first, end)
+        assert stest_lists_same(full, fast)
+        if needle.len() > 3 { found += full.len() }
+        let from = first + seed % (end - first + 1)
+        seed = stest_next(seed)
+        let to = from + seed % 12
+        let part = search_scan_all(t, needle.view_of(), from, to)
+        let part_fast = search_scan_candidates(t, needle.view_of(), from, to)
+        assert stest_lists_same(part, part_fast)
+    }
+    // The long needles were in the text, too.
+    assert found > 100
+}
+
+test "a needle that starts with a blank starts at the blank next to the text" {
+    let t = test_terminal(5, 1, "a  b")
+    let s = stest_search(" b")
+    s.update(t)
+    assert s.count() == 1
+    assert stest_at(s, 0) == (0, 2, 0, 3)
+}
+
+test "a line break is placed on the last text cell before it, also after a blank row" {
+    let t = test_terminal(3, 4, "a\r\n \r\nb")
+    let s = stest_search("\n")
+    s.update(t)
+    assert s.count() == 3
+    assert stest_at(s, 0) == (0, 0, 0, 0)
+    assert stest_at(s, 1) == (0, 0, 0, 0)
+    assert stest_at(s, 2) == (2, 0, 2, 0)
+}
+
+test "a needle that ends in a blank matches up to the blank next to the text" {
+    let t = test_terminal(5, 1, "a  b")
+    let s = stest_search("a ")
+    s.update(t)
+    assert s.count() == 1
+    assert stest_at(s, 0) == (0, 0, 0, 1)
+}
+
+test "an empty row inside of a wrapped line is searched as its blanks" {
+    let t = test_terminal(3, 4, "abcdefghi\x1b[2;3H\x1b[1K")
+    let s = stest_search("c   g")
+    s.update(t)
+    assert s.count() == 1
+    assert s.get(0) == .Some(Match { start: Point { row: 0, x: 2 }, end: Point { row: 2, x: 0 } })
+    let indented = test_terminal(20, 4, "b\r\n\t\tf")
+    indented.resize(10, 4)
+    let far = stest_search("          f")
+    far.update(indented)
+    assert far.count() == 1
+    assert far.get(0) == .Some(Match { start: Point { row: 1, x: 6 }, end: Point { row: 2, x: 6 } })
+}
+
+test "a reset does not number the rows of either screen anew" {
+    for enter in ["", "\x1b[?1049h"] {
+        let t = test_terminal(5, 2, "${enter}1\r\n2\r\n3")
+        assert t.first_row() + t.scrollback_rows() == 1
+        test_feed(mut t, "\x1bc$enter")
+        assert t.first_row() + t.scrollback_rows() == 1
+    }
+}
+
+test "a search forgets the rows that a reset took away" {
+    for enter in ["", "\x1b[?1049h"] {
+        let t = test_terminal(5, 2, "${enter}x\r\nx\r\nx")
+        let s = Search.new(b"x")
+        s.update(t)
+        while !s.step(t, 1) {}
+        test_feed(mut t, "\x1bc${enter}x")
+        s.update(t)
+        while !s.step(t, 1) {}
+        assert s.count() == 1
+    }
+}
+
+test "a search sees the blank that an overwritten wide character left" {
+    let t = Terminal.new(Config { cols: 3, rows: 1 })
+    test_feed(mut t, "ab界\rcd")
+    for (needle, count) in [("abcd", 0u64), ("ab cd", 1)] {
+        let s = stest_search(needle)
+        s.update(t)
+        let _ = s.step(t, 10)
+        assert s.count() == count
+    }
+}
+
+test "a match that begins with the space before a wrapped wide character begins on that space" {
+    let t = test_terminal(4, 2, "ab 界")
+    let s = stest_search(" 界")
+    s.update(t)
+    let .Some(m) = s.get(0) else { assert false; return }
+    assert m.start == Point { row: 0, x: 2 }
+    assert m.end == Point { row: 1, x: 0 }
+}
+
+test "every one of several equal matches is selected in turn" {
+    let t = test_terminal(8, 1, "e\u{301}\u{301}b\u{301}")
+    let s = stest_search("\u{301}")
+    s.update(t)
+    assert s.count() == 3
+    let ends: u64 = 0
+    for i in 0..6u64 {
+        s.select_previous()
+        s.update(t)
+        if s.selected() is .Some(m) && m.start.x == 1 { ends = ends * 10 + i }
+    }
+    assert ends == 25
+    ends = 0
+    for i in 0..6u64 {
+        s.select_next()
+        if s.selected() is .Some(m) && m.start.x == 1 { ends = ends * 10 + i }
+    }
+    assert ends == 25
+}
+
+test "a match that is gone is not selected, also when an equal one stays" {
+    let t = test_terminal(8, 1, "e\u{301}\u{301}b\u{301}")
+    let s = stest_search("\u{301}")
+    s.update(t)
+    s.select_previous()
+    s.select_previous()
+    test_feed(mut t, "\re\u{301}")
+    s.update(t)
+    assert s.count() == 2
+    assert s.selected() is .None
+}

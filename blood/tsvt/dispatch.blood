@@ -1,0 +1,424 @@
+/// Escape and control sequence commands.
+namespace tsvt
+
+/// Intermediate and marker bytes as the parser packs them.
+priv const MARK_PRIVATE_DOLLAR: u32 = 0x3F24
+priv const MARK_GREATER_SPACE: u32 = 0x3E20
+
+/// A complete escape sequence that starts no string and no control sequence.
+priv fn esc_dispatch(mut t: Terminal, final: u8, marks: u32) {
+    if marks != 0 {
+        if marks == '#' && final == '8' {
+            screen_alignment(mut t)
+        } else if marks >= '(' && marks <= '+' {
+            let slot = marks - '('
+            match final {
+                'B' => charset_designate(mut t, slot, SET_ASCII)
+                'A' => charset_designate(mut t, slot, SET_BRITISH)
+                '0' => charset_designate(mut t, slot, SET_SPECIAL)
+                _ => {}
+            }
+        }
+        return
+    }
+    match final {
+        '7' => cursor_save(mut t)
+        '8' => cursor_restore(mut t)
+        '6' => back_index(mut t)
+        '9' => forward_index(mut t)
+        'D' => line_feed(mut t)
+        'E' => {
+            line_feed(mut t)
+            carriage_return(mut t)
+        }
+        'H' => tabs_edit(mut t, t.screen.x, true)
+        'M' => reverse_index(mut t)
+        'N' => charset_shift_once(mut t, 2)
+        'O' => charset_shift_once(mut t, 3)
+        'n' => charset_shift_left(mut t, 2)
+        'o' => charset_shift_left(mut t, 3)
+        '~' => charset_shift_right(mut t, 1)
+        '}' => charset_shift_right(mut t, 2)
+        '|' => charset_shift_right(mut t, 3)
+        'V' => protection_set(mut t, PROTECT_ISO)
+        'W' => protection_set(mut t, PROTECT_OFF)
+        'Z' => {
+            device_primary(t.host.conformance_level, t.host.features, mut t.replies)
+            replies_check(mut t)
+        }
+        '=' => t.modes |= MODE_KEYPAD
+        '>' => t.modes &= ~MODE_KEYPAD
+        'c' => {
+            let wide = t.has_mode(MODE_ALLOW_132_COLUMNS | MODE_132_COLUMNS)
+            terminal_reset(mut t)
+            if wide { event_push(mut t, .ResizeRequest { cols: 80, rows: 0 }) }
+            event_push(mut t, .Reset)
+        }
+        _ => {}
+    }
+}
+
+/// A complete control sequence. `marks` packs its private marker and intermediates, the parameters
+/// are the first `count` of the parser's.
+@overflow(wrap)
+priv fn csi_dispatch(mut t: Terminal, final: u8, marks: u32, count: u64, colons: u32) {
+    if final == 'm' && marks == 0 {
+        pen_apply(mut t.screen.pen, t.parser.params[0..count], colons)
+        pen_changed(mut t)
+        return
+    }
+    if marks != 0 {
+        csi_marked(mut t, final, marks, count, colons)
+        return
+    }
+    if colons != 0 { return }
+    match final {
+        'h' | 'l' => {
+            csi_modes(mut t, count, true, final == 'h')
+            return
+        }
+        't' => {
+            window_operation(mut t, count)
+            return
+        }
+        'u' | 'c' => {}
+        _ => if count > 2 { return }
+    }
+    let first: u64 = if count > 0 { t.parser.params[0].to_u64() } else { 0 }
+    let second: u64 = if count > 1 { t.parser.params[1].to_u64() } else { 0 }
+    csi_short(mut t, final, count, first, second)
+}
+
+/// A control sequence without markers and with at most two parameters, except that some that take
+/// none may have more.
+@overflow(wrap)
+priv fn csi_short(mut t: Terminal, final: u8, count: u64, first: u64, second: u64) {
+    match final {
+        'H' | 'f' => {
+            cursor_goto(mut t, first, second)
+            return
+        }
+        'h' | 'l' | 't' => {
+            t.parser.params[0] = first.to_u16()
+            t.parser.params[1] = second.to_u16()
+            csi_dispatch(mut t, final, 0, count, 0)
+            return
+        }
+        'r' => {
+            margins_vertical(mut t, first, second)
+            return
+        }
+        's' => {
+            if count == 0 && t.modes & MODE_SIDE_MARGINS == 0 {
+                cursor_save(mut t)
+            } else {
+                margins_horizontal(mut t, first, second)
+            }
+            return
+        }
+        'u' => {
+            cursor_restore(mut t)
+            return
+        }
+        'c' => {
+            device_primary(t.host.conformance_level, t.host.features, mut t.replies)
+            replies_check(mut t)
+            return
+        }
+        'n' => {
+            if count == 1 { report_status(mut t, first.to_u16(), false, 0) }
+            replies_check(mut t)
+            return
+        }
+        _ => {}
+    }
+    if count > 1 { return }
+    let one: u64 = if count == 0 { 1 } else { first }
+    match final {
+        'K' => if first <= 2 { erase_line(mut t, first, false) }
+        'J' => erase_display(mut t, first, false)
+        'A' | 'k' => cursor_up(mut t, one)
+        'B' => cursor_down(mut t, one)
+        'C' => cursor_right(mut t, one)
+        'D' | 'j' => cursor_left(mut t, one)
+        'E' => {
+            cursor_down(mut t, one)
+            carriage_return(mut t)
+        }
+        'F' => {
+            cursor_up(mut t, one)
+            carriage_return(mut t)
+        }
+        'G' | '`' => cursor_goto(mut t, cursor_row(t), one)
+        'd' => cursor_goto(mut t, one, cursor_col(t))
+        'a' => cursor_goto(mut t, cursor_row(t), cursor_col(t) + one)
+        'e' => cursor_goto(mut t, cursor_row(t) + one, cursor_col(t))
+        'X' => erase_chars(mut t, one, t.screen.protection == PROTECT_ISO)
+        'P' => delete_chars(mut t, one)
+        '@' => insert_blanks(mut t, std.num.max(one, 1))
+        'L' => insert_lines(mut t, one)
+        'M' => delete_lines(mut t, one)
+        'S' => scroll_up(mut t, one)
+        'T' => scroll_down(mut t, one)
+        'b' => print_repeat(mut t, one)
+        'I' => {
+            for _ in 0..one {
+                let x = t.screen.x
+                cursor_tab(mut t)
+                if t.screen.x == x { break }
+            }
+        }
+        'Z' => {
+            for _ in 0..one {
+                let x = t.screen.x
+                t.screen.x = tab_before(t, t.screen.x)
+                if t.screen.x == x { break }
+            }
+        }
+        'g' => {
+            if first == 0 { tabs_edit(mut t, t.screen.x, false) } else if first == 3 { tabs_clear(mut t) }
+        }
+        'W' => {
+            match first {
+                0 => tabs_edit(mut t, t.screen.x, true)
+                2 => tabs_edit(mut t, t.screen.x, false)
+                5 => tabs_clear(mut t)
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+/// ED.
+priv fn erase_display(mut t: Terminal, mode: u64, selective: bool) {
+    match mode {
+        0 => erase_below(mut t, selective)
+        1 => erase_above(mut t, selective)
+        2 => erase_screen(mut t, selective)
+        3 => {
+            if !t.alternate { history_clear(mut t.screen.history, t.rows) }
+            if t.extras.len() != 0 {
+                graphics_prune(mut t)
+                kgfx_free_unplaced(mut t.extras[0].graphics)
+            }
+        }
+        22 => scroll_clear(mut t)
+        _ => { return }
+    }
+    if mode >= 2 { cursors_clear(mut t) }
+}
+
+priv fn csi_modes(mut t: Terminal, count: u64, ansi: bool, on: bool) {
+    for i in 0..count {
+        let mode = mode_from_number(t.parser.params[i], ansi)
+        if mode != 0 { mode_set(mut t, mode, on) }
+    }
+}
+
+/// Control sequences with a private marker or intermediates.
+priv fn csi_marked(mut t: Terminal, final: u8, marks: u32, count: u64, colons: u32) {
+    if marks == MARK_GREATER_SPACE && final == 'q' {
+        cursors_command(mut t, count, colons)
+        return
+    }
+    if colons != 0 && !(marks == '>' && final == 'm') { return }
+    let first: u64 = if count == 0 { 0 } else { t.parser.params[0].to_u64() }
+    match marks {
+        '?' => csi_private(mut t, final, count, first)
+        '>' => csi_greater(mut t, final, count, first)
+        '<' => if final == 'u' { keyboard_pop(mut t, if count == 1 { first } else { 1 }) }
+        '=' => {
+            if final == 'u' {
+                keyboard_set(mut t, first, if count > 1 { t.parser.params[1] } else { 1 })
+            } else if final == 'c' {
+                device_tertiary(t.host.unit_id, mut t.replies)
+            }
+        }
+        ' ' => if final == 'q' && count <= 1 { cursor_style(mut t, first) }
+        '"' => {
+            if final == 'q' && count <= 1 {
+                if first == 1 { protection_set(mut t, PROTECT_DEC) } else if first == 0 || first == 2 { protection_set(mut t, PROTECT_OFF) }
+            }
+        }
+        '!' => if final == 'p' && count == 0 { terminal_soft_reset(mut t) }
+        '$' => {
+            if final == 'p' && count == 1 {
+                report_mode(mut t, t.parser.params[0], true)
+            } else if final == '}' && count == 1 && first <= 1 {
+                print_flag(mut t, PRINT_STATUS_LINE, first == 1)
+            } else {
+                area_command(mut t, final, count)
+            }
+        }
+        '\'' => {
+            if count <= 1 {
+                if final == '}' {
+                    insert_columns(mut t, std.num.max(first, 1))
+                } else if final == '~' {
+                    delete_columns(mut t, std.num.max(first, 1))
+                }
+            }
+        }
+        '*' => {
+            if final == 'x' {
+                t.rectangle_extent = first == 2
+            } else if final == '|' && first > 0 {
+                event_push(mut t, .ResizeRequest { cols: 0, rows: first })
+            }
+        }
+        MARK_PRIVATE_DOLLAR => if final == 'p' && count == 1 { report_mode(mut t, t.parser.params[0], false) }
+        _ => {}
+    }
+    replies_check(mut t)
+}
+
+/// `CSI ? ...`
+priv fn csi_private(mut t: Terminal, final: u8, count: u64, first: u64) {
+    match final {
+        'h' | 'l' => csi_modes(mut t, count, false, final == 'h')
+        'J' => if count <= 1 { erase_display(mut t, first, true) }
+        'K' => if count <= 1 && first <= 2 { erase_line(mut t, first, true) }
+        's' | 'r' => {
+            let mask: u64 = if count == 0 { MODE_SAVED_BY_DEFAULT } else { 0 }
+            for i in 0..count { mask |= mode_from_number(t.parser.params[i], false) }
+            if final == 's' { modes_save(mut t, mask) } else { modes_restore(mut t, mask) }
+        }
+        'n' => {
+            let value = t.parser.params[0]
+            if count == 1 { report_status(mut t, value, true, 0) } else if count == 2 && value == 63 { report_status(mut t, value, true, t.parser.params[1]) }
+        }
+        'u' => {
+            t.replies.push_str("\x1b[?")
+            t.replies.push_u64(keyboard_flags(t))
+            t.replies.push_byte('u')
+        }
+        'W' => if count == 1 && first == 5 { t.tabs = std.buf.new<u64>() }
+        'm' => if count == 1 && first == 4 {
+            t.replies.push_str("\x1b[")
+            dcs_write_modify_other_keys(mut t.replies, t.modify_other_keys)
+        }
+        _ => {}
+    }
+}
+
+/// `CSI > ...`
+priv fn csi_greater(mut t: Terminal, final: u8, count: u64, first: u64) {
+    match final {
+        'm' => {
+            if count == 2 && first == 4 && t.parser.params[1] == 2 {
+                t.modify_other_keys = true
+            } else if count == 0 || (count <= 2 && (first <= 2 || first == 4)) {
+                t.modify_other_keys = false
+            }
+        }
+        'n' => t.modify_other_keys = false
+        'c' => device_secondary(t.host.device_type, t.host.firmware_version, 0, mut t.replies)
+        'q' => report_version(mut t)
+        's' => if count <= 1 && first <= 1 { t.mouse_shift_capture = .Some(first == 1) }
+        'u' => {
+            if count != 1 { keyboard_push(mut t, 0) } else if first <= 31 { keyboard_push(mut t, first) }
+        }
+        _ => {}
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn keyboard_flags(t: Terminal) -> u64 { (t.screen.keyboard >> (t.screen.keyboard_top.to_u64() * 8)) & 0xFF }
+
+@overflow(wrap)
+priv fn keyboard_replace(mut s: Screen, flags: u64) {
+    let shift: u64 = s.keyboard_top.to_u64() * 8
+    s.keyboard = (s.keyboard & ~(0xFFu64 << shift)) | (flags << shift)
+}
+
+@overflow(wrap)
+priv fn keyboard_push(mut t: Terminal, flags: u64) {
+    t.screen.keyboard_top = (t.screen.keyboard_top + 1) & 7
+    keyboard_replace(mut t.screen, flags)
+}
+
+@overflow(wrap)
+priv fn keyboard_pop(mut t: Terminal, count: u64) {
+    if count >= 8 {
+        t.screen.keyboard = 0
+        t.screen.keyboard_top = 0
+        return
+    }
+    for _ in 0..count {
+        keyboard_replace(mut t.screen, 0)
+        t.screen.keyboard_top = (t.screen.keyboard_top - 1) & 7
+    }
+}
+
+priv fn keyboard_set(mut t: Terminal, flags: u64, operation: u16) {
+    if flags > 31 { return }
+    let now = keyboard_flags(t)
+    match operation {
+        1 => keyboard_replace(mut t.screen, flags)
+        2 => keyboard_replace(mut t.screen, now | flags)
+        3 => keyboard_replace(mut t.screen, now & ~flags)
+        _ => {}
+    }
+}
+
+/// DECSCUSR.
+priv fn cursor_style(mut t: Terminal, style: u64) {
+    if style > 6 { return }
+    t.cursor_default = style == 0
+    if style == 0 {
+        t.screen.cursor_shape = t.config.cursor_shape
+        t.modes = if t.config.cursor_blink { t.modes | MODE_CURSOR_BLINK } else { t.modes & ~MODE_CURSOR_BLINK }
+        return
+    }
+    t.screen.cursor_shape = if style <= 2 { .Block } else if style <= 4 { .Underline } else { .Bar }
+    t.modes = if style & 1 != 0 { t.modes | MODE_CURSOR_BLINK } else { t.modes & ~MODE_CURSOR_BLINK }
+}
+
+/// XTWINOPS. Reporting the title is left out: a program could make the shell run its text.
+priv fn window_operation(mut t: Terminal, count: u64) {
+    if count == 0 { return }
+    let first = t.parser.params[0].to_u64()
+    if first == 8 && count <= 3 {
+        let rows: u64 = if count > 1 { t.parser.params[1].to_u64() } else { 0 }
+        let cols: u64 = if count > 2 { t.parser.params[2].to_u64() } else { 0 }
+        event_push(mut t, .ResizeRequest { cols, rows })
+        return
+    }
+    if (first == 22 || first == 23) && (count == 1 || (count == 2 && t.parser.params[1] <= 2)) {
+        if first == 22 { title_push(mut t) } else { title_pop(mut t) }
+        return
+    }
+    if count != 1 { return }
+    match first {
+        14 | 16 | 18 => report_size(mut t, first)
+        19 => {
+            t.replies.push_str("\x1b[9;")
+            reply_pair(mut t, t.rows, t.cols)
+            t.replies.push_byte('t')
+        }
+        // DECSLPP asks for a page length.
+        _ => if first >= 24 { event_push(mut t, .ResizeRequest { cols: 0, rows: first }) }
+    }
+    replies_check(mut t)
+}
+
+priv const TITLE_STACK_LIMIT: u64 = 10
+
+priv fn title_push(mut t: Terminal) {
+    if t.title_stack.len() >= TITLE_STACK_LIMIT && (try t.title_stack.remove(0)).ok() is .None { return }
+    t.title_stack.push(t.title.clone())
+}
+
+priv fn title_pop(mut t: Terminal) {
+    if (try t.title_stack.pop()).ok() is .Some(title) {
+        if title.view_of().eq(t.title.view_of()) { return }
+        title_set(mut t, move title)
+    }
+}
+
+priv fn title_set(mut t: Terminal, move title: std.bytes.Bytes) {
+    event_push(mut t, .TitleChanged(title.clone()))
+    t.title = move title
+}

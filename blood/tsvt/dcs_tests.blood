@@ -1,0 +1,109 @@
+namespace tsvt
+
+priv fn dcs_expect_reply(payload: str, host: bool, terminal_name: str, expected: str) fails { std.Malformed } {
+    let out = std.bytes.Bytes.new()
+    dcs_xtgettcap_replies(std.bytes.of_str(payload), host, std.bytes.of_str(terminal_name), mut out)
+    assert out.to_str()? == expected
+}
+
+priv fn dcs_expect_response(request: DcsRequest, state: DcsQueryState, expected: str) fails { std.Malformed } {
+    let out = std.bytes.Bytes.new()
+    dcs_decrqss_response(request, state, mut out)
+    assert out.to_str()? == expected
+}
+
+test "XTGETTCAP answers known names with their values" {
+    dcs_expect_reply("436F", true, "", "\x1bP1+r436F=323536\x1b\\")?
+    dcs_expect_reply("436f", true, "", "\x1bP1+r436F=323536\x1b\\")?
+    dcs_expect_reply("4158", true, "", "\x1bP1+r4158\x1b\\")?
+    dcs_expect_reply("544E", true, "xterm-256color", "\x1bP1+r544E=787465726D2D323536636F6C6F72\x1b\\")?
+}
+
+test "XTGETTCAP reports the flash value byte for byte" {
+    dcs_expect_reply("666C617368", true, "", "\x1bP1+r666C617368=1B5B3F3568243C3130302F3E1B5B3F356C\x1b\\")?
+}
+
+test "XTGETTCAP skips unknown, malformed and empty keys" {
+    dcs_expect_reply("756E6B6E", true, "", "")?
+    dcs_expect_reply("ZZ", true, "", "")?
+    dcs_expect_reply("436", true, "", "")?
+    dcs_expect_reply("", true, "", "")?
+    dcs_expect_reply("436F;;4158", true, "", "\x1bP1+r436F=323536\x1b\\\x1bP1+r4158\x1b\\")?
+}
+
+test "XTGETTCAP answers nothing without a host or a terminal name" {
+    dcs_expect_reply("436F", false, "", "")?
+    dcs_expect_reply("544E", true, "", "")?
+}
+
+test "DECRQSS requests are recognized and oversized payloads are dropped" {
+    assert dcs_decrqss_request(b"m") == .Some(DcsRequest.Sgr)
+    assert dcs_decrqss_request(b"r") == .Some(DcsRequest.Decstbm)
+    assert dcs_decrqss_request(b"z") == .Some(DcsRequest.Unknown)
+    assert dcs_decrqss_request(b"") == .Some(DcsRequest.Unknown)
+    assert dcs_decrqss_request(b" q") == .Some(DcsRequest.Decscusr)
+    assert dcs_decrqss_request(b"\"p") == .Some(DcsRequest.Decscl)
+    assert dcs_decrqss_request(b"*|") == .Some(DcsRequest.Decsnls)
+    assert dcs_decrqss_request(b"$~") == .Some(DcsRequest.Decssdt)
+    assert dcs_decrqss_request(b">4m") == .Some(DcsRequest.ModifyOtherKeys)
+    assert dcs_decrqss_request(b"abc") == .Some(DcsRequest.Unknown)
+    assert dcs_decrqss_request(b"abcd") == .None
+}
+
+test "DECRQSS SGR reply encodes attributes and colors" {
+    let default = DcsQueryState {}
+    dcs_expect_response(DcsRequest.Unknown, default, "\x1bP0$$r\x1b\\")?
+    dcs_expect_response(DcsRequest.Sgr, default, "\x1bP1$$r0m\x1b\\")?
+    let state = DcsQueryState {}
+    state.sgr.bold = true
+    state.sgr.underline = DcsUnderline.Curly
+    dcs_expect_response(DcsRequest.Sgr, state, "\x1bP1$$r0;1;4:3m\x1b\\")?
+}
+
+test "DECRQSS cursor, margin and mode replies" {
+    let state = DcsQueryState {}
+    state.cursor_blinking = false
+    state.cursor_style = DcsCursorStyle.Underline
+    dcs_expect_response(DcsRequest.Decscusr, state, "\x1bP1$$r4 q\x1b\\")?
+    state.margin_top = 4
+    state.margin_bottom = 19
+    dcs_expect_response(DcsRequest.Decstbm, state, "\x1bP1$$r5;20r\x1b\\")?
+    dcs_expect_response(DcsRequest.Decslrm, state, "\x1bP0$$r\x1b\\")?
+    state.left_right_margin_enabled = true
+    state.margin_left = 2
+    state.margin_right = 69
+    dcs_expect_response(DcsRequest.Decslrm, state, "\x1bP1$$r3;70s\x1b\\")?
+    dcs_expect_response(DcsRequest.Decscl, state, "\x1bP1$$r65;1\"p\x1b\\")?
+    dcs_expect_response(DcsRequest.Decsnls, state, "\x1bP1$$r24*|\x1b\\")?
+}
+
+test "DECRQSS SGR palette colors use ANSI and extended forms" {
+    let state = DcsQueryState {}
+    state.sgr.foreground = DcsSgrColor.Palette(3)
+    state.sgr.background = DcsSgrColor.Palette(4)
+    dcs_expect_response(DcsRequest.Sgr, state, "\x1bP1$$r0;33;44m\x1b\\")?
+    state.sgr.foreground = DcsSgrColor.Palette(11)
+    state.sgr.background = DcsSgrColor.Palette(12)
+    dcs_expect_response(DcsRequest.Sgr, state, "\x1bP1$$r0;93;104m\x1b\\")?
+    state.sgr.foreground = DcsSgrColor.Palette(16)
+    state.sgr.background = DcsSgrColor.Palette(255)
+    dcs_expect_response(DcsRequest.Sgr, state, "\x1bP1$$r0;38:5:16;48:5:255m\x1b\\")?
+}
+
+test "DECRQSS largest SGR reply uses the full attribute set" {
+    let state = DcsQueryState {}
+    state.sgr = DcsSgrState {
+        bold: true
+        faint: true
+        italic: true
+        underline: DcsUnderline.Dashed
+        overline: true
+        blink: true
+        inverse: true
+        invisible: true
+        strikethrough: true
+        foreground: DcsSgrColor.Rgb(255, 255, 255)
+        background: DcsSgrColor.Rgb(255, 255, 255)
+    }
+    dcs_expect_response(DcsRequest.Sgr, state, "\x1bP1$$r0;1;2;3;4:5;53;5;7;8;9;38:2::255:255:255;48:2::255:255:255m\x1b\\")?
+}

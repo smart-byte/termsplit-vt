@@ -1,0 +1,290 @@
+/// Tests of `Terminal.snapshot` and `Terminal.restore`.
+namespace tsvt
+
+priv fn snap_save(mut t: Terminal) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    t.snapshot(mut out)
+    out
+}
+
+/// A terminal of another size, with other content, that took over the state of `t`.
+priv fn snap_copy(mut t: Terminal) -> Terminal {
+    let saved = snap_save(mut t)
+    let copy = test_terminal(3, 2, "\x1b[31mold\x1b]8;;u\x07text\x1b[?1049h\x1b[2;1Hx")
+    assert copy.restore(saved.view_of()) is .Ok(_)
+    copy
+}
+
+/// Whether both terminals save the same bytes and continue in the same way.
+priv fn snap_same(mut a: Terminal, mut b: Terminal, more: str) -> bool {
+    if !snap_save(mut a).view_of().eq(snap_save(mut b).view_of()) { return false }
+    test_feed(mut a, more)
+    test_feed(mut b, more)
+    snap_save(mut a).view_of().eq(snap_save(mut b).view_of()) && test_screen(a) == test_screen(b) && test_replies(mut a) == test_replies(mut b)
+}
+
+test "a restored terminal shows the same text and has the same size" {
+    let t = test_terminal(6, 3, "one\r\ntwo\r\nthree\r\nfour")
+    let copy = snap_copy(mut t)
+    assert copy.cols() == 6 && copy.rows() == 3
+    assert test_screen(copy) == test_screen(t)
+    assert copy.scrollback_rows() == 1
+    assert copy.cursor() == t.cursor()
+    assert snap_same(mut t, mut copy, "\r\nfive\x1b[6n")
+}
+
+test "a snapshot keeps styles, links and clusters" {
+    let t = test_terminal(12, 4, "\x1b[1;38;2;1;2;3;58;5;9;4:3mab\x1b[0m\x1b[44mc\x1b[K\x1b]8;id=x;http://a\x07link\x1b]8;;\x07e\u{301}\r\n\u{4E2D}\u{6587}\u{1F468}\u{200D}\u{1F469}x")
+    let copy = snap_copy(mut t)
+    for y in 0..4 {
+        for x in 0..12 {
+            let a = t.style(t.cell(x, y))
+            let b = copy.style(copy.cell(x, y))
+            assert a.fg == b.fg && a.bg == b.bg && a.underline == b.underline && a.attrs == b.attrs && (a.link == 0) == (b.link == 0)
+        }
+    }
+    let link = copy.link(copy.style(copy.cell(4, 0)).link)
+    assert link is .Some(l) && l.uri.view_of().eq(b"http://a") && l.id.view_of().eq(b"x")
+    assert test_screen(copy) == test_screen(t)
+    assert snap_same(mut t, mut copy, "\x1b]8;id=x;http://a\x07more\r\n\n\n\n")
+}
+
+test "styled scrollback comes back" {
+    let t = test_terminal(8, 2, "")
+    for i in 0..60 { test_feed(mut t, "\x1b[3${i % 8}mrow\x1b[m $i \u{4E2D}\r\n") }
+    let copy = snap_copy(mut t)
+    assert copy.scrollback_rows() == t.scrollback_rows()
+    let a = Row.new()
+    let b = Row.new()
+    for i in 0..t.scrollback_rows() {
+        assert t.read_row(i, mut a) && copy.read_row(i, mut b)
+        assert a.used == b.used && a.flags == b.flags
+        for x in 0..a.used { assert t.row_style(a, x) == copy.row_style(b, x) && a.cells.get(x) & 0xFF_FFFF == b.cells.get(x) & 0xFF_FFFF }
+    }
+    assert snap_same(mut t, mut copy, "end\x1b[2J")
+}
+
+test "a snapshot keeps both screens, saved cursors and which one is shown" {
+    let t = test_terminal(6, 3, "first\x1b[2;3H\x1b7\x1b[?1049h\x1b[32msecond\x1b7\x1b[1;1H")
+    let copy = snap_copy(mut t)
+    assert copy.is_alternate()
+    assert snap_same(mut t, mut copy, "\x1b8*\x1b[?1049l\x1b8+")
+}
+
+test "a snapshot keeps modes, margins, tab stops, colors and titles" {
+    let t = test_terminal(20, 5, "\x1b[?6h\x1b[2;4r\x1b[?69h\x1b[3;9s\x1b[4h\x1b[?1000h\x1b[?1006h\x1b[?2004h\x1b[3g\x1b[1;5H\x1bH\x1b]4;1;rgb:12/34/56\x07\x1b]11;#010203\x07\x1b]2;title\x07\x1b[22;0t\x1b]7;file:///tmp\x07\x1b[>5u\x1b[>4;2m\x1b(0\x1b[2 q")
+    let copy = snap_copy(mut t)
+    assert copy.title().eq(b"title")
+    assert copy.palette(1) == Rgb { r: 0x12, g: 0x34, b: 0x56 }
+    assert copy.key_options() == t.key_options()
+    assert snap_same(mut t, mut copy, "\x1b[1;1Hqqq\t|\x1b[?6n\x1b[?u\x1b]11;?\x07\x1b[23;0t")
+}
+
+test "a sequence that was cut off continues after a restore" {
+    let cuts = [
+        "\x1b", "\x1b[", "\x1b[3", "\x1b[38;2;1", "\x1b[38:2::1:", "\x1b[?25", "\x1b[>", "\x1b[1 ", "\x1b[1:", "\x1b[:1", "\x1b(", "\x1bP", "\x1bP1", "\x1bP$$",
+        "\x1bP$$q", "\x1bP$$q\"", "\x1bP+q54", "\x1bPz12", "\x1bP:", "\x1b]", "\x1b]2;ab", "\x1b]8;;http", "\x1b]777777777777;", "\x1b_Ga=q,i=1;", "\x1b_unknown string",
+        "\x1b[1;2;3;4;5;6;7;8;9;10;11;12;13;14;15;16;17;18;19;20;21;22;23;24;25",
+    ]
+    for cut in cuts {
+        let t = test_terminal(20, 3, "\x1b[31ma${cut}")
+        let copy = snap_copy(mut t)
+        assert snap_same(mut t, mut copy, "1mB\x1b\\C\x07D\x1b[6n")
+    }
+}
+
+test "a string that is too long to keep stays dropped after a restore" {
+    // An OSC without a number, one with a number that nothing uses, and an APC string of no known kind.
+    for start in ["\x1b]2G=a longer text", "\x1b]12345;a longer text", "\x1b_no known kind of string"] {
+        let t = test_terminal(12, 2, start)
+        let copy = snap_copy(mut t)
+        assert snap_same(mut t, mut copy, "z")
+        assert snap_same(mut t, mut copy, "z;0;ti\x07tle\x1b\\done")
+        assert test_row(copy, 0) == if start.contains("]") { "tledone" } else { "done" }
+    }
+}
+
+test "a character that was cut off continues after a restore" {
+    let text = "\u{E9}\u{20AC}\u{1F600}\u{10000}\u{800}\u{10FFFD}"
+    let bytes = std.bytes.of_str(text)
+    for i in 1..bytes.len() {
+        let t = test_terminal(20, 2, "")
+        assert t.write(bytes[0..i]) == i
+        let copy = snap_copy(mut t)
+        assert t.write(bytes[i..bytes.len()]) == bytes.len() - i
+        assert copy.write(bytes[i..bytes.len()]) == bytes.len() - i
+        assert snap_same(mut t, mut copy, "")
+    }
+}
+
+test "restoring keeps the settings of the embedder" {
+    let t = test_terminal(4, 2, "ab")
+    let saved = snap_save(mut t)
+    let copy = Terminal.new(Config { cols: 9, rows: 9, scrollback_rows: 3 })
+    copy.host.version.push_str("mine")
+    copy.set_default_color(.Foreground, Rgb { r: 1, g: 2, b: 3 })
+    assert copy.restore(saved.view_of()) is .Ok(_)
+    assert copy.color(.Foreground) == .Some(Rgb { r: 1, g: 2, b: 3 })
+    test_feed(mut copy, "\x1b[>q")
+    assert test_replies(mut copy) == "\x1bP>|mine\x1b\\"
+    for _ in 0..9 { test_feed(mut copy, "\r\nx") }
+    assert copy.scrollback_rows() == 3
+}
+
+test "restoring numbers the rows from the oldest saved one" {
+    let t = Terminal.new(Config { cols: 4, rows: 2, scrollback_rows: 3 })
+    test_feed(mut t, "1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7")
+    let saved = snap_save(mut t)
+    let seen = "${t.first_row()} ${test_row(t, 0)} ${t.resizes()}"
+    assert t.restore(saved.view_of()) is .Ok(_)
+    assert "$seen, ${t.first_row()} ${test_row(t, 0)} ${t.resizes()}" == "2 3 0, 0 3 1"
+}
+
+test "a viewer draws everything after a restore" {
+    let t = test_terminal(4, 2, "ab")
+    let f = Frame.new()
+    let _ = t.update(mut f)
+    f.drawn()
+    let saved = snap_save(mut t)
+    assert t.restore(saved.view_of()) is .Ok(_)
+    assert t.update(mut f) == Damage.All
+}
+
+test "damaged snapshots are refused and change nothing" {
+    let source = test_terminal(8, 3, "\x1b[1;38;2;1;2;3mab\x1b[0m\u{4E2D}e\u{301}\r\n\x1b]8;;u\x07x\r\n\n\ny\x1b]2;t\x07\x1b[?1049h\x1b[33mz\x1b[3")
+    let saved = snap_save(mut source)
+    let t = test_terminal(5, 2, "keep")
+    let before = snap_save(mut t)
+    assert t.restore([]) is .Err(.Unknown)
+    assert t.restore(b"something else") is .Err(.Unknown)
+    for i in 5..saved.len() { assert t.restore(saved.view_range(0, i)) is .Err(_) }
+    let longer = saved.clone()
+    longer.push_bytes([0u8])
+    assert t.restore(longer.view_of()) is .Err(.Damaged)
+    assert snap_save(mut t).view_of().eq(before.view_of())
+}
+
+test "no change of a byte makes restoring trap" {
+    let source = test_terminal(6, 3, "e\u{301}\r\n\x1b[1;38;2;1;2;3mab\x1b[0m\u{4E2D}e\u{301}\r\n\x1b]8;;u\x07x\r\ny\x1b]2;t\x07\x1b[2;2H\x1b7\x1b[?1049h\x1b[33mz\x1b[3")
+    let saved = snap_save(mut source)
+    let refused: u64 = 0
+    let accepted: u64 = 0
+    for i in 5..saved.len() {
+        for value in 0u8..=255 {
+            let data = saved.clone()
+            data.set(i, value)
+            let t = test_terminal(4, 2, "")
+            if t.restore(data.view_of()) is .Err(_) {
+                refused += 1
+                continue
+            }
+            accepted += 1
+            if value % 16 != 0 { continue }
+            test_feed(mut t, "a\u{4E2D}\x1b8b\r\n\n\x1b[?1049lc\x1b[1;1H\x1b[P\x1b[@")
+            t.resize(5, 4)
+            let _ = snap_save(mut t)
+        }
+    }
+    assert refused > 0 && accepted > 0
+}
+
+test "a restored terminal is saved as the same bytes" {
+    // The rows of a narrow terminal come from several pages, which number their styles separately.
+    let t = Terminal.new(Config { cols: 1, rows: 1, scrollback_rows: 100 })
+    test_feed(mut t, "\x1b[38;2;1;2;3m")
+    test_feed(mut t, test_repeat("ab", 90))
+    t.resize(80, 1)
+    let copy = snap_copy(mut t)
+    assert snap_same(mut t, mut copy, "")
+}
+
+test "blank cells at the end of a row are not part of a snapshot" {
+    // The wide character is gone, but the row still counts as one that may have some.
+    for text in ["\u{4E2D}\x1b[1;1H#\x1b[1;2H\x1b[X\t.", "#\t.", "\x1b[31m#\x1b[m\t."] {
+        let t = test_terminal(20, 2, text)
+        let copy = snap_copy(mut t)
+        t.resize(4, 9)
+        copy.resize(4, 9)
+        assert snap_same(mut t, mut copy, "")
+    }
+}
+
+test "a restored terminal changes its size like the original" {
+    for size in [(5u64, 9u64), (3, 9), (3, 2), (9, 2), (4, 5), (3, 5)] {
+        let config = Config { cols: 4, rows: 4, scrollback_rows: 2 }
+        let t = Terminal.new(config)
+        for i in 0..20 { test_feed(mut t, "$i\r\n") }
+        let copy = Terminal.new(config)
+        assert copy.restore(snap_save(mut t).view_of()) is .Ok(_)
+        let oldest = t.first_row()
+        t.resize(size.0, size.1)
+        copy.resize(size.0, size.1)
+        assert t.first_row() >= oldest
+        assert snap_same(mut t, mut copy, "")
+    }
+}
+
+test "a restored terminal grows like the original when a whole block of rows was due to be dropped" {
+    for rows in [1u64, 3, 20] {
+        let config = Config { cols: 2, rows: 3, scrollback_rows: rows }
+        for n in 1..70u64 {
+            let t = Terminal.new(config)
+            test_feed(mut t, test_repeat("a\r\n", n))
+            let copy = Terminal.new(config)
+            assert copy.restore(snap_save(mut t).view_of()) is .Ok(_)
+            t.resize(2, 9)
+            copy.resize(2, 9)
+            assert "$rows $n ${snap_save(mut copy).view_of() == snap_save(mut t).view_of()}" == "$rows $n true"
+        }
+    }
+}
+
+test "the size in a snapshot is read as the restore reads it" {
+    let t = test_terminal(300, 2, "a")
+    let saved = snap_save(mut t)
+    assert snapshot_size(saved.view_of()) == .Some((300, 2))
+    assert snapshot_size(b"TSVT") is .None
+    assert snapshot_size(b"no snapshot") is .None
+    // The version may take more bytes than it needs.
+    let long = std.bytes.Bytes.new()
+    long.push_bytes(b"TSVT\x81\x80\x80\x80\x80\x00")
+    long.push_bytes(saved.view_range(5, saved.len()))
+    assert snapshot_size(long.view_of()) == .Some((300, 2))
+    let copy = test_terminal(4, 1, "")
+    let .Ok(_) = copy.restore(long.view_of()) else { assert false; return }
+    assert copy.cols() == 300
+}
+
+test "a restored terminal drops the same scrollback as the original" {
+    for (rows, bytes) in [(2u64, 1u64), (2, 1000), (20, 700), (5, 0xFFFF)] {
+        let config = Config { cols: 2, rows: 1, scrollback_rows: rows, scrollback_bytes: bytes }
+        for n in 1..70u64 {
+            let t = Terminal.new(config)
+            test_feed(mut t, test_repeat("a\r\n", n))
+            let copy = Terminal.new(config)
+            assert copy.restore(snap_save(mut t).view_of()) is .Ok(_)
+            for _ in 0..20u64 {
+                test_feed(mut t, "b\r\n")
+                test_feed(mut copy, "b\r\n")
+                assert "$n ${copy.scrollback_rows()}" == "$n ${t.scrollback_rows()}"
+            }
+        }
+    }
+}
+
+test "a snapshot does not depend on when whole blocks of rows were dropped" {
+    for rows in [0u64, 1, 3, 20] {
+        let config = Config { cols: 2, rows: 3, scrollback_rows: rows }
+        for n in 1..70u64 {
+            let t = Terminal.new(config)
+            test_feed(mut t, test_repeat("a\r\n", n))
+            let single = Terminal.new(config)
+            for _ in 0..n { test_feed(mut single, "a\r\n") }
+            let saved = snap_save(mut t)
+            assert "$rows $n ${snap_save(mut single).view_of() == saved.view_of()}" == "$rows $n true"
+            let copy = Terminal.new(config)
+            assert copy.restore(saved.view_of()) is .Ok(_)
+            assert "$rows $n ${snap_save(mut copy).view_of() == saved.view_of()}" == "$rows $n true"
+        }
+    }
+}

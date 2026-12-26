@@ -1,0 +1,295 @@
+/// Tests of the cell ranges: geometry, words and lines.
+namespace tsvt
+
+test "word under a point ends at blanks" {
+    let t = test_terminal(20, 2, "foo bar")
+    assert t.select_word(Point { row: 0, x: 1 }, DEFAULT_WORD_BOUNDARIES) == .Some(Selection { start: Point { row: 0, x: 0 }, end: Point { row: 0, x: 2 } })
+    assert t.select_word(Point { row: 0, x: 3 }, DEFAULT_WORD_BOUNDARIES) == .Some(Selection { start: Point { row: 0, x: 3 }, end: Point { row: 0, x: 3 } })
+    assert t.select_word(Point { row: 0, x: 4 }, DEFAULT_WORD_BOUNDARIES) == .Some(Selection { start: Point { row: 0, x: 4 }, end: Point { row: 0, x: 6 } })
+}
+
+test "word past the text is none" {
+    let t = test_terminal(20, 2, "ab")
+    assert t.select_word(Point { row: 0, x: 5 }, DEFAULT_WORD_BOUNDARIES) == .None
+    assert t.select_word(Point { row: 1, x: 0 }, DEFAULT_WORD_BOUNDARIES) == .None
+}
+
+test "word crosses a soft wrap but not a hard line break" {
+    let t = test_terminal(4, 3, "abcdefg\r\nhi")
+    assert t.select_word(Point { row: 0, x: 3 }, DEFAULT_WORD_BOUNDARIES) == .Some(Selection { start: Point { row: 0, x: 0 }, end: Point { row: 1, x: 2 } })
+    assert t.select_word(Point { row: 2, x: 0 }, DEFAULT_WORD_BOUNDARIES) == .Some(Selection { start: Point { row: 2, x: 0 }, end: Point { row: 2, x: 1 } })
+}
+
+/// Checks that every cell from `first` to `last`, counted over the rows, selects the word between them.
+priv fn stest_word(cols: u64, text: str, first: u64, last: u64, boundaries: [u32], what: str) {
+    let t = test_terminal(cols, 4, text)
+    let want = Selection { start: Point { row: first / cols, x: first % cols }, end: Point { row: last / cols, x: last % cols } }
+    for i in first..last + 1 {
+        let got = t.select_word(Point { row: i / cols, x: i % cols }, boundaries)
+        assert "${text} ${i} ${got}" == "${text} ${i} ${Option<Selection>.Some(want)}"
+        let copied = std.bytes.Bytes.new()
+        t.format(FormatOptions { selection: .Some(want), unwrap: true }, mut copied)
+        assert std.text.from_utf8_lossy(copied.view_of()) == what
+    }
+}
+
+test "both halves of a wide character belong to its word" {
+    let blank: [u32] = [0, ' ']
+    let word: [u32] = [0, '語']
+    stest_word(10, "日本語", 0, 5, blank, "日本語")
+    stest_word(10, "日本語", 0, 5, [' '], "日本語")
+    stest_word(10, "a日b語c", 0, 6, blank, "a日b語c")
+    stest_word(10, " 日本語 ", 1, 6, blank, "日本語")
+    stest_word(4, "日本語", 0, 5, blank, "日本語")
+    stest_word(5, "日本語", 0, 6, blank, "日本語")
+    stest_word(4, "日本\r\n語文", 0, 3, blank, "日本")
+    stest_word(4, "日本\r\n語文", 4, 7, blank, "語文")
+    stest_word(10, "a語b", 0, 0, word, "a")
+    stest_word(10, "a語b", 1, 2, word, "語")
+    stest_word(10, "a語b", 3, 3, word, "b")
+    stest_word(5, "abcd語ef", 0, 3, word, "abcd")
+    stest_word(5, "abcd語ef", 4, 6, word, "語")
+    stest_word(5, "abcd語ef", 7, 8, word, "ef")
+}
+
+test "the blank at the end of a row belongs to no word once the wide character after it is gone" {
+    let t = test_terminal(5, 3, "abcd語ef\x1b[2;1H\x1b[L")
+    assert t.select_word(Point { row: 0, x: 4 }, DEFAULT_WORD_BOUNDARIES) == .None
+    test_feed(mut t, "x")
+    assert t.select_word(Point { row: 0, x: 4 }, DEFAULT_WORD_BOUNDARIES) == .None
+}
+
+test "a word between two points can be asked for with points beyond the last column" {
+    let t = test_terminal(6, 3, "abc\r\ndef")
+    let abc = Option<Selection>.Some(Selection { start: Point { row: 0, x: 0 }, end: Point { row: 0, x: 2 } })
+    let def = Option<Selection>.Some(Selection { start: Point { row: 1, x: 0 }, end: Point { row: 1, x: 2 } })
+    let far: u64 = 0xFFFF_FFFF_FFFF_FFFF
+    assert t.select_word_between(Point { row: 0, x: 9 }, Point { row: 1, x: 0 }, DEFAULT_WORD_BOUNDARIES) == def
+    assert t.select_word_between(Point { row: 0, x: far }, Point { row: 1, x: far }, DEFAULT_WORD_BOUNDARIES) == def
+    assert t.select_word_between(Point { row: 1, x: far }, Point { row: 0, x: far }, DEFAULT_WORD_BOUNDARIES) == def
+    assert t.select_word_between(Point { row: 0, x: far }, Point { row: 0, x: 0 }, DEFAULT_WORD_BOUNDARIES) == abc
+    assert t.select_word_between(Point { row: 0, x: far }, Point { row: 0, x: far }, DEFAULT_WORD_BOUNDARIES) == .None
+    assert t.select_word_between(Point { row: 0, x: 5 }, Point { row: 0, x: 3 }, DEFAULT_WORD_BOUNDARIES) == .None
+}
+
+test "a selection can be asked about while there is no column" {
+    let s = Selection { start: Point { row: 0, x: 3 }, end: Point { row: 1, x: 1 }, rectangle: true }
+    assert s.top_left(0) == Point { row: 0, x: 0 }
+}
+
+test "line without trimming spans the full width" {
+    let t = test_terminal(6, 2, "  ab")
+    assert t.select_line(Point { row: 0, x: 2 }, false) == .Some(Selection { start: Point { row: 0, x: 0 }, end: Point { row: 0, x: 5 } })
+}
+
+test "line with trimming keeps the text only" {
+    let t = test_terminal(6, 2, "  ab")
+    assert t.select_line(Point { row: 0, x: 2 }, true) == .Some(Selection { start: Point { row: 0, x: 2 }, end: Point { row: 0, x: 3 } })
+    assert t.select_line(Point { row: 1, x: 0 }, true) == .None
+}
+
+test "line joins soft-wrapped rows" {
+    let t = test_terminal(4, 3, "abcdefg")
+    assert t.select_line(Point { row: 1, x: 0 }, false) == .Some(Selection { start: Point { row: 0, x: 0 }, end: Point { row: 1, x: 3 } })
+}
+
+test "selection order and corners" {
+    let s = Selection { start: Point { row: 2, x: 5 }, end: Point { row: 1, x: 3 } }
+    assert s.order() == SelectionOrder.Reverse
+    assert s.top_left(10) == Point { row: 1, x: 3 }
+    assert s.bottom_right(10) == Point { row: 2, x: 5 }
+}
+
+test "rectangle corners follow the diagonal" {
+    let s = Selection { start: Point { row: 1, x: 8 }, end: Point { row: 3, x: 2 }, rectangle: true }
+    assert s.order() == SelectionOrder.MirroredForward
+    assert s.top_left(10) == Point { row: 1, x: 2 }
+    assert s.bottom_right(10) == Point { row: 3, x: 8 }
+}
+
+test "contains follows the linear shape" {
+    let s = Selection { start: Point { row: 1, x: 4 }, end: Point { row: 3, x: 2 } }
+    assert s.contains(Point { row: 1, x: 3 }, 10) == false
+    assert s.contains(Point { row: 1, x: 4 }, 10)
+    assert s.contains(Point { row: 2, x: 0 }, 10)
+    assert s.contains(Point { row: 3, x: 2 }, 10)
+    assert s.contains(Point { row: 3, x: 3 }, 10) == false
+}
+
+test "the columns to draw follow the shape of the selection" {
+    let t = test_terminal(10, 5, "")
+    let s = Selection { start: Point { row: 3, x: 2 }, end: Point { row: 1, x: 4 } }
+    assert t.selection_columns(s, 0) == .None
+    assert t.selection_columns(s, 1) == .Some(SelectedColumns { first: 4, last: 9 })
+    assert t.selection_columns(s, 2) == .Some(SelectedColumns { first: 0, last: 9 })
+    assert t.selection_columns(s, 3) == .Some(SelectedColumns { first: 0, last: 2 })
+    assert t.selection_columns(s, 4) == .None
+    s.rectangle = true
+    s.start.x = 99
+    assert t.selection_columns(s, 1) == .Some(SelectedColumns { first: 4, last: 9 })
+    assert t.selection_columns(s, 2) == .Some(SelectedColumns { first: 4, last: 9 })
+    s.end.x = 98
+    assert t.selection_columns(s, 2) == .Some(SelectedColumns { first: 9, last: 9 })
+    let far = Selection { start: Point { row: 4, x: 0 }, end: Point { row: 0xFFFF_FFFF_FFFF_FFFF, x: 3 } }
+    assert t.selection_columns(far, 4) == .Some(SelectedColumns { first: 0, last: 9 })
+    assert t.selection_columns(far, 5) == .None
+    assert t.selection_columns(far, 0) == .None
+}
+
+priv fn stest_columns(t: Terminal, start: Point, end: Point, rectangle: bool, row: u64) -> Option<SelectedColumns> {
+    t.selection_columns(Selection { start, end, rectangle }, row)
+}
+
+test "the columns to draw hold wide characters whole" {
+    // Row 0 is "a中b", row 1 ends in a blank because the wide character after it begins row 2.
+    let t = test_terminal(6, 4, "a\u{4e2d}b\r\nabcde\u{4e2d}")
+    assert stest_columns(t, Point { row: 0, x: 2 }, Point { row: 0, x: 3 }, false, 0) == .Some(SelectedColumns { first: 1, last: 3 })
+    assert stest_columns(t, Point { row: 0, x: 0 }, Point { row: 0, x: 1 }, false, 0) == .Some(SelectedColumns { first: 0, last: 2 })
+    assert stest_columns(t, Point { row: 0, x: 0 }, Point { row: 1, x: 2 }, true, 0) == .Some(SelectedColumns { first: 0, last: 2 })
+    assert stest_columns(t, Point { row: 0, x: 2 }, Point { row: 1, x: 2 }, true, 0) == .Some(SelectedColumns { first: 1, last: 2 })
+    assert stest_columns(t, Point { row: 0, x: 2 }, Point { row: 1, x: 2 }, true, 1) == .Some(SelectedColumns { first: 2, last: 2 })
+    assert stest_columns(t, Point { row: 1, x: 4 }, Point { row: 1, x: 5 }, false, 1) == .Some(SelectedColumns { first: 4, last: 5 })
+    assert stest_columns(t, Point { row: 1, x: 4 }, Point { row: 1, x: 5 }, false, 2) == .Some(SelectedColumns { first: 0, last: 1 })
+    assert stest_columns(t, Point { row: 1, x: 4 }, Point { row: 1, x: 5 }, false, 3) == .None
+    assert stest_columns(t, Point { row: 1, x: 4 }, Point { row: 1, x: 4 }, false, 2) == .None
+    assert stest_columns(t, Point { row: 1, x: 4 }, Point { row: 1, x: 5 }, true, 2) == .None
+}
+
+test "word between two points is the first word found going towards the end" {
+    let t = test_terminal(20, 2, "foo bar")
+    assert t.select_word_between(Point { row: 0, x: 0 }, Point { row: 0, x: 6 }, DEFAULT_WORD_BOUNDARIES) == .Some(Selection { start: Point { row: 0, x: 0 }, end: Point { row: 0, x: 2 } })
+    assert t.select_word_between(Point { row: 0, x: 6 }, Point { row: 0, x: 0 }, DEFAULT_WORD_BOUNDARIES) == .Some(Selection { start: Point { row: 0, x: 4 }, end: Point { row: 0, x: 6 } })
+    assert t.select_word_between(Point { row: 0, x: 3 }, Point { row: 0, x: 6 }, DEFAULT_WORD_BOUNDARIES) == .Some(Selection { start: Point { row: 0, x: 3 }, end: Point { row: 0, x: 3 } })
+    let short = test_terminal(20, 2, "ab")
+    assert short.select_word_between(Point { row: 0, x: 2 }, Point { row: 0, x: 4 }, DEFAULT_WORD_BOUNDARIES) == .None
+}
+
+test "select all leaves out blanks at both ends" {
+    let t = test_terminal(10, 2, "  ab\r\n c")
+    assert t.select_all() == .Some(Selection { start: Point { row: 0, x: 2 }, end: Point { row: 1, x: 1 } })
+    let empty = test_terminal(10, 2, "  \r\n ")
+    assert empty.select_all() == .None
+}
+
+test "adjust moves the end by text and keeps the start" {
+    let t = test_terminal(10, 2, "abc def")
+    let s = Selection { start: Point { row: 0, x: 0 }, end: Point { row: 0, x: 0 } }
+    assert t.selection_adjust(s, SelectionStep.Right) == Selection { start: Point { row: 0, x: 0 }, end: Point { row: 0, x: 1 } }
+    assert t.selection_adjust(s, SelectionStep.Left) == s
+    assert t.selection_adjust(s, SelectionStep.End) == Selection { start: Point { row: 0, x: 0 }, end: Point { row: 0, x: 9 } }
+    assert t.selection_adjust(s, SelectionStep.Down) == Selection { start: Point { row: 0, x: 0 }, end: Point { row: 0, x: 9 } }
+}
+
+test "output block runs from the prompt to the next prompt" {
+    let t = test_terminal(10, 4, "\x1b]133;A\x07> \x1b]133;C\x07ab\r\ncd\r\n\x1b]133;A\x07> ")
+    assert t.select_output(Point { row: 0, x: 3 }) == .Some(Selection { start: Point { row: 0, x: 2 }, end: Point { row: 1, x: 1 } })
+    assert t.select_output(Point { row: 0, x: 0 }) == .None
+}
+
+test "a blank cell beside output or a prompt selects the output of its command" {
+    let t = test_terminal(10, 6, "\x1b]133;A\x07> ls\r\n\x1b]133;C\x07ab\r\n\r\ncd\r\n\x1b]133;A\x07> ")
+    let block: Option<Selection> = .Some(Selection { start: Point { row: 1, x: 0 }, end: Point { row: 3, x: 1 } })
+    assert t.select_output(Point { row: 0, x: 8 }) == block
+    assert t.select_output(Point { row: 1, x: 5 }) == block
+    assert t.select_output(Point { row: 2, x: 0 }) == block
+    assert t.select_output(Point { row: 4, x: 7 }) == .None
+    let before = test_terminal(10, 3, "ab\r\n\x1b]133;A\x07> ")
+    assert before.select_output(Point { row: 0, x: 6 }) == .Some(Selection { start: Point { row: 0, x: 0 }, end: Point { row: 0, x: 1 } })
+    let blank = test_terminal(10, 3, "\r\n\x1b]133;A\x07> ")
+    assert blank.select_output(Point { row: 0, x: 0 }) == .None
+}
+
+test "output after a continuation prompt is selected although its first prompt row is gone" {
+    let scrolled = Terminal.new(Config { cols: 8, rows: 3, scrollback_rows: 0 })
+    test_write(mut scrolled, "\x1b]133;A\x07$$ a\r\n\x1b]133;P;k=s\x07> b\r\n\x1b]133;P;k=s\x07> c\r\n\x1b]133;C\x07res")
+    let first = scrolled.first_row()
+    assert scrolled.select_output(Point { row: first + 2, x: 1 }) == .Some(Selection { start: Point { row: first + 2, x: 0 }, end: Point { row: first + 2, x: 2 } })
+    let alone = test_terminal(8, 5, "out\r\n\x1b]133;P;k=s\x07> a\r\n\x1b]133;P;k=s\x07> b\r\n\x1b]133;C\x07res\r\nmore")
+    assert alone.select_output(Point { row: 3, x: 0 }) == .Some(Selection { start: Point { row: 3, x: 0 }, end: Point { row: 4, x: 3 } })
+    assert alone.select_output(Point { row: 0, x: 7 }) == .Some(Selection { start: Point { row: 0, x: 0 }, end: Point { row: 0, x: 2 } })
+}
+
+test "a blank at the end of a scrollback row stands alone once the wide character after it is overwritten" {
+    let t = test_terminal(3, 1, "ab\u{754c}\rcd")
+    assert t.select_word(Point { row: 0, x: 0 }, DEFAULT_WORD_BOUNDARIES) == .Some(Selection { start: Point { row: 0, x: 0 }, end: Point { row: 0, x: 1 } })
+    assert t.select_word(Point { row: 1, x: 0 }, DEFAULT_WORD_BOUNDARIES) == .Some(Selection { start: Point { row: 1, x: 0 }, end: Point { row: 1, x: 1 } })
+    assert t.select_word(Point { row: 0, x: 2 }, DEFAULT_WORD_BOUNDARIES) == .None
+    let whole = Selection { start: Point { row: 0, x: 0 }, end: Point { row: 0, x: 2 } }
+    assert t.selection_columns(whole, 1) == .None
+    let copied = std.bytes.Bytes.new()
+    t.format(FormatOptions { selection: .Some(whole), unwrap: true }, mut copied)
+    assert std.text.from_utf8_lossy(copied.view_of()) == "ab"
+}
+
+test "a step from an end beyond the terminal goes from its nearest cell" {
+    let t = test_terminal(4, 3, "ab\r\ncd\r\nef")
+    let largest: u64 = 0xffff_ffff_ffff_ffff
+    let start = Point { row: 0, x: 0 }
+    let far = Selection { start, end: Point { row: largest, x: largest } }
+    let corner = Selection { start, end: Point { row: 2, x: 3 } }
+    let steps: [SelectionStep; 10] = [.Left, .Right, .Up, .Down, .Home, .End, .PageUp, .PageDown, .BeginningOfLine, .EndOfLine]
+    for step in steps {
+        assert t.selection_adjust(far, step) == t.selection_adjust(corner, step)
+    }
+}
+
+test "the corners of a rectangle stay inside the columns in every direction" {
+    for (a, b) in [(1u64, 8u64), (8, 1)] {
+        for (top, bottom) in [(0u64, 1u64), (1, 0)] {
+            let s = Selection { start: Point { row: top, x: a }, end: Point { row: bottom, x: b }, rectangle: true }
+            assert s.top_left(4) == Point { row: 0, x: 1 }
+            assert s.bottom_right(4) == Point { row: 1, x: 3 }
+        }
+    }
+}
+
+/// The text of a selection, its rows joined.
+priv fn stest_text(t: Terminal, selection: Option<Selection>) -> str {
+    if selection is .None { return "none" }
+    let out = std.bytes.Bytes.new()
+    t.format(FormatOptions { selection, unwrap: true }, mut out)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+test "a wrap at the bottom margin with side margins joins no rows" {
+    let t = test_terminal(4, 3, "\x1b[3;1HEND\x1b[1;2r\x1b[?69h\x1b[2;4s\x1b[2;2HabcD")
+    assert stest_text(t, t.select_line(Point { row: 2, x: 0 }, true)) == "END"
+    assert t.row_flags(1) & ROW_WRAP == 0
+    // Neither does a wrap that finds no next row.
+    let below = test_terminal(4, 3, "\x1b[1;2r\x1b[3;1Habcde")
+    assert below.row_flags(2) & (ROW_WRAP | ROW_CONTINUED) == 0
+}
+
+test "text written after the screen was erased does not continue the scrollback" {
+    for erase in ["\x1b[2J\r", "\x1b[1J\r", "\x1b#8\x1b[K"] {
+        let t = Terminal.new(Config { cols: 3, rows: 2 })
+        test_feed(mut t, "abcdefghi$erase\x1b[HZ")
+        let first = t.first_row()
+        assert stest_text(t, t.select_line(Point { row: first, x: 0 }, true)) == "abc"
+        assert stest_text(t, t.select_line(Point { row: first + 1, x: 0 }, true)) == "Z"
+    }
+}
+
+test "a prompt that moves to the next row with a wide character stays one line" {
+    let t = test_terminal(4, 2, "\x1b]133;A\x07ab界")
+    t.resize(3, 2)
+    assert stest_text(t, t.select_line(Point { row: 0, x: 0 }, true)) == "ab界"
+}
+
+test "output beside a prompt belongs to the command before it" {
+    let t = test_terminal(10, 2, "old\x1b]133;P;k=i\x07>\x1b]133;B\x07x\x1b]133;C\x07new")
+    assert stest_text(t, t.select_output(Point { row: 0, x: 5 })) == "new"
+    assert stest_text(t, t.select_output(Point { row: 0, x: 1 })) == "old"
+    let more = test_terminal(20, 4, "$$ \x1b]133;P;k=i\x07>\x1b]133;B\x07x\x1b]133;C\x07one\r\ntwo\x1b]133;P;k=i\x07>\x1b]133;B\x07y\x1b]133;C\x07\r\nsix")
+    for at in [Point { row: 0, x: 5 }, Point { row: 1, x: 1 }] {
+        assert stest_text(more, more.select_output(at)) == "one\ntwo"
+    }
+    assert stest_text(more, more.select_output(Point { row: 2, x: 0 })) == "six"
+}
+
+test "a space that carries a mark is not trimmed" {
+    let t = test_terminal(4, 1, " \u{301}")
+    let all = Selection { start: Point { row: 0, x: 0 }, end: Point { row: 0, x: 0 } }
+    assert t.select_all() == .Some(all)
+    assert t.select_line(Point { row: 0, x: 0 }, true) == .Some(all)
+}

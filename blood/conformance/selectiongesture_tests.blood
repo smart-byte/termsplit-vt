@@ -1,0 +1,303 @@
+/// Translated from Ghostty terminal/SelectionGesture.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "SelectionGesture: SelectionGesture drag selection logic" {
+    check_select_drag(3.0, 3, 3.9, 3, 3, 3, 3, 3, false)
+    check_select_drag(3.0, 3, 5.9, 3, 3, 3, 5, 3, false)
+    check_select_drag(3.0, 3, 5.0, 3, 3, 3, 4, 3, false)
+    check_select_drag(3.9, 3, 5.9, 3, 4, 3, 5, 3, false)
+    check_select_drag(3.9, 3, 5.0, 3, 4, 3, 4, 3, false)
+    check_select_drag_null(3.0, 3, 3.1, 3, false)
+    check_select_drag_null(3.8, 3, 3.9, 3, false)
+    check_select_drag_null(3.9, 3, 4.0, 3, false)
+    check_select_drag(3.9, 3, 3.0, 3, 3, 3, 3, 3, false)
+    check_select_drag(5.9, 3, 3.0, 3, 5, 3, 3, 3, false)
+    check_select_drag(5.9, 3, 3.9, 3, 5, 3, 4, 3, false)
+    check_select_drag(5.0, 3, 3.0, 3, 4, 3, 3, 3, false)
+    check_select_drag(5.0, 3, 3.9, 3, 4, 3, 4, 3, false)
+    check_select_drag_null(3.1, 3, 3.0, 3, false)
+    check_select_drag_null(3.9, 3, 3.8, 3, false)
+    check_select_drag_null(4.0, 3, 3.9, 3, false)
+    check_select_drag(9.9, 2, 0.0, 4, 0, 3, 9, 3, false)
+    check_select_drag(0.0, 4, 9.9, 2, 9, 3, 0, 3, false)
+}
+
+test "SelectionGesture: SelectionGesture rectangle drag selection logic" {
+    check_select_drag(3.0, 2, 3.9, 4, 3, 2, 3, 4, true)
+    check_select_drag(3.0, 2, 5.9, 4, 3, 2, 5, 4, true)
+    check_select_drag(3.0, 2, 5.0, 4, 3, 2, 4, 4, true)
+    check_select_drag(3.9, 2, 5.9, 4, 4, 2, 5, 4, true)
+    check_select_drag(3.9, 2, 5.0, 4, 4, 2, 4, 4, true)
+    check_select_drag_null(3.0, 2, 3.1, 4, true)
+    check_select_drag_null(3.8, 2, 3.9, 4, true)
+    check_select_drag_null(3.9, 2, 4.0, 4, true)
+    check_select_drag(3.9, 2, 3.0, 4, 3, 2, 3, 4, true)
+    check_select_drag(5.9, 2, 3.0, 4, 5, 2, 3, 4, true)
+    check_select_drag(5.9, 2, 3.9, 4, 5, 2, 4, 4, true)
+    check_select_drag(5.0, 2, 3.0, 4, 4, 2, 3, 4, true)
+    check_select_drag(5.0, 2, 3.9, 4, 4, 2, 4, 4, true)
+    check_select_drag_null(3.1, 2, 3.0, 4, true)
+    check_select_drag_null(3.9, 2, 3.8, 4, true)
+    check_select_drag_null(4.0, 2, 3.9, 4, true)
+    check_select_drag(9.9, 2, 0.0, 4, 9, 2, 0, 4, true)
+    check_select_drag(0.0, 4, 9.9, 2, 0, 4, 9, 2, true)
+}
+
+test "SelectionGesture: SelectionGesture press returns standard click selections" {
+    let t = terminal_with(20, 5, 0)
+    print(mut t, "alpha beta\none two")
+    let g = tsvt.SelectionGesture.new()
+    let words: Vec<u32> = [' ']
+    assert tsvt.SelectionGesture.press(mut g, t, select_press(active_at(t, 1, 0), 1000), words) == .None
+    assert tsvt.SelectionGesture.press(mut g, t, select_press(active_at(t, 1, 0), 1000), words) == selected(active_at(t, 0, 0), active_at(t, 4, 0))
+    assert tsvt.SelectionGesture.press(mut g, t, select_press(active_at(t, 1, 0), 1000), words) == selected(active_at(t, 0, 0), active_at(t, 19, 0))
+}
+
+test "SelectionGesture: SelectionGesture press behaviors choose press and drag behavior" {
+    let t = terminal_with(20, 5, 0)
+    print(mut t, "alpha beta\none two\nthree four")
+    let g = tsvt.SelectionGesture.new()
+    let words: Vec<u32> = [' ']
+    let behaviors = [tsvt.SelectionBehavior.Cell, tsvt.SelectionBehavior.Line, tsvt.SelectionBehavior.Word]
+    assert tsvt.SelectionGesture.press(mut g, t, select_press_as(active_at(t, 1, 0), 1000, behaviors), words) == .None
+    assert tsvt.SelectionGesture.press(mut g, t, select_press_as(active_at(t, 1, 0), 1000, behaviors), words) == selected(active_at(t, 0, 0), active_at(t, 19, 0))
+    assert tsvt.SelectionGesture.drag(mut g, t, select_drag_at(active_at(t, 2, 2), 20.0, 50.0), words) == selected(active_at(t, 0, 0), active_at(t, 19, 2))
+}
+
+test "SelectionGesture: SelectionGesture output behavior selects and drags semantic output" {
+    let t = terminal_with(10, 6, 0)
+    feed(mut t, "\x1b]133;C\x07out1\r\n\x1b]133;P;k=i\x07$$ \x1b]133;B\x07cmd\r\n\x1b]133;C\x07out2")
+    let g = tsvt.SelectionGesture.new()
+    let behaviors = [tsvt.SelectionBehavior.Output, tsvt.SelectionBehavior.Word, tsvt.SelectionBehavior.Line]
+    assert tsvt.SelectionGesture.press(mut g, t, select_press_as(active_at(t, 1, 0), 1000, behaviors), []) == selected(active_at(t, 0, 0), active_at(t, 3, 0))
+    assert tsvt.SelectionGesture.drag(mut g, t, select_drag_at(active_at(t, 1, 2), 10.0, 50.0), []) == selected(active_at(t, 0, 0), active_at(t, 3, 2))
+}
+
+test "SelectionGesture: SelectionGesture drag returns selection and records autoscroll" {
+    let t = terminal_with(5, 5, 0)
+    let g = tsvt.SelectionGesture.new()
+    let _ = tsvt.SelectionGesture.press(mut g, t, select_press_px(active_at(t, 1, 1), 1000, 10.0, 1.0), [])
+    assert tsvt.SelectionGesture.drag(mut g, t, select_drag_at(active_at(t, 3, 1), 39.0, 50.0), []) == selected(active_at(t, 1, 1), active_at(t, 3, 1))
+    assert tsvt.SelectionGesture.autoscroll_rows(mut g, t) == 0
+    assert tsvt.SelectionGesture.dragged(g)
+    let _ = tsvt.SelectionGesture.drag(mut g, t, select_drag_at(active_at(t, 3, 1), 39.0, 1.0), [])
+    assert tsvt.SelectionGesture.autoscroll_rows(mut g, t) < 0
+    let _ = tsvt.SelectionGesture.drag(mut g, t, select_drag_at(active_at(t, 3, 1), 39.0, 100.0), [])
+    assert tsvt.SelectionGesture.autoscroll_rows(mut g, t) > 0
+}
+
+test "SelectionGesture: SelectionGesture drag clamps unrepresentable positions" {
+    let t = terminal_with(5, 5, 0)
+    let g = tsvt.SelectionGesture.new()
+    let _ = tsvt.SelectionGesture.press(mut g, t, select_press_px(active_at(t, 1, 1), 1000, 10.0, 1.0), [])
+    let infinity = std.f64.from_bits(0x7FF0_0000_0000_0000)
+    let nan = std.f64.from_bits(0x7FF8_0000_0000_0000)
+    assert tsvt.SelectionGesture.drag(mut g, t, select_drag_at(active_at(t, 1, 1), infinity, 50.0), []) == selected(active_at(t, 1, 1), active_at(t, 1, 1))
+    assert tsvt.SelectionGesture.drag(mut g, t, select_drag_at(active_at(t, 1, 1), nan, 50.0), []) == .None
+}
+
+test "SelectionGesture: SelectionGesture drag saturates overflowing geometry" {
+    let t = terminal_with(5, 5, 0)
+    let g = tsvt.SelectionGesture.new()
+    let _ = tsvt.SelectionGesture.press(mut g, t, select_press(active_at(t, 1, 1), 1000), [])
+    let ev = tsvt.GestureDrag { at: active_at(t, 1, 1), xpos: 10.0, ypos: 50.0, rectangle: false, geometry: tsvt.GestureGeometry { columns: 4294967295, cell_width: 4294967295, padding_left: 0, screen_height: 100.0 } }
+    assert tsvt.SelectionGesture.drag(mut g, t, ev, []) == .None
+}
+
+test "SelectionGesture: SelectionGesture drag rejects empty geometry" {
+    let t = terminal_with(5, 5, 0)
+    let g = tsvt.SelectionGesture.new()
+    let _ = tsvt.SelectionGesture.press(mut g, t, select_press(active_at(t, 1, 1), 1000), [])
+    let ev = tsvt.GestureDrag { at: active_at(t, 1, 1), xpos: 10.0, ypos: 50.0, rectangle: false, geometry: tsvt.GestureGeometry { columns: 0, cell_width: 0, padding_left: 0, screen_height: 100.0 } }
+    assert tsvt.SelectionGesture.drag(mut g, t, ev, []) == .None
+}
+
+test "SelectionGesture: SelectionGesture release clears autoscroll and records drag" {
+    let t = terminal_with(5, 5, 0)
+    let g = tsvt.SelectionGesture.new()
+    let _ = tsvt.SelectionGesture.press(mut g, t, select_press(active_at(t, 1, 1), 1000), [])
+    assert !tsvt.SelectionGesture.dragged(g)
+    let _ = tsvt.SelectionGesture.drag(mut g, t, select_drag_at(active_at(t, 1, 1), 10.0, 1.0), [])
+    assert tsvt.SelectionGesture.autoscroll_rows(mut g, t) < 0
+    assert !tsvt.SelectionGesture.dragged(g)
+    tsvt.SelectionGesture.release(mut g, t, .Some(active_at(t, 2, 1)))
+    assert tsvt.SelectionGesture.autoscroll_rows(mut g, t) == 0
+    assert tsvt.SelectionGesture.dragged(g)
+}
+
+test "SelectionGesture: SelectionGesture release with invalidated click records drag" {
+    let t = terminal_with(5, 5, 0)
+    let g = tsvt.SelectionGesture.new()
+    let _ = tsvt.SelectionGesture.press(mut g, t, select_press(active_at(t, 1, 1), 1000), [])
+    assert !tsvt.SelectionGesture.dragged(g)
+    feed(mut t, "\x1b[?1049h")
+    tsvt.SelectionGesture.release(mut g, t, .Some(active_at(t, 1, 1)))
+    assert tsvt.SelectionGesture.dragged(g)
+    assert tsvt.SelectionGesture.autoscroll_rows(mut g, t) == 0
+}
+
+test "SelectionGesture: SelectionGesture same-cell threshold selection records drag" {
+    let t = terminal_with(5, 5, 0)
+    let g = tsvt.SelectionGesture.new()
+    let _ = tsvt.SelectionGesture.press(mut g, t, select_press_px(active_at(t, 1, 1), 1000, 10.0, 1.0), [])
+    assert !tsvt.SelectionGesture.dragged(g)
+    assert tsvt.SelectionGesture.drag(mut g, t, select_drag_at(active_at(t, 1, 1), 19.0, 50.0), []) == selected(active_at(t, 1, 1), active_at(t, 1, 1))
+    assert tsvt.SelectionGesture.dragged(g)
+}
+
+test "SelectionGesture: SelectionGesture drag without press returns null" {
+    let t = terminal_with(5, 5, 0)
+    let g = tsvt.SelectionGesture.new()
+    assert tsvt.SelectionGesture.drag(mut g, t, select_drag_at(active_at(t, 1, 1), 10.0, 50.0), []) == .None
+    assert tsvt.SelectionGesture.autoscroll_rows(mut g, t) == 0
+}
+
+test "SelectionGesture: SelectionGesture drag autoscroll edge boundaries" {
+    let t = terminal_with(5, 5, 0)
+    let g = tsvt.SelectionGesture.new()
+    let _ = tsvt.SelectionGesture.press(mut g, t, select_press_px(active_at(t, 1, 1), 1000, 10.0, 1.0), [])
+    let _ = tsvt.SelectionGesture.drag(mut g, t, select_drag_at(active_at(t, 2, 1), 20.0, 1.0), [])
+    assert tsvt.SelectionGesture.autoscroll_rows(mut g, t) < 0
+    let _ = tsvt.SelectionGesture.drag(mut g, t, select_drag_at(active_at(t, 2, 1), 20.0, 1.1), [])
+    assert tsvt.SelectionGesture.autoscroll_rows(mut g, t) == 0
+    let _ = tsvt.SelectionGesture.drag(mut g, t, select_drag_at(active_at(t, 2, 1), 20.0, 99.0), [])
+    assert tsvt.SelectionGesture.autoscroll_rows(mut g, t) == 0
+    let _ = tsvt.SelectionGesture.drag(mut g, t, select_drag_at(active_at(t, 2, 1), 20.0, 99.1), [])
+    assert tsvt.SelectionGesture.autoscroll_rows(mut g, t) > 0
+}
+
+test "SelectionGesture: SelectionGesture autoscroll tick scrolls and continues drag" {
+    let t = terminal_with(5, 5, 0)
+    let g = tsvt.SelectionGesture.new()
+    let _ = tsvt.SelectionGesture.press(mut g, t, select_press_px(active_at(t, 1, 1), 1000, 10.0, 1.0), [])
+    let _ = tsvt.SelectionGesture.drag(mut g, t, select_drag_at(active_at(t, 3, 1), 39.0, 100.0), [])
+    assert tsvt.SelectionGesture.autoscroll_rows(mut g, t) > 0
+    assert tsvt.SelectionGesture.autoscroll_tick(mut g, t, select_drag_at(active_at(t, 3, 2), 39.0, 100.0), []) == selected(active_at(t, 1, 1), active_at(t, 3, 2))
+    assert tsvt.SelectionGesture.autoscroll_rows(mut g, t) > 0
+    assert tsvt.SelectionGesture.dragged(g)
+}
+
+test "SelectionGesture: SelectionGesture autoscroll tick stops with invalidated click" {
+    let t = terminal_with(5, 5, 0)
+    let g = tsvt.SelectionGesture.new()
+    let _ = tsvt.SelectionGesture.press(mut g, t, select_press_px(active_at(t, 1, 1), 1000, 10.0, 1.0), [])
+    let _ = tsvt.SelectionGesture.drag(mut g, t, select_drag_at(active_at(t, 2, 1), 20.0, 1.0), [])
+    assert tsvt.SelectionGesture.autoscroll_rows(mut g, t) < 0
+    feed(mut t, "\x1b[?1049h")
+    assert tsvt.SelectionGesture.autoscroll_tick(mut g, t, select_drag_at(active_at(t, 2, 1), 20.0, 1.0), []) == .None
+    assert tsvt.SelectionGesture.autoscroll_rows(mut g, t) == 0
+}
+
+test "SelectionGesture: SelectionGesture drag with invalidated click returns null" {
+    let t = terminal_with(5, 5, 0)
+    let g = tsvt.SelectionGesture.new()
+    let _ = tsvt.SelectionGesture.press(mut g, t, select_press_px(active_at(t, 1, 1), 1000, 10.0, 1.0), [])
+    let _ = tsvt.SelectionGesture.drag(mut g, t, select_drag_at(active_at(t, 2, 1), 20.0, 1.0), [])
+    assert tsvt.SelectionGesture.autoscroll_rows(mut g, t) < 0
+    feed(mut t, "\x1b[?1049h")
+    assert tsvt.SelectionGesture.drag(mut g, t, select_drag_at(active_at(t, 2, 1), 20.0, 50.0), []) == .None
+}
+
+test "SelectionGesture: SelectionGesture double-click drag selects by word" {
+    let t = terminal_with(20, 5, 0)
+    print(mut t, "alpha beta gamma")
+    let g = tsvt.SelectionGesture.new()
+    let _ = tsvt.SelectionGesture.press(mut g, t, select_press(active_at(t, 1, 0), 1000), [])
+    let _ = tsvt.SelectionGesture.press(mut g, t, select_press(active_at(t, 1, 0), 1000), [])
+    assert tsvt.SelectionGesture.drag(mut g, t, select_drag_at(active_at(t, 7, 0), 70.0, 50.0), [' ']) == selected(active_at(t, 0, 0), active_at(t, 9, 0))
+}
+
+test "SelectionGesture: SelectionGesture double-click drag selects by word backwards" {
+    let t = terminal_with(20, 5, 0)
+    print(mut t, "alpha beta gamma")
+    let g = tsvt.SelectionGesture.new()
+    let _ = tsvt.SelectionGesture.press(mut g, t, select_press(active_at(t, 7, 0), 1000), [])
+    let _ = tsvt.SelectionGesture.press(mut g, t, select_press(active_at(t, 7, 0), 1000), [])
+    assert tsvt.SelectionGesture.drag(mut g, t, select_drag_at(active_at(t, 1, 0), 10.0, 50.0), [' ']) == selected(active_at(t, 0, 0), active_at(t, 9, 0))
+}
+
+test "SelectionGesture: SelectionGesture double-click drag on empty cell selects nearest word" {
+    let t = terminal_with(20, 5, 0)
+    print(mut t, "alpha beta")
+    let g = tsvt.SelectionGesture.new()
+    let _ = tsvt.SelectionGesture.press(mut g, t, select_press(active_at(t, 1, 0), 1000), [])
+    let _ = tsvt.SelectionGesture.press(mut g, t, select_press(active_at(t, 1, 0), 1000), [])
+    assert tsvt.SelectionGesture.drag(mut g, t, select_drag_at(active_at(t, 15, 0), 150.0, 50.0), [' ']) == selected(active_at(t, 0, 0), active_at(t, 9, 0))
+}
+
+test "SelectionGesture: SelectionGesture triple-click drag selects by line" {
+    let t = terminal_with(20, 5, 0)
+    print(mut t, "alpha beta\none two\nthree four")
+    let g = tsvt.SelectionGesture.new()
+    let _ = tsvt.SelectionGesture.press(mut g, t, select_press(active_at(t, 1, 0), 1000), [])
+    let _ = tsvt.SelectionGesture.press(mut g, t, select_press(active_at(t, 1, 0), 1000), [])
+    let _ = tsvt.SelectionGesture.press(mut g, t, select_press(active_at(t, 1, 0), 1000), [])
+    assert tsvt.SelectionGesture.drag(mut g, t, select_drag_at(active_at(t, 2, 2), 20.0, 50.0), []) == selected(active_at(t, 0, 0), active_at(t, 19, 2))
+}
+
+test "SelectionGesture: SelectionGesture triple-click drag selects by line backwards" {
+    let t = terminal_with(20, 5, 0)
+    print(mut t, "alpha beta\none two\nthree four")
+    let g = tsvt.SelectionGesture.new()
+    let _ = tsvt.SelectionGesture.press(mut g, t, select_press(active_at(t, 2, 2), 1000), [])
+    let _ = tsvt.SelectionGesture.press(mut g, t, select_press(active_at(t, 2, 2), 1000), [])
+    let _ = tsvt.SelectionGesture.press(mut g, t, select_press(active_at(t, 2, 2), 1000), [])
+    assert tsvt.SelectionGesture.drag(mut g, t, select_drag_at(active_at(t, 1, 0), 10.0, 50.0), []) == selected(active_at(t, 0, 0), active_at(t, 19, 2))
+}
+
+test "SelectionGesture: SelectionGesture triple-click keeps indentation" {
+    let t = terminal_with(20, 5, 0)
+    print(mut t, "    let x = 1;\n        y();")
+    let g = tsvt.SelectionGesture.new()
+    let _ = tsvt.SelectionGesture.press(mut g, t, select_press(active_at(t, 6, 0), 1000), [])
+    let _ = tsvt.SelectionGesture.press(mut g, t, select_press(active_at(t, 6, 0), 1000), [])
+    assert tsvt.SelectionGesture.press(mut g, t, select_press(active_at(t, 6, 0), 1000), []) == selected(active_at(t, 0, 0), active_at(t, 19, 0))
+    let dragged = tsvt.SelectionGesture.drag(mut g, t, select_drag_at(active_at(t, 2, 1), 20.0, 50.0), [])
+    assert select_text(t, dragged, true) == "    let x = 1;\n        y();"
+}
+
+test "SelectionGesture: SelectionGesture triple-click drag extends selection through blank line" {
+    let t = terminal_with(20, 5, 0)
+    print(mut t, "alpha beta")
+    let g = tsvt.SelectionGesture.new()
+    let _ = tsvt.SelectionGesture.press(mut g, t, select_press(active_at(t, 1, 0), 1000), [])
+    let _ = tsvt.SelectionGesture.press(mut g, t, select_press(active_at(t, 1, 0), 1000), [])
+    let _ = tsvt.SelectionGesture.press(mut g, t, select_press(active_at(t, 1, 0), 1000), [])
+    assert tsvt.SelectionGesture.drag(mut g, t, select_drag_at(active_at(t, 2, 1), 20.0, 50.0), []) == selected(active_at(t, 0, 0), active_at(t, 19, 1))
+}
+
+test "SelectionGesture: SelectionGesture distant press resets click count" {
+    let t = terminal_with(5, 5, 0)
+    print(mut t, "\nabcde")
+    let g = tsvt.SelectionGesture.new()
+    assert tsvt.SelectionGesture.press(mut g, t, select_press(active_at(t, 1, 1), 1000), []) == .None
+    assert tsvt.SelectionGesture.press(mut g, t, select_press(active_at(t, 4, 1), 1000), []) == .None
+}
+
+test "SelectionGesture: SelectionGesture expired repeat resets click count" {
+    let t = terminal_with(5, 5, 0)
+    print(mut t, "\nabcde")
+    let g = tsvt.SelectionGesture.new()
+    let first = tsvt.GesturePress { time: 1000, at: active_at(t, 1, 1), xpos: 1.0, ypos: 1.0, max_distance: 1.0, repeat_interval: 0, behaviors: tsvt.DEFAULT_SELECTION_BEHAVIORS }
+    let _ = tsvt.SelectionGesture.press(mut g, t, first, [])
+    let second = tsvt.GesturePress { time: 2000000, at: active_at(t, 1, 1), xpos: 1.0, ypos: 1.0, max_distance: 1.0, repeat_interval: 0, behaviors: tsvt.DEFAULT_SELECTION_BEHAVIORS }
+    assert tsvt.SelectionGesture.press(mut g, t, second, []) == .None
+}
+
+test "SelectionGesture: SelectionGesture backwards repeat time resets click count" {
+    let t = terminal_with(5, 5, 0)
+    print(mut t, "\nabcde")
+    let g = tsvt.SelectionGesture.new()
+    let _ = tsvt.SelectionGesture.press(mut g, t, select_press(active_at(t, 1, 1), 2000000000), [])
+    assert tsvt.SelectionGesture.press(mut g, t, select_press(active_at(t, 1, 1), 1000000000), []) == .None
+}
+
+test "SelectionGesture: SelectionGesture screen switch resets click count" {
+    let t = terminal_with(5, 5, 0)
+    print(mut t, "\nabcde")
+    let g = tsvt.SelectionGesture.new()
+    let _ = tsvt.SelectionGesture.press(mut g, t, select_press(active_at(t, 1, 1), 1000), [])
+    feed(mut t, "\x1b[?1049h")
+    print(mut t, "\nabcde")
+    assert tsvt.SelectionGesture.press(mut g, t, select_press(active_at(t, 1, 1), 1000), []) == .None
+}

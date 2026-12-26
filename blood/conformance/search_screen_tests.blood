@@ -1,0 +1,214 @@
+/// Translated from Ghostty terminal/search/screen.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "search/screen: simple search" {
+    let t = terminal(10, 2)
+    feed(mut t, "Fizz\r\nBuzz\r\nFizz\r\nBang")
+    let found = matches(t, "Fizz")
+    assert found.len() == 2
+    assert found[0].start == screen_at(t, 0, 2) && found[0].end == screen_at(t, 3, 2)
+    assert found[1].start == screen_at(t, 0, 0) && found[1].end == screen_at(t, 3, 0)
+}
+
+test "search/screen: simple search with history" {
+    let t = terminal_with(10, 2, 10000)
+    feed(mut t, "Fizz\r\n")
+    feed(mut t, times("\r\n", 300))
+    feed(mut t, "hello.")
+    let found = matches(t, "Fizz")
+    assert found.len() == 1
+    assert found[0].start == screen_at(t, 0, 0) && found[0].end == screen_at(t, 3, 0)
+}
+
+test "search/screen: reload active with history change" {
+    let t = terminal_with(10, 2, 10000)
+    feed(mut t, "Fizz\r\n")
+    let s = search_new("Fizz")
+    search_all(mut s, t)
+    assert s.count() == 1
+    feed(mut t, times("\r\n", 300))
+    feed(mut t, "2Fizz")
+    search_all(mut s, t)
+    assert s.count() == 2
+    assert search_is(search_newest(s, 0), active_at(t, 1, 1), active_at(t, 4, 1))
+    assert search_is(search_newest(s, 1), screen_at(t, 0, 0), screen_at(t, 3, 0))
+    feed(mut t, "\x1bc")
+    feed(mut t, "WeFizzing")
+    search_all(mut s, t)
+    assert s.count() == 1
+    assert search_is(search_newest(s, 0), active_at(t, 2, 0), active_at(t, 5, 0))
+}
+
+test "search/screen: active change contents" {
+    let t = terminal(10, 5)
+    feed(mut t, "Fuzz\r\nBuzz\r\nFizz\r\nBang")
+    let s = search_new("Fizz")
+    search_all(mut s, t)
+    assert s.count() == 1
+    feed(mut t, "\x1b[2J")
+    feed(mut t, "\x1b[H")
+    feed(mut t, "Bang\r\nFizz\r\nHello!")
+    search_all(mut s, t)
+    assert s.count() == 1
+    assert search_is(search_newest(s, 0), screen_at(t, 0, 1), screen_at(t, 3, 1))
+}
+
+test "search/screen: select next" {
+    let t = terminal(10, 2)
+    feed(mut t, "Fizz\r\nBuzz\r\nFizz\r\nBang")
+    let s = search_new("Fizz")
+    assert s.selected() is .None
+    search_all(mut s, t)
+    assert s.select_next()
+    assert search_is(s.selected(), screen_at(t, 0, 2), screen_at(t, 3, 2))
+    assert s.select_next()
+    assert search_is(s.selected(), screen_at(t, 0, 0), screen_at(t, 3, 0))
+    assert s.select_next()
+    assert search_is(s.selected(), screen_at(t, 0, 2), screen_at(t, 3, 2))
+}
+
+test "search/screen: select after resize resets stale flattened results" {
+    let t = terminal_with(10, 3, 10000)
+    feed(mut t, "Fizz\r\nBuzz")
+    let s = search_new("Fizz")
+    search_all(mut s, t)
+    assert s.select_next()
+    assert s.selected() is .Some(_)
+    t.resize(5, 3)
+    assert s.select_next()
+    assert s.selected() is .Some(_)
+}
+
+test "search/screen: select in active changes contents completely" {
+    let t = terminal(10, 5)
+    feed(mut t, "Fizz\r\nBuzz\r\nFizz\r\nBang")
+    let s = search_new("Fizz")
+    search_all(mut s, t)
+    assert s.select_next()
+    assert s.select_next()
+    assert search_is(s.selected(), screen_at(t, 0, 0), screen_at(t, 3, 0))
+    feed(mut t, "\x1b[2J")
+    feed(mut t, "\x1b[H")
+    feed(mut t, "Fuzz\r\nFizz\r\nHello!")
+    search_all(mut s, t)
+    // The selected match is gone and nothing is selected; Ghostty goes on to another match.
+    assert s.selected() is .None
+    assert s.select_next()
+    assert search_is(s.selected(), screen_at(t, 0, 1), screen_at(t, 3, 1))
+    feed(mut t, "\x1b[2J")
+    feed(mut t, "\x1b[H")
+    feed(mut t, "Fuzz\r\nFizz\r\nFizz")
+    search_all(mut s, t)
+    assert search_is(s.selected(), screen_at(t, 0, 1), screen_at(t, 3, 1))
+}
+
+test "search/screen: select into history" {
+    let t = terminal_with(10, 2, 10000)
+    feed(mut t, "Fizz\r\n")
+    feed(mut t, times("\r\n", 300))
+    feed(mut t, "hello.")
+    let s = search_new("Fizz")
+    search_all(mut s, t)
+    assert s.select_next()
+    assert search_is(s.selected(), screen_at(t, 0, 0), screen_at(t, 3, 0))
+    feed(mut t, "\x1b[2J")
+    feed(mut t, "\x1b[H")
+    feed(mut t, "yo yo")
+    s.update(t)
+    assert search_is(s.selected(), screen_at(t, 0, 0), screen_at(t, 3, 0))
+    feed(mut t, "\r\nfizz\r\nfizz\r\nfizz")
+    s.update(t)
+    assert search_is(s.selected(), screen_at(t, 0, 0), screen_at(t, 3, 0))
+}
+
+test "search/screen: select prev" {
+    let t = terminal(10, 2)
+    feed(mut t, "Fizz\r\nBuzz\r\nFizz\r\nBang")
+    let s = search_new("Fizz")
+    assert s.selected() is .None
+    search_all(mut s, t)
+    assert s.select_previous()
+    assert search_is(s.selected(), screen_at(t, 0, 0), screen_at(t, 3, 0))
+    assert s.select_previous()
+    assert search_is(s.selected(), screen_at(t, 0, 2), screen_at(t, 3, 2))
+    assert s.select_previous()
+    assert search_is(s.selected(), screen_at(t, 0, 0), screen_at(t, 3, 0))
+}
+
+test "search/screen: select prev then next" {
+    let t = terminal(10, 2)
+    feed(mut t, "Fizz\r\nBuzz\r\nFizz\r\nBang")
+    let s = search_new("Fizz")
+    search_all(mut s, t)
+    assert s.select_next()
+    assert search_is(s.selected(), screen_at(t, 0, 2), screen_at(t, 3, 2))
+    assert s.select_next()
+    assert search_is(s.selected(), screen_at(t, 0, 0), screen_at(t, 3, 0))
+    assert s.select_previous()
+    assert search_is(s.selected(), screen_at(t, 0, 2), screen_at(t, 3, 2))
+}
+
+test "search/screen: select prev with history" {
+    let t = terminal_with(10, 2, 10000)
+    feed(mut t, "Fizz\r\n")
+    feed(mut t, times("\r\n", 300))
+    feed(mut t, "Fizz.")
+    let s = search_new("Fizz")
+    search_all(mut s, t)
+    assert s.select_previous()
+    assert search_is(s.selected(), screen_at(t, 0, 0), screen_at(t, 3, 0))
+    assert s.select_previous()
+    assert search_is(s.selected(), active_at(t, 0, 1), active_at(t, 3, 1))
+}
+
+test "search/screen: select prev wraps when all matches are in history" {
+    let t = terminal_with(10, 2, 10000)
+    feed(mut t, "Fizz\r\n")
+    feed(mut t, times("\r\n", 300))
+    let s = search_new("Fizz")
+    search_all(mut s, t)
+    assert s.select_next()
+    assert s.select_previous()
+    assert s.selected() is .Some(_)
+}
+
+test "search/screen: select after all matches disappear drops the selection" {
+    let t = terminal(10, 2)
+    feed(mut t, "Fizz")
+    let s = search_new("Fizz")
+    search_all(mut s, t)
+    assert s.count() == 1
+    assert s.select_next()
+    assert s.selected() is .Some(_)
+    feed(mut t, "\x1b[1;1H    ")
+    s.update(t)
+    let _ = s.select_previous()
+    assert s.selected() is .None
+    assert s.count() == 0
+}
+
+test "search/screen: screen search no scrollback has no history" {
+    let t = terminal_with(10, 2, 0)
+    feed(mut t, "\x1b[?1049h")
+    feed(mut t, "Fizz\r\n")
+    feed(mut t, "\x1b[22J")
+    feed(mut t, "hello.")
+    let s = search_new("Fizz")
+    search_all(mut s, t)
+    assert s.count() == 0
+}
+
+test "search/screen: select after clearing scrollback" {
+    let t = terminal_with(10, 2, 10000)
+    feed(mut t, "error\r\n")
+    feed(mut t, times("error\r\n", 300))
+    feed(mut t, times("\r\n", 2))
+    feed(mut t, "error.")
+    let s = search_new("error")
+    search_all(mut s, t)
+    assert s.select_next()
+    assert s.selected() is .Some(_)
+    feed(mut t, "\x1b[3J")
+    let _ = s.select_next()
+    let _ = s.select_previous()
+}

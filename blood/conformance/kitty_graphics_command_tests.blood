@@ -1,0 +1,52 @@
+/// Translated from Ghostty terminal/kitty/graphics_command.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "kitty/graphics_command: ensure very large negative values don't get skipped" {
+    let t = images1_cells(5, 5)
+    let _ = images1_reply(mut t, "a=t,f=24,s=1,v=1,i=1;/wAA")
+    let _ = images1_reply(mut t, "a=p,i=1,z=-2000000000,C=1")
+    let shown = images1_placements(t)
+    assert shown.len() == 1 && shown[0].z == -2000000000
+}
+
+test "kitty/graphics_command: response: encode nothing without ID or image number" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=q,f=24,s=1,v=1;AAAA") == ""
+}
+
+test "kitty/graphics_command: response: encode with only image id" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=q,i=4,f=24,s=1,v=1;AAAA") == "\x1b_Gi=4;OK\x1b\\"
+}
+
+test "kitty/graphics_command: quiet value above two suppresses all responses" {
+    let t = images1_cells(5, 5)
+    assert images1_reply(mut t, "a=t,q=3,i=31,s=1,v=1") == ""
+}
+
+test "kitty/graphics_command: cursor movement value above one moves the cursor" {
+    let t = images1_cells(5, 5)
+    let u = images1_cells(5, 5)
+    let _ = images1_reply(mut t, "a=t,f=24,s=1,v=1,i=31;/wAA")
+    let _ = images1_reply(mut u, "a=t,f=24,s=1,v=1,i=31;/wAA")
+    let _ = images1_reply(mut t, "a=p,i=31,C=2,c=3,r=2")
+    let _ = images1_reply(mut u, "a=p,i=31,c=3,r=2")
+    assert t.cursor().x == u.cursor().x && t.cursor().y == u.cursor().y
+    assert t.cursor().x != 0 || t.cursor().y != 0
+}
+
+test "kitty/graphics_command: virtual placement value above one is virtual" {
+    let t = images1_cells(5, 5)
+    let _ = images1_reply(mut t, "a=t,f=24,s=1,v=1,i=31;/wAA")
+    let _ = images1_reply(mut t, "a=p,i=31,U=2,c=1,r=1")
+    let shown = images1_placements(t)
+    assert shown.len() == 1 && shown[0].virtual_placement
+}
+
+test "kitty/graphics_command: unknown flag key values still fail parsing" {
+    let t = images1_cells(5, 5)
+    for input in ["a=z,i=31", "a=d,d=w,i=31", "a=t,t=q,i=31", "a=t,o=q,i=31"] {
+        assert images1_reply(mut t, input) == ""
+    }
+    assert images1_image(t, 31) == "none"
+}

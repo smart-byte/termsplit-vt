@@ -1,0 +1,82 @@
+/// Translated from Ghostty terminal/dcs.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "dcs: unknown DCS command" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1bPAhello\x1b\\ok")
+    assert replies(mut t) == ""
+    assert stream_plain(t) == "ok"
+}
+
+test "dcs: XTGETTCAP command" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1bP+q536D756C78\x1b\\")
+    assert replies(mut t) == "\x1bP1+r536D756C78=5C455B343A25703125646D\x1b\\"
+}
+
+test "dcs: XTGETTCAP mixed case" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1bP+q536d756C78\x1b\\")
+    assert replies(mut t) == "\x1bP1+r536D756C78=5C455B343A25703125646D\x1b\\"
+}
+
+test "dcs: XTGETTCAP command multiple keys" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1bP+q536D756C78;536D756C78\x1b\\")
+    assert replies(mut t) == "\x1bP1+r536D756C78=5C455B343A25703125646D\x1b\\\x1bP1+r536D756C78=5C455B343A25703125646D\x1b\\"
+}
+
+test "dcs: XTGETTCAP command invalid data" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1bP+qwho;536D756C78\x1b\\")
+    assert replies(mut t) == "\x1bP1+r536D756C78=5C455B343A25703125646D\x1b\\"
+}
+
+test "dcs: DECRQSS command" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1bP$$qm\x1b\\")
+    assert replies(mut t) == "\x1bP1$$r0m\x1b\\"
+}
+
+test "dcs: DECRQSS invalid command" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1bP$$qz\x1b\\")
+    assert replies(mut t) == "\x1bP0$$r\x1b\\"
+    feed(mut t, "\x1bP$$q\" qq\x1b\\")
+    assert replies(mut t) == ""
+}
+
+test "dcs: DECRQSS response encoding" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1bP$$qz\x1b\\")
+    assert replies(mut t) == "\x1bP0$$r\x1b\\"
+    feed(mut t, "\x1b[1m\x1b[4:3m\x1bP$$qm\x1b\\")
+    assert replies(mut t) == "\x1bP1$$r0;1;4:3m\x1b\\"
+    feed(mut t, "\x1b[4 q\x1bP$$q q\x1b\\")
+    assert replies(mut t) == "\x1bP1$$r4 q\x1b\\"
+    feed(mut t, "\x1b[5;20r\x1bP$$qr\x1b\\")
+    assert replies(mut t) == "\x1bP1$$r5;20r\x1b\\"
+    feed(mut t, "\x1bP$$qs\x1b\\")
+    assert replies(mut t) == "\x1bP0$$r\x1b\\"
+    feed(mut t, "\x1b[?69h\x1b[3;70s\x1bP$$qs\x1b\\")
+    assert replies(mut t) == "\x1bP1$$r3;70s\x1b\\"
+}
+
+test "dcs: DECRQSS largest response fits fixed buffer" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[1;2;3;4:5;5;7;8;9;53;38:2::255:255:255;48:2::255:255:255m")
+    feed(mut t, "\x1bP$$qm\x1b\\")
+    assert replies(mut t) == "\x1bP1$$r0;1;2;3;4:5;53;5;7;8;9;38:2::255:255:255;48:2::255:255:255m\x1b\\"
+}
+
+test "dcs: DECRQSS XTQMODKEYS modifyOtherKeys" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[>4;2m\x1bP$$q>4m\x1b\\")
+    assert replies(mut t) == "\x1bP1$$r>4;2m\x1b\\"
+}
+
+test "dcs: DECRQSS XTQMODKEYS unsupported resource" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1bP$$q>0m\x1b\\")
+    assert replies(mut t) == "\x1bP0$$r\x1b\\"
+}

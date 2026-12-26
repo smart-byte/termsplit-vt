@@ -1,0 +1,8 @@
+/// Translated from Ghostty terminal/osc/parsers/kitty_dnd_protocol.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "osc/parsers/kitty_dnd_protocol: OSC 72: BEL terminator recorded" {
+    let t = drop_terminal(80, 24)
+    feed(mut t, "\x1b]72;t=q\x07")
+    assert replies(mut t) == "\x1b]72;t=q\x07"
+}

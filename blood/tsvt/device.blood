@@ -1,0 +1,47 @@
+/// Device attribute (DA1/DA2/DA3) and device status (DSR) replies.
+namespace tsvt
+
+/// Appends a DA1 reply: the conformance level, then each feature code, separated by `;`.
+priv fn device_primary(conformance_level: u16, features: [u16], mut out: std.bytes.Bytes) {
+    out.push_str("\x1b[?")
+    out.push_u64(conformance_level.to_u64())
+    for feature in features {
+        out.push_byte(';')
+        out.push_u64(feature.to_u64())
+    }
+    out.push_byte('c')
+}
+
+/// Appends a DA2 reply with the device type, firmware version and ROM cartridge number.
+priv fn device_secondary(device_type: u16, firmware_version: u16, rom_cartridge: u16, mut out: std.bytes.Bytes) {
+    out.push_str("\x1b[>")
+    out.push_u64(device_type.to_u64())
+    out.push_byte(';')
+    out.push_u64(firmware_version.to_u64())
+    out.push_byte(';')
+    out.push_u64(rom_cartridge.to_u64())
+    out.push_byte('c')
+}
+
+/// Appends a DA3 reply with the unit ID as eight uppercase hexadecimal digits in a DCS string.
+priv fn device_tertiary(unit_id: u32, mut out: std.bytes.Bytes) {
+    out.push_str("\x1bP!|")
+    let shift: u32 = 28
+    loop {
+        out.push_byte(DEVICE_HEX_UPPER[((unit_id >> shift) & 15).to_u64()])
+        if shift == 0 {
+            break ()
+        }
+        shift -= 4
+    }
+    out.push_str("\x1b\\")
+}
+
+priv const DEVICE_HEX_UPPER: [u8; 16] = b"0123456789ABCDEF"
+
+/// Host color scheme for the dark/light report.
+@derive(Copy, Eq, Show)
+pub enum ColorScheme {
+    Light
+    Dark
+}

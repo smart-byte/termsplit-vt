@@ -1,0 +1,143 @@
+namespace tsvt
+
+priv const GLYPH_TEST_TRIANGLE_B64: str = "AAEAZABkA4QDhAACAAABAQEB9P5wAyADhPzgAAA="
+
+test "triangle glyf decodes contours and absolute coordinates" {
+    let outline = glyph_decode_glyf(b"\x00\x01\x00\x64\x00\x64\x03\x84\x03\x84\x00\x02\x00\x00\x01\x01\x01\x01\xf4\xfe\x70\x03\x20\x03\x84\xfc\xe0\x00\x00")
+    let .Ok(triangle) = outline else {
+        assert false
+        return
+    }
+    assert triangle.contours.len() == 1 && triangle.contours[0] == 2
+    assert triangle.points.len() == 3
+    assert triangle.points[0] == GlyphPoint { x: 500, y: 900, on_curve: true }
+    assert triangle.points[1] == GlyphPoint { x: 100, y: 100, on_curve: true }
+    assert triangle.points[2] == GlyphPoint { x: 900, y: 100, on_curve: true }
+    assert GlyphOutline.contour_range(triangle, 0) is .Some((0, 3))
+    assert GlyphOutline.contour_range(triangle, 1) is .None
+}
+
+test "repeat and short-vector flags decode signed deltas" {
+    let outline = glyph_decode_glyf(b"\x00\x01\x00\x00\xff\xf0\x00\x10\x00\x00\x00\x03\x00\x00\x1f\x03\x01\x02\x04\x08\x01\x02\x04\x08")
+    let .Ok(decoded) = outline else {
+        assert false
+        return
+    }
+    assert decoded.points.len() == 4
+    assert decoded.points[0] == GlyphPoint { x: 1, y: -1, on_curve: true }
+    assert decoded.points[3] == GlyphPoint { x: 15, y: -15, on_curve: true }
+}
+
+test "same-coordinate flags reuse the previous value and can be off-curve" {
+    let outline = glyph_decode_glyf(b"\x00\x01\x00\x00\x00\x00\x00\x07\x00\x09\x00\x01\x00\x00\x30\x37\x07\x09")
+    let .Ok(decoded) = outline else {
+        assert false
+        return
+    }
+    assert decoded.points[0] == GlyphPoint { x: 0, y: 0, on_curve: false }
+    assert decoded.points[1] == GlyphPoint { x: 7, y: 9, on_curve: true }
+}
+
+test "zero-contour glyphs may be header only or carry an instruction length" {
+    let header = glyph_decode_glyf(b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00")
+    assert header is .Ok(_)
+    let with_length = glyph_decode_glyf(b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00")
+    assert with_length is .Ok(_)
+    let hinted = glyph_decode_glyf(b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01")
+    assert hinted is .Err(.Hinting)
+    let short = glyph_decode_glyf(b"\x00\x00\x00\x00\x00\x00\x00\x00\x00")
+    assert short is .Err(.Malformed)
+}
+
+test "composite, endpoint order, flag overrun and truncation are rejected" {
+    let composite = glyph_decode_glyf(b"\xff\xff\x00\x00\x00\x00\x00\x00\x00\x00")
+    assert composite is .Err(.Composite)
+    let endpoints = glyph_decode_glyf(b"\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x02\x00\x00")
+    assert endpoints is .Err(.Malformed)
+    let repeated = glyph_decode_glyf(b"\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x38\x01")
+    assert repeated is .Err(.Malformed)
+}
+
+test "base64 is strict about alphabet, length and canonical padding" {
+    for encoded in ["A", "AA=A", "AB==", "AAF=", "____", "AAAA===="] {
+        assert glyph_decode_payload(std.bytes.of_str(encoded)) is .Err(.Malformed)
+    }
+    assert glyph_decode_payload(std.bytes.of_str("%%%not-base64%%%")) is .Err(.Malformed)
+    assert glyph_decode_payload(std.bytes.of_str("AAAAAAAAAAAAAA==")) is .Ok(_)
+}
+
+test "decoded size limit is checked before decoding" {
+    let over = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < 21846 {
+        over.push_str("AAAA")
+        i += 1
+    }
+    assert glyph_decode_payload(over.view_of()) is .Err(.TooLarge)
+    let at_limit = std.bytes.Bytes.new()
+    let j: u64 = 0
+    while j < 21845 {
+        at_limit.push_str("AAAA")
+        j += 1
+    }
+    assert glyph_decode_payload(at_limit.view_of()) is .Ok(_)
+}
+
+test "registration triangle payload decodes through base64" {
+    assert glyph_decode_payload(std.bytes.of_str(GLYPH_TEST_TRIANGLE_B64)) is .Ok(_)
+}
+
+test "a contour ending at the largest point index decodes all 65536 points" {
+    let data = std.bytes.Bytes.new()
+    data.push_u16_be(1)
+    data.push_u16_be(0)
+    data.push_u16_be(0)
+    data.push_u16_be(0)
+    data.push_u16_be(0)
+    data.push_u16_be(0xffff)
+    data.push_u16_be(0)
+    let r: u64 = 0
+    while r < 256 {
+        data.push_bytes(b"\x39\xff")
+        r += 1
+    }
+    let .Ok(outline) = glyph_decode_glyf(data.view_of()) else {
+        assert false
+        return
+    }
+    assert outline.points.len() == 65536
+    assert GlyphOutline.contour_range(outline, 0) is .Some((0, 65536))
+}
+
+test "coordinate extrema reach the i32 bounds without overflow" {
+    let data = std.bytes.Bytes.new()
+    data.push_u16_be(1)
+    data.push_u16_be(0x8000)
+    data.push_u16_be(0x8000)
+    data.push_u16_be(0x7fff)
+    data.push_u16_be(0x7fff)
+    data.push_u16_be(0xffff)
+    data.push_u16_be(0)
+    let r: u64 = 0
+    while r < 256 {
+        data.push_bytes(b"\x09\xff")
+        r += 1
+    }
+    let x: u64 = 0
+    while x < 65536 {
+        data.push_u16_be(0x7fff)
+        x += 1
+    }
+    let y: u64 = 0
+    while y < 65536 {
+        data.push_u16_be(0x8000)
+        y += 1
+    }
+    let .Ok(outline) = glyph_decode_glyf(data.view_of()) else {
+        assert false
+        return
+    }
+    assert outline.points.len() == 65536
+    assert outline.points[65535].x == 2147418112
+    assert outline.points[65535].y == std.i32.MIN
+}

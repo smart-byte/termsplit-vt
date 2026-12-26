@@ -1,0 +1,836 @@
+/// Input parsing.
+///
+/// Text and complete control sequences inside one chunk are decoded in place. Everything else, such
+/// as sequences split between chunks, strings and malformed input, runs byte by byte through the
+/// VT500 state machine below, which both paths agree with.
+namespace tsvt
+
+priv const STATE_GROUND: u8 = 0
+priv const STATE_UTF8: u8 = 1
+priv const STATE_ESCAPE: u8 = 2
+priv const STATE_ESCAPE_INTERMEDIATE: u8 = 3
+priv const STATE_CSI_ENTRY: u8 = 4
+priv const STATE_CSI_PARAM: u8 = 5
+priv const STATE_CSI_INTERMEDIATE: u8 = 6
+priv const STATE_CSI_IGNORE: u8 = 7
+priv const STATE_DCS_ENTRY: u8 = 8
+priv const STATE_DCS_PARAM: u8 = 9
+priv const STATE_DCS_INTERMEDIATE: u8 = 10
+priv const STATE_DCS_IGNORE: u8 = 11
+priv const STATE_DCS_STRING: u8 = 12
+priv const STATE_OSC_STRING: u8 = 13
+priv const STATE_APC_STRING: u8 = 14
+/// The input ended inside a control sequence so far without anything unusual, which `Parser.capture`
+/// holds.
+priv const STATE_CUT: u8 = 15
+
+priv const MAX_PARAMS: u64 = 24
+
+priv struct Parser {
+    state: u8 = 0
+    /// Set once a string outgrew its limit; the rest is dropped.
+    overflow: bool = false
+    digits: bool = false
+    intermediate_count: u8 = 0
+    /// Up to four intermediate and private marker bytes, newest in the low byte.
+    intermediates: u32 = 0
+    value: u32 = 0
+    /// Bit `i` is set when a colon follows parameter `i`.
+    colons: u32 = 0
+    param_count: u64 = 0
+    params: [u16; 24] = [0; 24]
+    /// A scalar cut off by the end of a chunk: bits so far, bytes missing and the range of the next.
+    scalar: u32 = 0
+    scalar_need: u8 = 0
+    scalar_low: u8 = 0
+    scalar_high: u8 = 0
+    /// Payload of the current string, and the most bytes to keep.
+    capture: std.bytes.Bytes
+    capture_limit: u64 = 0
+}
+
+/// Applies terminal output and returns how much of it was used. Input may be cut anywhere,
+/// including inside a sequence or a character.
+///
+/// The result is less than `input.len()` when events or replies piled up, and after a request for
+/// another size: take the events and the replies, and call again with the rest.
+pub fn Terminal.write(mut t: Terminal, input: [u8]) -> u64 {
+    let at: u64 = 0
+    while at < input.len() && !t.blocked {
+        at = if t.parser.state == STATE_GROUND {
+            if at + SPAN_BYTES <= input.len() { write_ground(mut t, input, 0, at) } else { write_padded(mut t, input[at..input.len()], at) }
+        } else if t.parser.state == STATE_CUT {
+            at + write_cut(mut t, input[at..input.len()])
+        } else {
+            parse_pending(mut t, input, at)
+        }
+    }
+    at
+}
+
+/// Bytes that `write_ground` classifies together, and how many it needs so that as many can be read at
+/// each of them.
+priv const SPAN: u64 = 64
+priv const SPAN_BYTES: u64 = 128
+
+/// What the bytes of a span are, one bit for each.
+@derive(Copy)
+priv struct Span {
+    /// Everything but printable ASCII.
+    controls: u64
+    /// Everything but digits.
+    ends: u64
+    /// Everything but digits and semicolons, which the parameters of a control sequence consist of.
+    others: u64
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn span_of(bytes: [u8]) -> Span {
+    let chunk = std.simd.u8x64.load_slice(bytes, 0)
+    let semicolons = (chunk == std.simd.u8x64.splat(0x3B)).bitmask()
+    let digits = ((chunk - std.simd.u8x64.splat(0x30)) < std.simd.u8x64.splat(10)).bitmask()
+    let controls = ((chunk - std.simd.u8x64.splat(0x20)) >= std.simd.u8x64.splat(0x60)).bitmask()
+    Span { controls, ends: ~digits, others: ~(digits | semicolons) }
+}
+
+/// `write_ground` for the end of the input, which is shorter than what it needs. Returns the offset in
+/// the input where to go on; `text` starts at `from`.
+@inline(never)
+@overflow(wrap)
+priv fn write_padded(mut t: Terminal, text: [u8], from: u64) -> u64 {
+    let padded: [u8; 256] = [0; 256]
+    let count = std.num.min(text.len(), SPAN_BYTES)
+    for i in 0..count { padded[i] = text[i] }
+    from + write_ground(mut t, padded[0..count + SPAN_BYTES], SPAN_BYTES, 0)
+}
+
+/// Most bytes kept of a control sequence that the end of the input cut off. With as many more they fit
+/// into `write_padded`.
+priv const CUT_MAX: u64 = 38
+
+/// Keeps the start of a control sequence, which is all that is left of the input, for `write_cut`.
+/// Returns false when it is not of the usual form.
+@inline
+@overflow(wrap)
+priv fn cut_keep(mut t: Terminal, start: [u8]) -> bool {
+    if start.len() > CUT_MAX || (start.len() > 1 && start[1] != '[') { return false }
+    for i in 2..start.len() {
+        if !is_parameter(start[i]) { return false }
+    }
+    t.parser.capture.clear()
+    t.parser.capture.push_bytes(start)
+    t.parser.state = STATE_CUT
+    true
+}
+
+/// Whether `b` neither ends a control sequence nor does anything by itself inside one.
+@inline(always)
+priv fn is_parameter(b: u8) -> bool { b >= 0x20 && b < 0x40 }
+
+/// Goes on with a control sequence that the end of the last input cut off. Returns how much of `input`
+/// was used.
+@inline(never)
+@overflow(wrap)
+priv fn write_cut(mut t: Terminal, input: [u8]) -> u64 {
+    let kept = t.parser.capture.len()
+    let most = std.num.min(input.len(), CUT_MAX)
+    let count: u64 = 0
+    while count < most && is_parameter(input[count]) { count += 1 }
+    if count == input.len() && kept > 1 && kept + count <= CUT_MAX {
+        t.parser.capture.push_bytes(input)
+        return count
+    }
+    count = std.num.min(count + 1, input.len())
+    let text: [u8; 80] = [0; 80]
+    for i in 0..kept { text[i] = t.parser.capture.view_of()[i] }
+    for i in 0..count { text[kept + i] = input[i] }
+    t.parser.state = STATE_GROUND
+    let end = kept + count
+    let at = write_padded(mut t, text[0..end], 0)
+    while at < end {
+        at = if t.parser.state == STATE_GROUND { write_token(mut t, text[0..end], at) } else { parse_pending(mut t, text[0..end], at) }
+    }
+    count
+}
+
+/// Handles text and complete sequences from `from` on. The last `padding` bytes are not input. Returns
+/// where to go on, which is before the end when the state machine has to take over, when events and
+/// replies piled up or when fewer than `SPAN_BYTES` bytes are left.
+///
+/// Where a token ends follows from the bits of its span alone, so that the processor can go on with
+/// the next ones while it still works on what this one means.
+@inline(never)
+@overflow(wrap)
+priv fn write_ground(mut t: Terminal, input: [u8], padding: u64, from: u64) -> u64 {
+    let at = from
+    let text = input[0..input.len() - padding]
+    while at < text.len() && at + SPAN_BYTES <= input.len() && !t.blocked {
+        let bytes = input[at..at + SPAN_BYTES]
+        let span = span_of(bytes)
+        let whole = at + SPAN <= text.len()
+        if !whole {
+            let past = ~0u64 << (text.len() - at)
+            span.controls |= past
+            span.others &= ~past
+        }
+        let i: u64 = 0
+        // A sequence that starts later has no parameters in this span.
+        while i < SPAN - 2 {
+            let run = span.controls >> i
+            if run & 1 == 0 {
+                if run == 0 {
+                    // Text that goes on after the span starts the next one.
+                    if i == 0 {
+                        i = printable_end(text, at + SPAN) - at
+                        print_ascii(mut t, text[at..at + i])
+                    }
+                    break
+                }
+                let count = run.trailing_zeros()
+                if t.print_flags == PRINT_PEN { pen_refresh(mut t) }
+                if t.print_flags == 0 && !t.screen.pending_wrap && t.screen.x + count < t.cols && row_put(mut t, bytes[i..i + SPAN], count, false) {
+                    i += count
+                    if i >= SPAN - 2 { break }
+                } else {
+                    i += print_to_edge(mut t, bytes[i..i + SPAN], count)
+                    if i >= SPAN - 2 { break }
+                    continue
+                }
+            }
+            let word = std.bytes.load_u64_le(bytes, i)
+            if word & 0xFFFF == 0x5B1B {
+                let length = csi_in_span(mut t, bytes, span, i, word >> 16)
+                if length != 0 {
+                    i += length
+                    if t.blocked { return at + i }
+                    continue
+                }
+                if span.others >> (i + 2) == 0 {
+                    // A sequence that goes on after the span starts the next one.
+                    if i != 0 && whole { break }
+                    if cut_keep(mut t, text[at + i..text.len()]) { return text.len() }
+                }
+            } else if word & 0xFF_FFFF == 0x42_281B && t.screen.charset & 3 == SET_ASCII {
+                // The set that is in use already.
+                i += 3
+                continue
+            } else if word & 0xFF == 0x0D {
+                carriage_return(mut t)
+                i += 1
+                continue
+            } else if word & 0xFF == 0x09 {
+                cursor_tab(mut t)
+                i += 1
+                continue
+            } else if word & 0xFF == 0x0A {
+                line_feed(mut t)
+                if t.modes & MODE_LINEFEED != 0 { carriage_return(mut t) }
+                i += 1
+                // Another line may end in this span with something else.
+                let stop = (i + (span.controls >> i).trailing_zeros()) & 63
+                if t.screen.y == t.bottom && (span.controls >> i == 0 || bytes[stop] < 0x20) { i = print_lines(mut t, text, at + i) - at }
+                continue
+            }
+            if at + i == text.len() { return at + i }
+            i = (if word & 0x80 != 0 { print_utf8(mut t, input, text.len(), at + i) } else { write_token(mut t, text, at + i) }) - at
+            if t.parser.state != STATE_GROUND || t.blocked { return at + i }
+        }
+        at += i
+    }
+    at
+}
+
+/// Handles the text, control or sequence that starts at `at` and returns where it ends.
+@inline(never)
+@overflow(wrap)
+priv fn write_token(mut t: Terminal, input: [u8], at: u64) -> u64 {
+    let b = input[at]
+    if b >= 0x80 { return print_utf8(mut t, input, input.len(), at) }
+    if b >= 0x20 {
+        let stop = printable_end(input, at + 1)
+        print_ascii(mut t, input[at..stop])
+        return stop
+    }
+    if b == 0x1B { return escape_direct(mut t, input, at) }
+    control(mut t, b)
+    if b == 0x0A && t.screen.y == t.bottom { print_lines(mut t, input, at + 1) } else { at + 1 }
+}
+
+/// Index of the first byte from `from` on that is not in 0x20-0x7F.
+@inline(always)
+@overflow(wrap)
+priv fn printable_end(input: [u8], from: u64) -> u64 {
+    let at = from
+    let end = input.len()
+    while at + 64 <= end {
+        let others = unprintable_64(input, at)
+        if others != 0 { return at + others.trailing_zeros() }
+        at += 64
+    }
+    while at + 16 <= end {
+        let chunk = std.simd.u8x16.load_slice(input, at)
+        let other = ((chunk - std.simd.u8x16.splat(0x20)) >= std.simd.u8x16.splat(0x60)).bitmask()
+        if other != 0 { return at + other.trailing_zeros().to_u64() }
+        at += 16
+    }
+    while at < end && input[at] >= 0x20 && input[at] < 0x80 { at += 1 }
+    at
+}
+
+/// C0 controls.
+@inline
+priv fn control(mut t: Terminal, b: u8) {
+    match b {
+        0x0D => carriage_return(mut t)
+        0x0A | 0x0B | 0x0C => {
+            line_feed(mut t)
+            if t.modes & MODE_LINEFEED != 0 { carriage_return(mut t) }
+        }
+        0x08 => cursor_left(mut t, 1)
+        0x09 => cursor_tab(mut t)
+        0x07 => event_push(mut t, .Bell)
+        0x05 => {
+            t.replies.push_bytes(t.host.answerback.view_of())
+            replies_check(mut t)
+        }
+        0x0E => charset_shift_left(mut t, 1)
+        0x0F => charset_shift_left(mut t, 0)
+        _ => {}
+    }
+}
+
+/// An escape or control sequence that starts at `at`. Complete ones run at once; the rest goes to the
+/// state machine. Returns where to continue.
+@inline
+@overflow(wrap)
+priv fn escape_direct(mut t: Terminal, input: [u8], at: u64) -> u64 {
+    let next: u8 = if at + 1 < input.len() { input[at + 1] } else { 0 }
+    if next == '[' {
+        let after = csi_long(mut t, input, at + 2)
+        if after != 0 { return after }
+    } else if next >= 0x20 && next < 0x30 {
+        let final: u8 = if at + 2 < input.len() { input[at + 2] } else { 0 }
+        if final >= 0x30 && final < 0x7F {
+            esc_dispatch(mut t, final, next.to_u32())
+            return at + 3
+        }
+    } else if next >= 0x30 && next < 0x7F && !(next == ']' || next == 'P' || next == 'X' || next == '^' || next == '_') {
+        esc_dispatch(mut t, next, 0)
+        return at + 2
+    }
+    if cut_keep(mut t, input[at..input.len()]) { return input.len() }
+    t.parser.state = STATE_ESCAPE
+    parser_clear(mut t.parser)
+    at + 1
+}
+
+/// The control sequence at `at` of `bytes`, whose parameters `word` starts with. Returns its length, or
+/// zero when it is not of the usual forms or not complete, and nothing was done. Finals from `t` on are
+/// not usual.
+@inline(always)
+@overflow(wrap)
+priv fn csi_in_span(mut t: Terminal, bytes: [u8], span: Span, at: u64, word: u64) -> u64 {
+    let from = at + 2
+    let ends = span.ends >> from
+    // The first byte that is not a digit tells the common forms apart.
+    let digits = ends.trailing_zeros()
+    let c = bytes[(from + digits) & 63]
+    if c == 'm' {
+        // No number at all counts as zero.
+        if digits > 3 || !pen_code(mut t.screen.pen, if digits == 0 { 0 } else { digits_of(word, digits) }) { return 0 }
+        pen_changed(mut t)
+        return digits + 3
+    }
+    if c != ';' {
+        if ends == 0 || c < 0x40 || c >= 't' || digits > 4 { return 0 }
+        csi_short(mut t, c, if digits == 0 { 0 } else { 1 }, if digits == 0 { 0 } else { number_of(word, digits) }, 0)
+        return digits + 3
+    }
+    let others = span.others >> from
+    if others == 0 { return 0 }
+    let length = others.trailing_zeros()
+    let final = bytes[(from + length) & 63]
+    // The bytes after each parameter, up to the one that ends the sequence.
+    let list = ends & (others ^ (others - 1))
+    if final != 'm' {
+        if final < 0x40 || final >= 't' || list > 0xFF { return 0 }
+        let place = (list & 0xFF) * 16
+        if PAIRS[place + 15] != 0 { return 0 }
+        let pair = pair_of(std.simd.u8x16.load_slice(bytes, from & 63), std.simd.u8x16.load_slice(PAIRS, place))
+        if final == 'H' { cursor_goto(mut t, pair & 0xFFFF_FFFF, pair >> 32) } else { csi_short(mut t, final, 2, pair & 0xFFFF_FFFF, pair >> 32) }
+        return length + 3
+    }
+    // `38;` or `48;`, then the kind of the color. Mostly the sequence is about nothing else.
+    let color: u64 = 0
+    if word & 0xFF_F8FF_FFF8 == 0x3B_303B_3830 && (word & 7) - 3 < 2 {
+        let kind = (word >> 24) & 7
+        if kind == 2 {
+            let shape = TRIPLES[(list >> 5) & 0xFFF].to_u64()
+            if shape != 0 && (shape >> 5) + 5 == length {
+                color = COLOR_RGB.to_u64() | triple_of(std.simd.u8x16.load_slice(bytes, (from + 5) & 63), shape)
+            }
+        } else if kind == 5 && length - 6 < 3 && list >> 5 == 1u64 << (length - 5) {
+            color = COLOR_PALETTE.to_u64() | (number_of(std.bytes.load_u64_le(bytes, (from + 5) & 63), length - 5) & 0xFF)
+        }
+    }
+    if color != 0 { pen_color(mut t.screen.pen, word & 7, color) } else if !pen_list(mut t.screen.pen, bytes, from, list) { return 0 }
+    pen_changed(mut t)
+    length + 3
+}
+
+/// For two numbers of one to three digits: where the hundreds, tens and ones of the first one are and
+/// then those of the second, with a byte after each three. 255 stands for a digit that is not there.
+/// The index of a row has bit `i` set when byte `i` ends a number. The last byte of the rows for
+/// anything else is not zero.
+priv const PAIRS: [u8; 4096] = pairs()
+
+@overflow(wrap)
+priv fn pairs() -> [u8; 4096] {
+    let table: [u8; 4096] = [255; 4096]
+    for first in 1..4 {
+        for second in 1..4 {
+            let row = ((1u64 << first) | (1u64 << (first + 1 + second))) * 16
+            for i in 0..first { table[row + 3 - first + i] = i.to_u8() }
+            for i in 0..second { table[row + 7 - second + i] = (first + 1 + i).to_u8() }
+            table[row + 15] = 0
+        }
+    }
+    table
+}
+
+/// The two numbers in `text`, the second one in the high half. `order` is from `PAIRS`.
+@inline(always)
+@overflow(wrap)
+priv fn pair_of(text: simd<u8, 16>, order: simd<u8, 16>) -> u64 {
+    let digits = std.simd.u8x16.swizzle(text, order) & std.simd.u8x16.splat(0x0F)
+    let weights = std.simd.u8x16.from_array([100, 10, 1, 0, 100, 10, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    let numbers: [u8; 16] = [0; 16]
+    std.simd.u32x4.store(std.simd.u8x16.udot(std.simd.u32x4.splat(0), digits, weights), mut numbers, 0)
+    std.bytes.load_u64_le(numbers, 0)
+}
+
+/// The number that `length` digits, one to four, at the start of `word` stand for.
+@inline(always)
+@overflow(wrap)
+priv fn number_of(word: u64, length: u64) -> u64 {
+    // The last digit goes to the top byte, and what follows the number goes away.
+    let digits = (word << (0 - length * 8)) & 0x0F0F_0F0F_0F0F_0F0F
+    let pairs = digits * 0xA01
+    ((pairs >> 40) & 0xFF) * 100 + (pairs >> 56)
+}
+
+/// The control sequence whose parameters start at `from`, of any form. Returns where it ends, or zero
+/// when it is not complete or malformed, and nothing was done.
+@inline(never)
+@overflow(wrap)
+priv fn csi_long(mut t: Terminal, input: [u8], from: u64) -> u64 {
+    let i = from
+    let marks: u32 = 0
+    if i < input.len() && input[i] >= 0x3C && input[i] <= 0x3F {
+        marks = input[i].to_u32()
+        i += 1
+    }
+    let count: u64 = 0
+    let colons: u32 = 0
+    loop {
+        let start = i
+        let value: u32 = 0
+        while i < input.len() && input[i] >= '0' && input[i] <= '9' {
+            value = std.num.min(value * 10 + (input[i] - '0').to_u32(), 0xFFFF)
+            i += 1
+        }
+        if i == input.len() { return 0 }
+        let empty = i == start
+        let b = input[i]
+        i += 1
+        if b == ';' || b == ':' {
+            if count >= MAX_PARAMS || (b == ':' && empty && count == 0 && marks == 0) { return 0 }
+            t.parser.params[count] = value.to_u16()
+            if b == ':' { colons |= 1u32 << count.to_u32() }
+            count += 1
+            continue
+        }
+        if b < 0x40 || b >= 0x7F { return 0 }
+        if count < MAX_PARAMS {
+            if !empty || sgr_ends_empty(b, count) {
+                t.parser.params[count] = value.to_u16()
+                count += 1
+            }
+            csi_dispatch(mut t, b, marks, count, colons)
+        }
+        return i
+    }
+}
+
+/// Decodes and prints UTF-8 from `at`. Returns where it stopped, which is after the first character
+/// or later.
+///
+/// Malformed input prints one U+FFFD for each maximal valid prefix, or for a byte that cannot start
+/// a character.
+@overflow(wrap)
+priv fn print_utf8(mut t: Terminal, input: [u8], end: u64, from: u64) -> u64 {
+    let at = from
+    while at < end && input[at] >= 0x80 {
+        let next = print_mixed(mut t, input, at)
+        if next != at {
+            at = next
+            continue
+        }
+        utf8_begin(mut t.parser, input[at])
+        at += 1
+        let valid = t.parser.scalar_need != 0
+        while valid && t.parser.scalar_need != 0 {
+            if at == end {
+                t.parser.state = STATE_UTF8
+                return at
+            }
+            valid = utf8_continue(mut t.parser, input[at])
+            if valid { at += 1 }
+        }
+        let c = if valid { t.parser.scalar } else { 0xFFFD }
+        // C1 controls encoded as UTF-8 do nothing.
+        if c >= 0xA0 { print_scalar(mut t, c) }
+    }
+    at
+}
+
+/// Starts a character. `scalar_need` stays zero when `b` cannot start one.
+@inline
+@overflow(wrap)
+priv fn utf8_begin(mut p: Parser, b: u8) {
+    p.scalar_low = 0x80
+    p.scalar_high = 0xBF
+    p.scalar_need = 0
+    if b >= 0xC2 && b < 0xE0 {
+        p.scalar = (b & 0x1F).to_u32()
+        p.scalar_need = 1
+    } else if b >= 0xE0 && b < 0xF0 {
+        p.scalar = (b & 0x0F).to_u32()
+        p.scalar_need = 2
+        if b == 0xE0 { p.scalar_low = 0xA0 }
+        if b == 0xED { p.scalar_high = 0x9F }
+    } else if b >= 0xF0 && b < 0xF5 {
+        p.scalar = (b & 0x07).to_u32()
+        p.scalar_need = 3
+        if b == 0xF0 { p.scalar_low = 0x90 }
+        if b == 0xF4 { p.scalar_high = 0x8F }
+    }
+}
+
+/// Adds a continuation byte. Returns false, leaving the byte unused, when it does not continue.
+@inline
+@overflow(wrap)
+priv fn utf8_continue(mut p: Parser, b: u8) -> bool {
+    if b < p.scalar_low || b > p.scalar_high { return false }
+    p.scalar = (p.scalar << 6) | (b & 0x3F).to_u32()
+    p.scalar_need -= 1
+    p.scalar_low = 0x80
+    p.scalar_high = 0xBF
+    true
+}
+
+priv fn parser_clear(mut p: Parser) {
+    p.digits = false
+    p.intermediate_count = 0
+    p.intermediates = 0
+    p.value = 0
+    p.colons = 0
+    p.param_count = 0
+}
+
+/// Runs the state machine from `at` until it is back in ground state or input ends.
+@overflow(wrap)
+priv fn parse_pending(mut t: Terminal, input: [u8], from: u64) -> u64 {
+    let at = from
+    while at < input.len() && t.parser.state != STATE_GROUND && !t.blocked {
+        let state = t.parser.state
+        if state >= STATE_DCS_STRING {
+            at = parse_string(mut t, input, at)
+        } else if state == STATE_UTF8 {
+            if utf8_continue(mut t.parser, input[at]) {
+                at += 1
+                if t.parser.scalar_need == 0 {
+                    t.parser.state = STATE_GROUND
+                    if t.parser.scalar >= 0xA0 { print_scalar(mut t, t.parser.scalar) }
+                }
+            } else {
+                t.parser.state = STATE_GROUND
+                print_scalar(mut t, 0xFFFD)
+            }
+        } else {
+            parse_byte(mut t, input[at])
+            at += 1
+        }
+    }
+    at
+}
+
+/// Transitions that apply in every state unless the state says otherwise. Returns false if `b` has none.
+priv fn parse_anywhere(mut t: Terminal, b: u8) -> bool {
+    if b == 0x1B {
+        t.parser.state = STATE_ESCAPE
+        parser_clear(mut t.parser)
+        return true
+    }
+    if b == 0x18 || b == 0x1A {
+        t.parser.state = STATE_GROUND
+        return true
+    }
+    if b < 0x80 || b > 0x9F { return false }
+    match b {
+        0x9C => t.parser.state = STATE_GROUND
+        0x98 | 0x9E => string_skip(mut t)
+        0x9F => string_begin(mut t, STATE_APC_STRING)
+        0x9D => string_begin(mut t, STATE_OSC_STRING)
+        0x9B => {
+            t.parser.state = STATE_CSI_ENTRY
+            parser_clear(mut t.parser)
+        }
+        0x90 => {
+            t.parser.state = STATE_DCS_ENTRY
+            parser_clear(mut t.parser)
+        }
+        _ => {
+            t.parser.state = STATE_GROUND
+            esc_dispatch(mut t, b - 0x40, 0)
+        }
+    }
+    true
+}
+
+/// One byte in an escape, CSI or DCS header state.
+@overflow(wrap)
+priv fn parse_byte(mut t: Terminal, b: u8) {
+    let state = t.parser.state
+    if b > 0x7F && state == STATE_DCS_IGNORE { return }
+    if parse_anywhere(mut t, b) || b > 0x7F { return }
+    if b < 0x20 {
+        // Controls inside a sequence run at once, except in DCS headers.
+        if state < STATE_DCS_ENTRY { control(mut t, b) }
+        return
+    }
+    if b == 0x7F { return }
+    if b < 0x30 {
+        if state == STATE_CSI_IGNORE || state == STATE_DCS_IGNORE { return }
+        parser_collect(mut t.parser, b)
+        t.parser.state = match state {
+            STATE_ESCAPE | STATE_ESCAPE_INTERMEDIATE => STATE_ESCAPE_INTERMEDIATE
+            STATE_CSI_ENTRY | STATE_CSI_PARAM | STATE_CSI_INTERMEDIATE => STATE_CSI_INTERMEDIATE
+            _ => STATE_DCS_INTERMEDIATE
+        }
+        return
+    }
+    match state {
+        STATE_ESCAPE => parse_escape(mut t, b)
+        STATE_ESCAPE_INTERMEDIATE => {
+            t.parser.state = STATE_GROUND
+            esc_dispatch(mut t, b, t.parser.intermediates)
+        }
+        STATE_CSI_ENTRY | STATE_CSI_PARAM | STATE_CSI_INTERMEDIATE => {
+            if b >= 0x40 {
+                t.parser.state = STATE_GROUND
+                if sgr_ends_empty(b, t.parser.param_count) { t.parser.digits = true }
+                if parser_finish_params(mut t.parser) {
+                    csi_dispatch(mut t, b, t.parser.intermediates, t.parser.param_count, t.parser.colons)
+                }
+            } else {
+                t.parser.state = parse_param(mut t.parser, state, b, STATE_CSI_ENTRY, STATE_CSI_PARAM, STATE_CSI_IGNORE)
+            }
+        }
+        STATE_CSI_IGNORE => if b >= 0x40 { t.parser.state = STATE_GROUND }
+        STATE_DCS_ENTRY | STATE_DCS_PARAM | STATE_DCS_INTERMEDIATE => {
+            if b >= 0x40 {
+                string_begin(mut t, STATE_DCS_STRING)
+                let valid = parser_finish_params(mut t.parser)
+                t.parser.overflow = !valid
+                if valid { dcs_begin(mut t, b) }
+            } else if b == ':' {
+                t.parser.state = STATE_DCS_IGNORE
+            } else {
+                t.parser.state = parse_param(mut t.parser, state, b, STATE_DCS_ENTRY, STATE_DCS_PARAM, STATE_DCS_IGNORE)
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A parameter byte (0x30-0x3F) of a CSI or DCS header. Private markers are only valid first.
+priv fn parse_param(mut p: Parser, state: u8, b: u8, entry: u8, param: u8, ignore: u8) -> u8 {
+    if state != entry && state != param { return ignore }
+    if b >= 0x3C {
+        if state != entry { return ignore }
+        parser_collect(mut p, b)
+        return param
+    }
+    if b == ':' && state == entry { return ignore }
+    parser_param(mut p, b)
+    param
+}
+
+priv fn parse_escape(mut t: Terminal, b: u8) {
+    match b {
+        '[' => t.parser.state = STATE_CSI_ENTRY
+        ']' => string_begin(mut t, STATE_OSC_STRING)
+        'P' => t.parser.state = STATE_DCS_ENTRY
+        'X' | '^' => string_skip(mut t)
+        '_' => string_begin(mut t, STATE_APC_STRING)
+        _ => {
+            t.parser.state = STATE_GROUND
+            esc_dispatch(mut t, b, 0)
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn parser_collect(mut p: Parser, b: u8) {
+    if p.intermediate_count >= 4 { return }
+    p.intermediates = (p.intermediates << 8) | b.to_u32()
+    p.intermediate_count += 1
+}
+
+/// One digit or separator.
+@overflow(wrap)
+priv fn parser_param(mut p: Parser, b: u8) {
+    if b == ';' || b == ':' {
+        if p.param_count >= MAX_PARAMS { return }
+        p.params[p.param_count] = p.value.to_u16()
+        if b == ':' { p.colons |= 1u32 << p.param_count.to_u32() }
+        p.param_count += 1
+        p.value = 0
+        p.digits = false
+        return
+    }
+    p.value = std.num.min(p.value * 10 + (b - '0').to_u32(), 0xFFFF)
+    p.digits = true
+}
+
+/// Stores the last parameter. Returns false when the sequence has too many and must be dropped.
+@overflow(wrap)
+priv fn parser_finish_params(mut p: Parser) -> bool {
+    if p.param_count >= MAX_PARAMS { return false }
+    if p.digits {
+        p.params[p.param_count] = p.value.to_u16()
+        p.param_count += 1
+    }
+    true
+}
+
+/// Whether the last parameter, left out after a separator, stands for zero: `CSI 1 ; m` ends bold. The
+/// other sequences take a parameter that isn't there the same way without it.
+@inline(always)
+priv fn sgr_ends_empty(final: u8, count: u64) -> bool { final == 'm' && count != 0 }
+
+priv fn string_begin(mut t: Terminal, state: u8) {
+    t.parser.state = state
+    t.parser.overflow = false
+    t.parser.capture.clear()
+    t.parser.capture_limit = STRING_HEAD
+    t.parser.scalar_need = 0
+}
+
+/// SOS and PM: a string that nothing is done with.
+priv fn string_skip(mut t: Terminal) {
+    string_begin(mut t, STATE_APC_STRING)
+    t.parser.overflow = true
+}
+
+/// Bytes kept before a string says what it is, enough for every OSC number and APC prefix.
+priv const STRING_HEAD: u64 = 8
+
+/// Collects payload bytes from `at` and ends the string at its terminator.
+@overflow(wrap)
+priv fn parse_string(mut t: Terminal, input: [u8], from: u64) -> u64 {
+    let state = t.parser.state
+    let at = from
+    let end = input.len()
+    while at < end {
+        let stop = payload_end(input, at)
+        if stop > at {
+            t.parser.scalar_need = 0
+            string_put(mut t, input[at..stop])
+            at = stop
+            if at == end { return at }
+        }
+        let b = input[at]
+        at += 1
+        if b == 0x1B || b == 0x18 || b == 0x1A || (b == 0x07 && state == STATE_OSC_STRING) {
+            if (b == 0x18 || b == 0x1A) && state != STATE_DCS_STRING {
+                // CAN and SUB cancel the string. A device control string acts on what it received, as
+                // on a VT500.
+                t.parser.capture = std.bytes.Bytes.new()
+            } else {
+                string_end(mut t, state, if b == 0x07 { .Bel } else { .St })
+            }
+            t.parser.state = STATE_GROUND
+            if b == 0x1B {
+                t.parser.state = STATE_ESCAPE
+                parser_clear(mut t.parser)
+            }
+            return at
+        }
+        if b >= 0x80 && state == STATE_APC_STRING {
+            // The bytes of a character are no C1 controls.
+            if t.parser.scalar_need != 0 && b < 0xC0 {
+                t.parser.scalar_need -= 1
+                continue
+            }
+            if b > 0x9F {
+                t.parser.scalar_need = if b < 0xC2 || b > 0xF4 { 0 } else if b < 0xE0 { 1 } else if b < 0xF0 { 2 } else { 3 }
+                continue
+            }
+            // Only ST ends the string properly.
+            if b == 0x9C { string_end(mut t, state, .St) } else { t.parser.capture = std.bytes.Bytes.new() }
+            let _ = parse_anywhere(mut t, b)
+            return at
+        }
+        let keep = match state {
+            STATE_OSC_STRING => b >= 0x20
+            STATE_DCS_STRING => b != 0x7F
+            _ => true
+        }
+        t.parser.scalar_need = 0
+        if keep { string_put(mut t, input[at - 1..at]) }
+    }
+    at
+}
+
+/// End of the run of bytes 0x20-0x7E from `from`, which every string takes as payload.
+@inline
+@overflow(wrap)
+priv fn payload_end(input: [u8], from: u64) -> u64 {
+    let at = from
+    let end = input.len()
+    while at + 32 <= end {
+        let chunk = std.simd.u8x32.load_slice(input, at)
+        let other = ((chunk - std.simd.u8x32.splat(0x20)) >= std.simd.u8x32.splat(0x5F)).bitmask()
+        if other != 0 { return at + other.trailing_zeros().to_u64() }
+        at += 32
+    }
+    while at < end && input[at] >= 0x20 && input[at] < 0x7F { at += 1 }
+    at
+}
+
+/// Keeps payload up to the limit of the string's kind, which its first bytes decide.
+@overflow(wrap)
+priv fn string_put(mut t: Terminal, bytes: [u8]) {
+    if t.parser.overflow { return }
+    if t.parser.capture.len() + bytes.len() > t.parser.capture_limit {
+        let head: [u8; 16] = [0; 16]
+        let kept = std.num.min(t.parser.capture.len(), 16)
+        for i in 0..kept { head[i] = t.parser.capture.view_of()[i] }
+        let known = kept
+        for b in bytes {
+            if known == 16 { break }
+            head[known] = b
+            known += 1
+        }
+        t.parser.capture_limit = string_limit(t, head[0..known])
+        if t.parser.capture.len() + bytes.len() > t.parser.capture_limit {
+            t.parser.overflow = true
+            t.parser.capture = std.bytes.Bytes.new()
+            return
+        }
+    }
+    t.parser.capture.push_bytes(bytes)
+}

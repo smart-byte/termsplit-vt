@@ -1,0 +1,28 @@
+# Changelog
+
+All notable changes to TermSplit VT for Blood are documented in this file. The engine packages are
+`tsvt` (Blood), `tsvt-c` (C library, `capi/`), `tsvt-wasm` (browser module, `wasm/`) and
+`tsvt-examples`. The npm package `@termsplit/terminal` has its own changelog in `packages/terminal`.
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-31
+
+First public version, under the MIT License. `provenance.json` gives the origin of every file.
+
+### Added
+
+- `tsvt`: the terminal engine. Parser, screen with scrollback and reflow, colors and palettes,
+  Unicode 18.0.0 widths and grapheme clusters, mode 2027, shell marks (OSC 133), hyperlinks (OSC 8),
+  clipboard (OSC 52 and OSC 5522), Kitty drag and drop (OSC 72), Kitty graphics with PNG and
+  animation, Kitty keyboard and multiple-cursor protocols, the Glyph Protocol, status and resume reports of
+  programs (OSC 7501 and OSC 7577), rectangle operations, selection and search, snapshots, and the encoders
+  for keys, mouse, paste and focus.
+- `tsvt-c`: the C library, with `tsvt.h`, a static and a shared library, and tests under
+  AddressSanitizer and UndefinedBehaviorSanitizer.
+- `tsvt-wasm`: the browser module, which `@termsplit/terminal` ships.
+- `tsvt-examples`: eleven programs, each run by a test that checks its output: a first program, first text on
+  a screen, a stream fed in pieces, drawing with damage, a new size, colors, images, input encoders, selection
+  and search, snapshot and restore, and a `/bin/sh` script on a pseudo-terminal.
+- Documentation: the embedding guide `blood/README.md`, the notices in `THIRD_PARTY_NOTICES.md` and
+  the origin of every file in `provenance.json`.

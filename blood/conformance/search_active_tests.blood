@@ -1,0 +1,25 @@
+/// Translated from Ghostty terminal/search/active.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "search/active: simple search" {
+    let t = terminal(10, 10)
+    feed(mut t, "Fizz\r\nBuzz\r\nFizz\r\nBang")
+    let s = search_new("Fizz")
+    s.update(t)
+    assert s.count() == 2
+    assert search_is(s.get(0), active_at(t, 0, 0), active_at(t, 3, 0))
+    assert search_is(s.get(1), active_at(t, 0, 2), active_at(t, 3, 2))
+}
+
+test "search/active: clear screen and search" {
+    let t = terminal(10, 10)
+    feed(mut t, "Fizz\r\nBuzz\r\nFizz\r\nBang")
+    let s = search_new("Fizz")
+    s.update(t)
+    feed(mut t, "\x1b[2J")
+    feed(mut t, "\x1b[H")
+    feed(mut t, "Buzz\r\nFizz\r\nBuzz")
+    s.update(t)
+    assert s.count() == 1
+    assert search_is(s.get(0), active_at(t, 0, 1), active_at(t, 3, 1))
+}

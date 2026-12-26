@@ -1,0 +1,1715 @@
+/// Helpers of the translations: what a Ghostty test does, said with the public interface of `tsvt`.
+namespace conformance
+
+/// A press of `key` with no modifier and no text, as Ghostty's `.{ .key = key }`.
+fn input_event(key: tsvt.Key) -> tsvt.KeyEvent {
+    tsvt.KeyEvent { action: .Press, key, modifiers: tsvt.KeyMods {}, consumed: tsvt.KeyMods {}, composing: false, unshifted_codepoint: 0 }
+}
+
+/// The bytes that `key_encode` appends for one event. Nothing is appended on error.
+fn input_encoded(e: tsvt.KeyEvent, text: [u8], o: tsvt.KeyOptions) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let _ = tsvt.key_encode(e, text, o, mut out)
+    out
+}
+
+fn input_is(out: std.bytes.Bytes, expected: [u8]) -> bool { std.bytes.eq(out.view_of(), expected) }
+
+/// Kitty flags with every bit set, as `.{ .disambiguate = true, ... }` in Ghostty's tests.
+fn input_flags_all() -> tsvt.KeyOptions {
+    tsvt.KeyOptions { flags: tsvt.KeyFlags { disambiguate: true, report_events: true, report_alternates: true, report_all: true, report_associated: true } }
+}
+
+fn input_disambiguate() -> tsvt.KeyOptions { tsvt.KeyOptions { flags: tsvt.KeyFlags { disambiguate: true } } }
+
+fn input_disambiguate_all() -> tsvt.KeyOptions { tsvt.KeyOptions { flags: tsvt.KeyFlags { disambiguate: true, report_all: true } } }
+
+fn input_report_all() -> tsvt.KeyOptions { tsvt.KeyOptions { flags: tsvt.KeyFlags { report_all: true } } }
+
+fn input_mouse_size(screen: u32, cell: u32) -> tsvt.MouseSize {
+    tsvt.MouseSize { screen_width: screen, screen_height: screen, cell_width: cell, cell_height: cell, padding_top: 0, padding_bottom: 0, padding_right: 0, padding_left: 0 }
+}
+
+fn input_mouse_options(mode: tsvt.MouseEventMode, format: tsvt.MouseFormat) -> tsvt.MouseOptions {
+    tsvt.MouseOptions { event_mode: mode, format, size: input_mouse_size(1000, 1) }
+}
+
+fn input_mouse(action: tsvt.MouseAction, button: Option<tsvt.MouseButton>, x: f32, y: f32) -> tsvt.MouseEvent {
+    tsvt.MouseEvent { action, button, modifiers: tsvt.MouseModifiers {}, position: tsvt.MousePosition { x, y } }
+}
+
+/// The bytes that `mouse_encode` appends for a copy of `state`.
+fn input_mouse_encoded(e: tsvt.MouseEvent, o: tsvt.MouseOptions, state: tsvt.MouseState) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let local = state
+    let _ = tsvt.mouse_encode(e, o, mut local, mut out)
+    out
+}
+
+/// Like `input_mouse_encoded`, but the state of the caller is updated.
+fn input_mouse_encoded_state(e: tsvt.MouseEvent, o: tsvt.MouseOptions, mut state: tsvt.MouseState) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let _ = tsvt.mouse_encode(e, o, mut state, mut out)
+    out
+}
+
+fn input_paste_encoded(data: [u8], bracketed: bool) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    tsvt.paste_encode(data, bracketed, mut out)
+    out
+}
+
+/// The options that a host takes from a terminal before each event.
+fn input_mouse_from_terminal(t: tsvt.Terminal, screen: u32) -> tsvt.MouseOptions {
+    tsvt.MouseOptions { event_mode: t.mouse_events(), format: t.mouse_format(), size: input_mouse_size(screen, 1) }
+}
+
+/// `Selection.init(start, end, false)`.
+fn select_range(start: tsvt.Point, end: tsvt.Point) -> tsvt.Selection { tsvt.Selection { start, end, rectangle: false } }
+
+/// Ghostty's `boundary_codepoints` for word selection.
+const SELECT_WORD_BOUNDARIES: [u32; 20] = [0, ' ', '\t', '\'', '"', '\u{2502}', '`', '|', ':', ';', ',', '(', ')', '[', ']', '{', '}', '<', '>', '$']
+
+/// Every cell from `start` to `end` selects the same word, whose text is `expected`.
+fn check_select_word_cases(text: str, cols: u64, boundaries: [u32], start: u64, end: u64, expected: str) {
+    let t = terminal_with(cols, 4, 0)
+    print(mut t, text)
+    for offset in start..=end {
+        let at = active_at(t, offset % cols, offset / cols)
+        assert t.select_word(at, boundaries) == selected(active_at(t, start % cols, start / cols), active_at(t, end % cols, end / cols))
+        assert select_text(t, t.select_word(at, boundaries), true) == expected
+    }
+}
+
+/// The text of a selection, empty when there is none.
+fn select_text(t: tsvt.Terminal, sel: Option<tsvt.Selection>, trim: bool) -> str {
+    let .Some(s) = sel else { return "" }
+    selection_string(t, s, trim)
+}
+
+/// `Selection.init(start, end, true)`.
+fn select_rect(start: tsvt.Point, end: tsvt.Point) -> tsvt.Selection { tsvt.Selection { start, end, rectangle: true } }
+
+/// Ghostty's `testPress`: the pointer on the cell, pixels equal to the cell, a press repeats within one pixel.
+fn select_press(at: tsvt.Point, time: u64) -> tsvt.GesturePress {
+    tsvt.GesturePress { time, at, xpos: at.x.to_f64(), ypos: at.row.to_f64(), max_distance: 1.0, repeat_interval: std.u64.MAX, behaviors: tsvt.DEFAULT_SELECTION_BEHAVIORS }
+}
+
+/// `select_press` with the pointer at the pixels `xpos` and `ypos`.
+fn select_press_px(at: tsvt.Point, time: u64, xpos: f64, ypos: f64) -> tsvt.GesturePress {
+    tsvt.GesturePress { time, at, xpos, ypos, max_distance: 1.0, repeat_interval: std.u64.MAX, behaviors: tsvt.DEFAULT_SELECTION_BEHAVIORS }
+}
+
+/// `select_press` with the behaviors of the click counts given.
+fn select_press_as(at: tsvt.Point, time: u64, behaviors: [tsvt.SelectionBehavior; 3]) -> tsvt.GesturePress {
+    tsvt.GesturePress { time, at, xpos: at.x.to_f64(), ypos: at.row.to_f64(), max_distance: 1.0, repeat_interval: std.u64.MAX, behaviors }
+}
+
+/// Ghostty's `testDrag`: the pointer on `at` at the pixels (`xpos`, `ypos`), 5 columns of 10 px, 100 px high.
+fn select_drag_at(at: tsvt.Point, xpos: f64, ypos: f64) -> tsvt.GestureDrag {
+    tsvt.GestureDrag { at, xpos, ypos, rectangle: false, geometry: tsvt.GestureGeometry { columns: 5, cell_width: 10, padding_left: 0, screen_height: 100.0 } }
+}
+
+/// Ghostty's `testDragSelection`: a press on cell `floor(click_x)` of row `click_y` at the pixel `floor(10 * click_x) + 5` (5 px of padding), then a drag to `drag_x` and `drag_y` on a 10 by 5 grid of 10 px cells. The selection must span `start` to `end`.
+fn check_select_drag(click_x: f64, click_y: u64, drag_x: f64, drag_y: u64, start_x: u64, start_y: u64, end_x: u64, end_y: u64, rect: bool) {
+    let t = terminal_with(10, 5, 0)
+    let g = tsvt.SelectionGesture.new()
+    let geometry = tsvt.GestureGeometry { columns: 10, cell_width: 10, padding_left: 5, screen_height: 110.0 }
+    let press = tsvt.GesturePress { time: 1000, at: active_at(t, std.f64.floor(click_x).to_u64(), click_y), xpos: std.f64.floor(click_x * 10.0) + 5.0, ypos: 10.0 + 20.0 * click_y.to_f64(), max_distance: 1.0, repeat_interval: std.u64.MAX, behaviors: tsvt.DEFAULT_SELECTION_BEHAVIORS }
+    let _ = tsvt.SelectionGesture.press(mut g, t, press, [])
+    let ev = tsvt.GestureDrag { at: active_at(t, std.f64.floor(drag_x).to_u64(), drag_y), xpos: std.f64.floor(drag_x * 10.0) + 5.0, ypos: 10.0 + 20.0 * drag_y.to_f64(), rectangle: rect, geometry }
+    assert tsvt.SelectionGesture.drag(mut g, t, ev, []) == .Some(tsvt.Selection { start: active_at(t, start_x, start_y), end: active_at(t, end_x, end_y), rectangle: rect })
+}
+
+/// `check_select_drag` for a drag that selects nothing.
+fn check_select_drag_null(click_x: f64, click_y: u64, drag_x: f64, drag_y: u64, rect: bool) {
+    let t = terminal_with(10, 5, 0)
+    let g = tsvt.SelectionGesture.new()
+    let geometry = tsvt.GestureGeometry { columns: 10, cell_width: 10, padding_left: 5, screen_height: 110.0 }
+    let press = tsvt.GesturePress { time: 1000, at: active_at(t, std.f64.floor(click_x).to_u64(), click_y), xpos: std.f64.floor(click_x * 10.0) + 5.0, ypos: 10.0 + 20.0 * click_y.to_f64(), max_distance: 1.0, repeat_interval: std.u64.MAX, behaviors: tsvt.DEFAULT_SELECTION_BEHAVIORS }
+    let _ = tsvt.SelectionGesture.press(mut g, t, press, [])
+    let ev = tsvt.GestureDrag { at: active_at(t, std.f64.floor(drag_x).to_u64(), drag_y), xpos: std.f64.floor(drag_x * 10.0) + 5.0, ypos: 10.0 + 20.0 * drag_y.to_f64(), rectangle: rect, geometry }
+    assert tsvt.SelectionGesture.drag(mut g, t, ev, []) == .None
+}
+
+/// A search for the text of `needle`.
+fn search_new(needle: str) -> tsvt.Search {
+    let bytes = std.bytes.of_str(needle)
+    tsvt.Search.new(bytes.view_of())
+}
+
+/// `Search.update` followed by `Search.step` until no older rows are left: what Ghostty's `searchAll` does.
+fn search_all(mut s: tsvt.Search, t: tsvt.Terminal) {
+    s.update(t)
+    while !s.step(t, 1000) {}
+}
+
+/// Whether the match `m` runs from `start` to `end`.
+fn search_is(m: Option<tsvt.Match>, start: tsvt.Point, end: tsvt.Point) -> bool {
+    match m {
+        .Some(x) => x.start == start && x.end == end
+        .None => false
+    }
+}
+
+/// The match that Ghostty's `matchAt` gives for `i`: counted from the newest.
+fn search_newest(s: tsvt.Search, i: u64) -> Option<tsvt.Match> {
+    let n = s.count()
+    if i < n { s.get(n - 1 - i) } else { .None }
+}
+
+/// The text of the sliding-window tests that are named after two pages. The page boundary is internal and
+/// not forced: all of it is one page here. Its last row of text ends with "boo!", and the next row holds
+/// "hello. boo!".
+fn search_two_pages() -> tsvt.Terminal {
+    let t = terminal_with(80, 24, 1000)
+    feed(mut t, times("\r\n", 22))
+    feed(mut t, times("x", 76))
+    feed(mut t, "boo!\r\nhello. boo!")
+    t
+}
+
+/// Fixed-seed generator for the random operations of the incremental test.
+@derive(Copy)
+struct RenderRng { state: u64 }
+
+@overflow(wrap)
+fn RenderRng.below(mut r: RenderRng, n: u64) -> u64 {
+    r.state = r.state * 6364136223846793005 + 1442695040888963407
+    (r.state >> 33) % n
+}
+
+/// The background of a cell that has nothing but a background, as a run of its row shows it.
+fn render_cell_bg(t: tsvt.Terminal, at: tsvt.Point) -> u32 {
+    let row = tsvt.Row.new()
+    if !t.read_row(at.row - t.first_row(), mut row) { return tsvt.COLOR_NONE }
+    let start: u64 = 0
+    for i in 0..row.runs.len() {
+        let run = row.runs.get(i)
+        if at.x >= start && at.x < run.end { return t.run_style(row, run).bg }
+        start = run.end
+    }
+    tsvt.COLOR_NONE
+}
+
+/// Cells of the row of `at` that carry the hyperlink of `at`, zero when `at` has none.
+fn render_link_cells(t: tsvt.Terminal, at: tsvt.Point) -> u64 {
+    let link = style_at(t, at).link
+    if link == 0 { return 0 }
+    let n: u64 = 0
+    for x in 0..t.cols() {
+        if style_at(t, tsvt.Point { row: at.row, x }).link == link { n += 1 }
+    }
+    n
+}
+
+/// A placeholder run as Ghostty's test writes it: the row of the screen, then the column, the
+/// width and the image and placement ids, then the fragment row and column.
+@derive(Copy, Eq, Show)
+struct RenderRun { y: u64, x: u64, width: u64, image_id: u32, placement_id: u32, row: u32, col: u32 }
+
+fn render_run(y: u64, x: u64, width: u64, image_id: u32, placement_id: u32, row: u32, col: u32) -> RenderRun {
+    RenderRun { y, x, width, image_id, placement_id, row, col }
+}
+
+/// The placeholder runs of every screen row of `t`, in order.
+fn render_placeholder_runs(t: tsvt.Terminal) -> Vec<RenderRun> {
+    let out: Vec<RenderRun> = []
+    let runs: Vec<tsvt.PlaceholderRun> = []
+    for y in 0..t.rows() {
+        t.placeholder_runs(y, mut runs)
+        for run in runs {
+            out.push(RenderRun { y, x: run.screen_col, width: run.width.to_u64(), image_id: run.image_id, placement_id: run.placement_id, row: run.img_row, col: run.img_col })
+        }
+    }
+    out
+}
+
+/// Writes `input` with the grapheme cluster mode on and checks the runs it leaves.
+fn check_render_placeholder_case(input: str, expected: Vec<RenderRun>) {
+    let t = terminal(10, 5)
+    feed(mut t, "\x1b[?2027h")
+    feed(mut t, input)
+    let frame = tsvt.Frame.new()
+    let _ = t.update(mut frame)
+    assert render_placeholder_runs(t) == expected
+    let images: Vec<tsvt.ImagePlacement> = []
+    t.images(mut images)
+    assert images.len() == 0
+}
+
+/// Whether `tsvt.color_parse` reads `input` as the color (r, g, b).
+fn render_parse_is(input: str, r: u8, g: u8, b: u8) -> bool {
+    match tsvt.color_parse(std.bytes.of_str(input)) {
+        .Some(c) => c.r == r && c.g == g && c.b == b,
+        .None => false,
+    }
+}
+
+/// Whether `tsvt.color_parse` refuses `input`.
+fn render_parse_none(input: str) -> bool {
+    match tsvt.color_parse(std.bytes.of_str(input)) {
+        .Some(_) => false,
+        .None => true,
+    }
+}
+
+/// The raw words, scalars and used count of row `index` (counted from the oldest row), as a string.
+fn render_row_snapshot(t: tsvt.Terminal, index: u64) -> str {
+    let row = tsvt.Row.new()
+    let out = std.bytes.Bytes.new()
+    if !t.read_row(index, mut row) { return "" }
+    let scalars = std.buf.new<u32>()
+    for x in 0..t.cols() {
+        if x < row.used {
+            out.push_u64(row.cells.get(x))
+            out.push_byte(' ')
+            scalars.clear()
+            t.row_scalars(row, x, mut scalars)
+            for i in 0..scalars.len() {
+                out.push_u64(scalars.get(i).to_u64())
+                out.push_byte(',')
+            }
+        } else {
+            out.push_byte('-')
+        }
+        out.push_byte(';')
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// One random operation of the incremental test, as the same bytes Ghostty's test writes.
+fn render_random_op(mut t: tsvt.Terminal, mut rng: RenderRng) {
+    let op = rng.below(19)
+    if op <= 2 {
+        let n = 1 + rng.below(30)
+        for i in 0..n { print_scalar(mut t, (65 + rng.below(26)).to_u32()) }
+    } else if op <= 4 {
+        let n = 1 + rng.below(10)
+        for i in 0..n { feed(mut t, "x\r\n") }
+    } else if op == 5 {
+        let row = 1 + rng.below(8)
+        let col = 1 + rng.below(20)
+        feed(mut t, "\x1b[${row};${col}H")
+    } else if op == 6 {
+        let style = rng.below(4)
+        feed(mut t, if style == 0 { "\x1b[1m" } else if style == 1 { "\x1b[48;2;30;60;90m" } else if style == 2 { "\x1b[38;5;120m" } else { "\x1b[0m" })
+    } else if op == 7 {
+        let kind = rng.below(5)
+        feed(mut t, if kind == 0 { "\x1b[K" } else if kind == 1 { "\x1b[1K" } else if kind == 2 { "\x1b[J" } else if kind == 3 { "\x1b[2J" } else { "\x1b[3J" })
+    } else if op == 8 {
+        let n = 1 + rng.below(4)
+        feed(mut t, "\x1b[${n}L")
+    } else if op == 9 {
+        let n = 1 + rng.below(4)
+        feed(mut t, "\x1b[${n}M")
+    } else if op == 10 {
+        let n = 1 + rng.below(4)
+        feed(mut t, "\x1b[${n}S")
+    } else if op == 11 {
+        let n = 1 + rng.below(4)
+        feed(mut t, "\x1b[${n}T")
+    } else if op == 12 {
+        let top = 1 + rng.below(4)
+        let bot = top + 1 + rng.below(8 - top)
+        feed(mut t, "\x1b[${top};${bot}r")
+    } else if op == 13 {
+        let n = 1 + rng.below(5)
+        feed(mut t, "\x1b[${n}@")
+    } else if op == 14 {
+        let n = 1 + rng.below(5)
+        feed(mut t, "\x1b[${n}P")
+    } else if op == 15 {
+        feed(mut t, "\x1bM")
+    } else if op == 16 {
+        feed(mut t, "字👨‍👩‍👧")
+    } else if op == 17 {
+        feed(mut t, if rng.below(2) == 0 { "\x1b[?1049h" } else { "\x1b[?1049l" })
+    } else {
+        feed(mut t, "\x1b#8")
+    }
+}
+
+/// Whether the cursor row lies in the viewport that is `offset` rows above the bottom of the screen.
+fn render_cursor_in_view(t: tsvt.Terminal, offset: u64) -> bool { t.cursor().y + offset < t.rows() }
+
+/// Ghostty's default palette entry `index` as 0xRRGGBB: the named colors, the 6x6x6 cube, the gray ramp.
+fn render_default_rgb(index: u64) -> u64 {
+    let named = [0x1D1F21u64, 0xCC6666, 0xB5BD68, 0xF0C674, 0x81A2BE, 0xB294BB, 0x8ABEB7, 0xC5C8C6, 0x666666, 0xD54E53, 0xB9CA4A, 0xE7C547, 0x7AA6DA, 0xC397D8, 0x70C0B1, 0xEAEAEA]
+    if index < 16 { return named[index] }
+    if index >= 232 {
+        let v = (index - 232) * 10 + 8
+        return (v << 16) | (v << 8) | v
+    }
+    let cube = index - 16
+    let levels = [0u64, 95, 135, 175, 215, 255]
+    (levels[cube / 36] << 16) | (levels[(cube / 6) % 6] << 8) | levels[cube % 6]
+}
+
+/// One Kitty graphics command, as the bytes a program sends.
+fn render_apc(mut t: tsvt.Terminal, body: str) { feed(mut t, "\x1b_G${body}\x1b\\") }
+
+/// A stored image as `a=t` gives it. Its pixels are not drawn by these tests.
+fn render_store(mut t: tsvt.Terminal, image: u32) { render_apc(mut t, "a=t,i=${image},f=24,s=1,v=1;AAAA") }
+
+/// Moves the cursor to the cell `x`, `y` of the screen, counted from zero.
+fn render_cursor(mut t: tsvt.Terminal, x: u64, y: u64) {
+    let row = y + 1
+    let col = x + 1
+    feed(mut t, "\x1b[${row};${col}H")
+}
+
+/// A placement of image 1 at the cell `x`, `y` of the screen.
+fn render_fixed(mut t: tsvt.Terminal, placement: u32, x: u64, y: u64, cols: u64, rows: u64) {
+    render_cursor(mut t, x, y)
+    render_apc(mut t, "a=p,i=1,p=${placement},c=${cols},r=${rows},C=1")
+}
+
+/// A virtual placement of image 1, positioned by placeholder cells.
+fn render_virtual(mut t: tsvt.Terminal, placement: u32, cols: u64, rows: u64) {
+    render_apc(mut t, "a=p,i=1,p=${placement},c=${cols},r=${rows},U=1,C=1")
+}
+
+/// A placement of image 1 at `h`, `v` cells from the placement `parent`.
+fn render_relative(mut t: tsvt.Terminal, placement: u32, parent: u32, h: i64, v: i64, cols: u64, rows: u64) {
+    render_apc(mut t, "a=p,i=1,p=${placement},P=1,Q=${parent},H=${h},V=${v},c=${cols},r=${rows},C=1")
+}
+
+/// The image placements of the shown screen, as `Terminal.images` lists them.
+fn render_images(t: tsvt.Terminal) -> Vec<tsvt.ImagePlacement> {
+    let out: Vec<tsvt.ImagePlacement> = []
+    t.images(mut out)
+    out
+}
+
+/// The listed image placement with this placement id, if there is one.
+fn render_placement(t: tsvt.Terminal, placement_id: u32) -> Option<tsvt.ImagePlacement> {
+    for p in render_images(t) {
+        if p.placement_id == placement_id { return .Some(p) }
+    }
+    .None
+}
+
+/// Whether `Terminal.images` lists a placement with this placement id.
+fn render_listed(t: tsvt.Terminal, placement_id: u32) -> bool {
+    for p in render_images(t) {
+        if p.placement_id == placement_id { return true }
+    }
+    false
+}
+
+/// Ghostty's scene of the placement generation tests: a fixed placement at (0, 4), a virtual
+/// placement 2, and a placeholder cell of both at (3, 1) with foreground 1 and underline color 2.
+fn render_generation_scene(mut t: tsvt.Terminal) {
+    feed(mut t, "\x1b[?2027h")
+    render_store(mut t, 1)
+    render_fixed(mut t, 1, 0, 4, 1, 1)
+    render_virtual(mut t, 2, 1, 1)
+    feed(mut t, "\x1b[38;5;1m\x1b[58;5;2m")
+    render_cursor(mut t, 3, 1)
+    feed(mut t, "\u{10EEEE}\u{0305}\u{0305}")
+    feed(mut t, "\x1b[0m")
+}
+
+/// The plain or VT text from `start` to the last cell of the active screen.
+fn format_from(t: tsvt.Terminal, start: tsvt.Point, unwrap: bool) -> str {
+    formatted(t, tsvt.FormatOptions { unwrap: unwrap, selection: .Some(tsvt.Selection { start: start, end: active_at(t, t.cols() - 1, t.rows() - 1), rectangle: false }) })
+}
+
+/// The text of the selection from `start` to `end`.
+priv fn format_between(t: tsvt.Terminal, start: tsvt.Point, end: tsvt.Point, unwrap: bool, rectangle: bool) -> str {
+    formatted(t, tsvt.FormatOptions { unwrap: unwrap, selection: .Some(tsvt.Selection { start: start, end: end, rectangle: rectangle }) })
+}
+
+/// `Terminal.format` in the VT form with the given `FORMAT_*` bits.
+fn format_vt(t: tsvt.Terminal, extra: u32) -> str { formatted(t, tsvt.FormatOptions { kind: .Vt, extra: extra }) }
+
+/// The extras that Ghostty's terminal formatter emits by default: its palette and the styles.
+fn format_styles() -> u32 { tsvt.FORMAT_PALETTE | tsvt.FORMAT_STYLE | tsvt.FORMAT_HYPERLINK }
+
+/// A terminal of the same size that has read the VT form of `t` with the `FORMAT_*` bits `extra`.
+fn format_replay(t: tsvt.Terminal, extra: u32) -> tsvt.Terminal {
+    let back = terminal(t.cols(), t.rows())
+    feed(mut back, format_vt(t, extra))
+    back
+}
+
+/// The columns where a tab from the left margin stops, up to the last column. Changes `t`.
+fn format_tab_columns(mut t: tsvt.Terminal) -> Vec<u64> {
+    feed(mut t, "\x1b[1G")
+    let stops: Vec<u64> = []
+    while t.cursor().x < t.cols() - 1 {
+        feed(mut t, "\t")
+        stops.push(t.cursor().x)
+    }
+    stops
+}
+
+/// `Terminal.format` in the HTML form.
+fn format_html(t: tsvt.Terminal) -> str { formatted(t, tsvt.FormatOptions { kind: .Html }) }
+
+fn term1_clean(mut t: tsvt.Terminal, mut frame: tsvt.Frame) {
+    let _ = t.update(mut frame)
+    frame.drawn()
+}
+
+/// Whether row `y` of the screen changed since the last `term1_clean`.
+fn term1_dirty(mut t: tsvt.Terminal, mut frame: tsvt.Frame, y: u64) -> bool {
+    let _ = t.update(mut frame)
+    frame.row_changed(y)
+}
+
+/// Prints code points one after another, as `Terminal.print` does.
+fn term1_print(mut t: tsvt.Terminal, scalars: [u32]) {
+    let out = std.bytes.Bytes.new()
+    for i in 0..scalars.len() { out.push_scalar(scalars[i]) }
+    feed_bytes(mut t, out.view_of())
+}
+
+/// Prints `scalars` with mode 2027 on, and checks the cursor column that Ghostty's `graphemeWidth` gives.
+fn check_term1_parity(scalars: [u32], expected: u64) {
+    let t = terminal(80, 5)
+    feed(mut t, "\x1b[?2027h")
+    term1_print(mut t, scalars)
+    assert t.cursor().y == 0
+    assert t.cursor().x == expected
+}
+
+/// Feeds `input` and tells whether row `y` changed by it; the frame is clean again afterwards.
+fn term1_dirty_after(mut t: tsvt.Terminal, mut frame: tsvt.Frame, input: str, y: u64) -> bool {
+    feed(mut t, input)
+    let changed = term1_dirty(mut t, mut frame, y)
+    frame.drawn()
+    changed
+}
+
+fn term1_title(t: tsvt.Terminal) -> str { std.text.from_utf8_lossy(t.title()) }
+
+fn term1_wd(t: tsvt.Terminal) -> str { std.text.from_utf8_lossy(t.working_directory()) }
+
+/// The URI of the hyperlink of a cell, empty without one.
+fn term1_uri(t: tsvt.Terminal, at: tsvt.Point) -> str {
+    let link = style_at(t, at).link
+    if t.link(link) is .Some(l) { return std.text.from_utf8_lossy(l.uri) }
+    ""
+}
+
+/// A terminal whose `Config.scrollback_bytes` is zero.
+fn term1_zero_bytes(cols: u64, rows: u64) -> tsvt.Terminal {
+    tsvt.Terminal.new(tsvt.Config { cols, rows, scrollback_bytes: 0 })
+}
+
+/// One row of the table of the Fitzpatrick test: input at column `x` (zero based), where the base and
+/// its cell and the cursor end up. Every base and every second code point is tried.
+priv fn check_term1_fitzpatrick(x: u64, wraparound: bool, base_x: u64, base_y: u64, wide: bool, cursor_x: u64, cursor_y: u64, pending_wrap: bool) {
+    let bases: [u32] = [0x261D, 0x26F9, 0x270C, 0x270D, 0x1F3CB, 0x1F3CC, 0x1F574, 0x1F575, 0x1F590]
+    let seconds: [u32] = [0xFE0F, 0x1F3FB, 0x1F3FC, 0x1F3FD, 0x1F3FE, 0x1F3FF]
+    for b in 0..9 {
+        for s in 0..6 {
+            let t = terminal(3, 5)
+            feed(mut t, "\x1b[?2027h")
+            if !wraparound { feed(mut t, "\x1b[?7l") }
+            feed(mut t, "\x1b[1;${x + 1}H")
+            term1_print(mut t, [bases[b], seconds[s]])
+            assert t.cursor().x == cursor_x
+            assert t.cursor().y == cursor_y
+            assert t.cursor().pending_wrap == pending_wrap
+            let at = screen_at(t, base_x, base_y)
+            if wide {
+                assert codepoints(t, at) == [bases[b], seconds[s]]
+                assert width_at(t, at) == tsvt.WIDTH_WIDE
+                assert width_at(t, screen_at(t, base_x + 1, base_y)) == tsvt.WIDTH_TAIL
+                if base_y == 1 { assert width_at(t, screen_at(t, 2, 0)) == tsvt.WIDTH_HEAD }
+            } else {
+                assert codepoints(t, at) == [bases[b]]
+                assert width_at(t, at) == 0
+            }
+        }
+    }
+}
+
+/// The VT form of the cell at `(x, y)` of the viewport, with the sequences that `extra` asks for.
+fn term2_cell_vt(t: tsvt.Terminal, x: u64, y: u64, extra: u32) -> str {
+    let s = tsvt.Selection { start: active_at(t, x, y), end: active_at(t, x, y), rectangle: false }
+    formatted(t, tsvt.FormatOptions { kind: .Vt, trim: false, selection: .Some(s), extra })
+}
+
+/// Whether the cell at `(x, y)` of the viewport opens a link with the URI http://example.com in the VT form.
+fn term2_link_at(t: tsvt.Terminal, x: u64, y: u64) -> bool { term2_cell_vt(t, x, y, tsvt.FORMAT_HYPERLINK).contains("\x1b]8;;http://example.com") }
+
+/// `Terminal.plainString`: the rows a program can write to, trailing blank rows and spaces left out.
+fn term2_plain(t: tsvt.Terminal) -> str { term2_active(t) }
+
+/// `Screen.dumpStringAlloc(.{ .screen = .{} })`: scrollback and rows, trailing blank rows left out.
+fn term2_screen(t: tsvt.Terminal) -> str { formatted(t, tsvt.FormatOptions {}) }
+
+/// Makes the frame current: everything drawn so far is no damage any more.
+fn term2_clean(mut t: tsvt.Terminal, mut frame: tsvt.Frame) {
+    let _ = t.update(mut frame)
+    tsvt.Frame.drawn(mut frame)
+}
+
+/// Background of the cell at `at`, as `Terminal.run_style` reads it: unlike `style_at`, this sees a cell that only has a background.
+fn term2_bg_at(t: tsvt.Terminal, at: tsvt.Point) -> u32 {
+    let row = tsvt.Row.new()
+    if !t.read_row(at.row - t.first_row(), mut row) { return 0 }
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < row.runs.len() {
+        let run = row.runs.get(i)
+        if at.x >= start && at.x < run.end { return t.run_style(row, run).bg }
+        start = run.end
+        i += 1
+    }
+    0
+}
+
+/// The background that `\x1b[48;2;255;0;0m` gives a printed cell.
+fn term2_red_bg() -> u32 {
+    let painted = terminal(1, 1)
+    feed(mut painted, "\x1b[48;2;255;0;0mA")
+    let bg = term2_bg_at(painted, active_at(painted, 0, 0))
+    assert bg != 0
+    bg
+}
+
+fn term2_plain_unwrapped(t: tsvt.Terminal) -> str { formatted(t, tsvt.FormatOptions { unwrap: true }) }
+
+/// The rows a program can write to, without the scrollback, with trailing blank rows left out.
+fn term2_active(t: tsvt.Terminal) -> str {
+    formatted(t, tsvt.FormatOptions { selection: .Some(tsvt.Selection { start: active_at(t, 0, 0), end: active_at(t, t.cols() - 1, t.rows() - 1), rectangle: false }) })
+}
+
+/// Whether the pen is protected, as the VT form writes it with `FORMAT_PROTECTION` (DECSCA 1).
+fn term2_pen_protected(t: tsvt.Terminal) -> bool {
+    formatted(t, tsvt.FormatOptions { kind: .Vt, trim: false, extra: tsvt.FORMAT_PROTECTION }).contains("\x1b[1\x22q")
+}
+
+/// Frame of a viewer that has drawn everything, as Ghostty's `clearDirty` leaves the rows.
+fn term3_frame(mut t: tsvt.Terminal) -> tsvt.Frame {
+    let frame = tsvt.Frame.new()
+    let _ = t.update(mut frame)
+    frame.drawn()
+    frame
+}
+
+/// Whether screen row `y` has to be drawn again since `term3_frame`.
+fn term3_dirty(mut t: tsvt.Terminal, mut frame: tsvt.Frame, y: u64) -> bool {
+    let _ = t.update(mut frame)
+    frame.row_changed(y)
+}
+
+/// Background color of the cell at active position (x, y), as the run that holds it shows it.
+/// A cell with nothing but a background has no style of its own, so the run is what counts.
+fn term3_bg(t: tsvt.Terminal, x: u64, y: u64) -> u32 {
+    let row = tsvt.Row.new()
+    if !t.read_row(y + t.scrollback_rows(), mut row) { return tsvt.COLOR_NONE }
+    let start: u64 = 0
+    for i in 0..row.runs.len() {
+        let run = row.runs.get(i)
+        if x >= start && x < run.end { return t.run_style(row, run).bg }
+        start = run.end
+    }
+    tsvt.COLOR_NONE
+}
+
+/// The reply to DECRQSS for SGR, which is `printAttributes` of Ghostty.
+fn term3_sgr(mut t: tsvt.Terminal) -> str {
+    feed(mut t, "\x1bP$$qm\x1b\\")
+    replies(mut t)
+}
+
+/// Number of places where `needle` occurs in `hay`, overlapping ones included.
+fn term3_count(hay: str, needle: str) -> u64 {
+    let h = std.bytes.of_str(hay)
+    let n = std.bytes.of_str(needle)
+    let count: u64 = 0
+    let i: u64 = 0
+    while i + n.len() <= h.len() {
+        let j: u64 = 0
+        while j < n.len() && h[i + j] == n[j] { j += 1 }
+        if j == n.len() { count += 1 }
+        i += 1
+    }
+    count
+}
+
+/// One case of the prompt redraw on resize: the screen after the resize, and the cursor.
+fn check_term3_prompt_case(input: str, cols: u64, new_cols: u64, text: str, x: u64, y: u64) {
+    let t = terminal(cols, 6)
+    feed(mut t, input)
+    t.resize(new_cols, 6)
+    assert screen_string(t) == text
+    assert t.cursor().x == x && t.cursor().y == y
+}
+
+/// The size that a resize request asks for, or "" for another event.
+fn term3_request(e: tsvt.Event) -> str {
+    match e {
+        .ResizeRequest { cols, rows } => "$cols x $rows",
+        _ => "",
+    }
+}
+
+/// Whether the session glossary of the terminal has a glyph for `cp`.
+fn term3_has_glyph(t: tsvt.Terminal, cp: u32) -> bool {
+    match t.glyphs() {
+        .Some(g) => g.contains(cp),
+        _ => false,
+    }
+}
+
+/// One character per row: "w" wrap, "c" continuation, "b" both, "." neither.
+fn term3_wrap_char(t: tsvt.Terminal, y: u64) -> str {
+    let flags = t.row_flags(y)
+    let wrap = (flags & tsvt.ROW_WRAP) != 0
+    let cont = (flags & tsvt.ROW_CONTINUED) != 0
+    if wrap && cont { "b" } else if wrap { "w" } else if cont { "c" } else { "." }
+}
+
+/// The wrap state of rows 0 to 6, as a string of `term3_wrap_char` results.
+fn term3_wrap_seven(t: tsvt.Terminal) -> str {
+    let r0 = term3_wrap_char(t, 0)
+    let r1 = term3_wrap_char(t, 1)
+    let r2 = term3_wrap_char(t, 2)
+    let r3 = term3_wrap_char(t, 3)
+    let r4 = term3_wrap_char(t, 4)
+    let r5 = term3_wrap_char(t, 5)
+    let r6 = term3_wrap_char(t, 6)
+    "$r0$r1$r2$r3$r4$r5$r6"
+}
+
+/// Number of cells with a hyperlink in the rows that the terminal keeps.
+fn term3_link_cells(t: tsvt.Terminal) -> u64 {
+    let n: u64 = 0
+    for y in 0..t.scrollback_rows() + t.rows() {
+        for x in 0..t.cols() {
+            if style_at(t, tsvt.Point { row: t.first_row() + y, x }).link != 0 { n += 1 }
+        }
+    }
+    n
+}
+
+/// The style of a cell or cursor that has bold on.
+fn screen_bold(s: tsvt.Style) -> bool { s.attrs & tsvt.ATTR_BOLD != 0 }
+
+/// The style of a cell or cursor that has italic on.
+fn screen_italic(s: tsvt.Style) -> bool { s.attrs & tsvt.ATTR_ITALIC != 0 }
+
+/// `rows` rows from the absolute row `top`, which is `scrollback_rows` plus the viewport offset of a program.
+fn screen_view(t: tsvt.Terminal, top: u64) -> str {
+    let s = tsvt.Selection { start: tsvt.Point { row: t.first_row() + top, x: 0 }, end: tsvt.Point { row: t.first_row() + top + t.rows() - 1, x: t.cols() - 1 }, rectangle: false }
+    formatted(t, tsvt.FormatOptions { trim: false, selection: .Some(s) })
+}
+
+/// The whole row `row` of a screen `cols` wide.
+fn screen_row(row: u64, cols: u64) -> tsvt.Selection {
+    tsvt.Selection { start: tsvt.Point { row, x: 0 }, end: tsvt.Point { row, x: cols - 1 }, rectangle: false }
+}
+
+/// The cell at `x` of active row `y` has nothing but a background, `rgb` (Ghostty's `content_tag == .bg_color_rgb`).
+fn screen_bg_rgb_cell(t: tsvt.Terminal, x: u64, y: u64, rgb: u64) -> bool {
+    let cell = t.cell(x, y)
+    cell & tsvt.CELL_TAG == tsvt.TAG_BG_RGB && cell & tsvt.CELL_PAYLOAD == rgb
+}
+
+/// The row flags of active row `y`.
+fn screen_flags(t: tsvt.Terminal, y: u64) -> u64 {
+    let row = tsvt.Row.new()
+    let _ = t.read_row(t.scrollback_rows() + y, mut row)
+    row.flags
+}
+
+/// The prompt events (OSC 133) that `seq` causes, in order.
+fn osc1_marks(seq: str) -> Vec<tsvt.PromptEvent> {
+    let t = terminal(80, 24)
+    feed(mut t, seq)
+    let out: Vec<tsvt.PromptEvent> = []
+    while t.next_event() is .Some(e) {
+        if e is .Prompt(p) { out.push(p) }
+    }
+    out
+}
+
+/// The text of an optional byte string.
+fn osc1_text(v: Option<std.bytes.Bytes>) -> Option<str> {
+    if v is .Some(b) { .Some(std.text.from_utf8_lossy(b.view_of())) } else { .None }
+}
+
+/// The events that `seq` causes, in order.
+fn osc1_events(seq: str) -> Vec<tsvt.Event> {
+    let t = terminal(80, 24)
+    feed(mut t, seq)
+    events(mut t)
+}
+
+/// The link id and target of the cell at `at`; `None` for a cell without a link.
+fn osc1_link(t: tsvt.Terminal, at: tsvt.Point) -> Option<(str, str)> {
+    let n = style_at(t, at).link
+    if t.link(n) is .Some(l) {
+        .Some((std.text.from_utf8_lossy(l.id.view_of()), std.text.from_utf8_lossy(l.uri.view_of())))
+    } else {
+        .None
+    }
+}
+
+/// Decimal text of `n`.
+fn osc1_dec(n: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    if n >= 100 { out.push_byte('0' + (n / 100).to_u8()) }
+    if n >= 10 { out.push_byte('0' + ((n / 10) % 10).to_u8()) }
+    out.push_byte('0' + (n % 10).to_u8())
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The OSC 104 sequence that resets palette entry `idx`.
+fn osc1_reset_seq(idx: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("\x1b]104;")
+    out.push_str(osc1_dec(idx))
+    out.push_str("\x07")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The OSC 4 sequence `ESC ] 4 ; idx body BEL`, with `body` after the index.
+fn osc1_palette_seq(idx: u64, body: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("\x1b]4;")
+    out.push_str(osc1_dec(idx))
+    out.push_str(body)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The events that `seq` causes; `read` and `write` are the answers that the embedder gives to
+/// clipboard requests.
+priv fn osc2_events(seq: str, read: bool, write: bool) -> Vec<tsvt.Event> {
+    let t = terminal(80, 24)
+    t.host.clipboard_read = read
+    t.host.clipboard_write = write
+    feed(mut t, seq)
+    events(mut t)
+}
+
+/// The text of a byte string.
+fn osc2_text(b: std.bytes.Bytes) -> str { std.text.from_utf8_lossy(b.view_of()) }
+
+/// The replies that `seq` causes; `read` and `write` are the answers that the embedder gives to
+/// clipboard requests.
+priv fn osc2_replies(seq: str, read: bool, write: bool) -> str {
+    let t = terminal(80, 24)
+    t.host.clipboard_read = read
+    t.host.clipboard_write = write
+    feed(mut t, seq)
+    replies(mut t)
+}
+
+/// The first program status report that `seq` causes; `None` when it causes none.
+fn osc2_report(seq: str) -> Option<tsvt.ProgramStatusReport> {
+    let t = terminal(80, 24)
+    t.host.program_status = true
+    feed(mut t, seq)
+    let found: Option<tsvt.ProgramStatusReport> = .None
+    while t.next_event() is .Some(.Program(r)) {
+        if found == .None { found = .Some(r) }
+    }
+    found
+}
+
+/// The OSC 7501 sequence with `body` between the introducer and the ST terminator.
+fn osc2_status(body: str) -> str { "\x1b]7501;${body}\x1b\\" }
+
+/// The progress of a report `state=working:progress=VALUE`; the report must exist.
+fn osc2_progress(value: str) -> Option<u8> {
+    let r = osc2_report(osc2_status("state=working:progress=${value}"))
+    assert r is .Some(_)
+    if r is .Some(report) { report.progress } else { .None }
+}
+
+/// Whether the report that `seq` causes names `id`.
+fn osc2_id_is(id: str) -> bool {
+    let r = osc2_report(osc2_status("state=clear:id=${id}"))
+    if r is .Some(report) { report.id == .Some(id.clone()) } else { false }
+}
+
+/// A terminal that answers clipboard reads and writes.
+fn osc2_clip_terminal() -> tsvt.Terminal {
+    let t = terminal(80, 24)
+    t.host.clipboard_read = true
+    t.host.clipboard_write = true
+    t
+}
+
+/// Sends a read request, answers it with `remember` and returns whether the read was granted.
+fn osc2_read_once(mut t: tsvt.Terminal, seq: str, remember: bool) -> Option<bool> {
+    feed(mut t, seq)
+    let out: Option<bool> = .None
+    while t.next_event() is .Some(.ClipboardRead(r)) {
+        if out == .None {
+            out = .Some(r.granted)
+            t.finish_clipboard_read(move r, .Success(tsvt.ClipboardReadReply { remember: remember, available: [], contents: [] }))
+        }
+    }
+    out
+}
+
+/// Sends a write, answers it with `remember` and returns whether it was granted.
+fn osc2_write_once(mut t: tsvt.Terminal, seq: str, remember: bool) -> Option<bool> {
+    feed(mut t, seq)
+    let out: Option<bool> = .None
+    while t.next_event() is .Some(.ClipboardWrite(w)) {
+        if out == .None {
+            out = .Some(w.granted)
+            t.finish_clipboard_write(w, .Success(remember))
+        }
+    }
+    out
+}
+
+/// The content of a clipboard for a read answer.
+fn osc2_content(mime: str, data: str) -> tsvt.ClipboardContent {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(data)
+    tsvt.ClipboardContent { mime: mime.clone(), data: bytes }
+}
+
+/// The same for binary data.
+fn osc2_content_bytes(mime: str, data: [u8]) -> tsvt.ClipboardContent {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(data)
+    tsvt.ClipboardContent { mime: mime.clone(), data: bytes }
+}
+
+/// The replies that a read request causes when the host answers it with `available` and `contents`.
+fn osc2_answer_read(seq: str, move available: Vec<str>, move contents: Vec<tsvt.ClipboardContent>) -> str {
+    let t = osc2_clip_terminal()
+    feed(mut t, seq)
+    if t.next_event() is .Some(.ClipboardRead(r)) {
+        t.finish_clipboard_read(move r, .Success(tsvt.ClipboardReadReply { remember: false, available: available, contents: contents }))
+    }
+    replies(mut t)
+}
+
+/// The replies that a write request causes when the host answers it with `result`.
+fn osc2_answer_write(seq: str, result: tsvt.ClipboardWriteResult) -> str {
+    let t = osc2_clip_terminal()
+    feed(mut t, seq)
+    if t.next_event() is .Some(.ClipboardWrite(w)) {
+        t.finish_clipboard_write(w, result)
+    }
+    replies(mut t)
+}
+
+/// The write transaction that the terminal emits for `seq`, summarised as its id and its
+/// contents, or `.None` when the transaction is dropped.
+fn osc2_write_summary(seq: str) -> Option<str> {
+    let t = osc2_clip_terminal()
+    feed(mut t, seq)
+    let out: Option<str> = .None
+    while t.next_event() is .Some(.ClipboardWrite(w)) {
+        let s = ""
+        let i: u64 = 0
+        while i < w.contents.len() {
+            s = "${s}${w.contents[i].mime}=${osc2_text(w.contents[i].data.clone())};"
+            i += 1
+        }
+        out = .Some("${w.id}:${s}")
+        t.finish_clipboard_write(w, .Success(false))
+    }
+    out
+}
+
+/// Feeds `seq` and counts the title change events it produced.
+fn stream_title_events(mut t: tsvt.Terminal, seq: str) -> u64 {
+    feed(mut t, seq)
+    let n: u64 = 0
+    for e in events(mut t) {
+        match e {
+            .TitleChanged(_) => n += 1
+            _ => {}
+        }
+    }
+    n
+}
+
+fn stream_bytes(text: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str(text)
+    b
+}
+
+/// Drop-protocol events the terminal reported, in order.
+fn stream_drop_events(mut t: tsvt.Terminal) -> Vec<tsvt.DropEvent> {
+    let out = Vec.new<tsvt.DropEvent>()
+    for e in events(mut t) {
+        match e {
+            .DragAndDrop(d) => out.push(d)
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A native drag pointer position over cell (2, 1) with copy allowed.
+fn stream_drag_at() -> tsvt.DragMove {
+    tsvt.DragMove { cell_x: 2, cell_y: 1, pixel_x: 20, pixel_y: 18, allow_copy: true, allow_move: false }
+}
+
+/// Ghostty's `plainString`: the active rows, trailing blanks dropped.
+fn stream_plain(t: tsvt.Terminal) -> str { term_active(t) }
+
+/// The active rows, with the selection of the whole screen.
+fn term_active(t: tsvt.Terminal) -> str {
+    formatted(t, tsvt.FormatOptions { selection: .Some(tsvt.Selection { start: active_at(t, 0, 0), end: active_at(t, t.cols() - 1, t.rows() - 1), rectangle: false }) })
+}
+
+/// Cells of 9 by 18 pixels and mode 2048 on; the report that enabling the mode sends is dropped.
+fn stream_report_mode(mut t: tsvt.Terminal) {
+    t.host.cell_width = 9
+    t.host.cell_height = 18
+    feed(mut t, "\x1b[?2048h")
+    let _ = replies(mut t)
+}
+
+/// Sets the name that XTGETTCAP reports for `TN`.
+fn stream_set_name(mut t: tsvt.Terminal, name: str) {
+    let b = std.bytes.Bytes.new()
+    b.push_str(name)
+    t.host.terminal_name = b
+}
+
+/// Whether the glyph glossary of `t` has `cp`.
+fn stream_glyph(t: tsvt.Terminal, cp: u32) -> bool {
+    if t.glyphs() is .Some(g) { return g.contains(cp) }
+    false
+}
+
+/// The semantic bits of the cell that the next printed character takes; the character is printed.
+fn stream_next_semantic(mut t: tsvt.Terminal) -> u64 {
+    let c = t.cursor()
+    feed(mut t, "x")
+    t.cell(c.x, c.y) & tsvt.CELL_SEMANTIC
+}
+
+/// Writes all of `input` and returns the events in order. A size request does not stop it.
+fn stream_feed_events(mut t: tsvt.Terminal, input: str) -> Vec<tsvt.Event> {
+    let bytes = std.bytes.of_str(input)
+    let out: Vec<tsvt.Event> = []
+    let at: u64 = 0
+    while at < bytes.len() {
+        at += t.write(bytes[at..bytes.len()])
+        while t.next_event() is .Some(e) { out.push(e) }
+    }
+    out
+}
+
+/// Writes all of `input`, and carries out every size request by resizing to the columns it asks for.
+fn stream_feed_resizing(mut t: tsvt.Terminal, input: str) {
+    let bytes = std.bytes.of_str(input)
+    let at: u64 = 0
+    while at < bytes.len() {
+        at += t.write(bytes[at..bytes.len()])
+        while t.next_event() is .Some(e) {
+            if e is .ResizeRequest { cols, rows } { t.resize(cols, t.rows()) }
+        }
+    }
+}
+
+/// Feeds the first half of `seq`, then the rest; the report is complete only at the end.
+fn stream_split_events(mut t: tsvt.Terminal, seq: str) -> Vec<tsvt.Event> {
+    let mid = seq.len() / 2
+    let before = stream_feed_events(mut t, seq[0..mid])
+    assert before.len() == 0
+    stream_feed_events(mut t, seq[mid..seq.len()])
+}
+
+/// The kind of a prompt mark; a mark without a kind is the primary prompt.
+fn stream_prompt_kind(p: tsvt.PromptEvent) -> tsvt.PromptKind {
+    match p.kind {
+        .Some(k) => k
+        .None => tsvt.PromptKind.Initial
+    }
+}
+
+/// The text of a clipboard event, decoded.
+fn stream_clip_text(text: std.bytes.Bytes) -> str { std.text.from_utf8_lossy(text.view_of()) }
+
+/// A clipboard content with the text of `data`.
+fn stream_content(move mime: str, data: str) -> tsvt.ClipboardContent {
+    let b = std.bytes.Bytes.new()
+    b.push_str(data)
+    tsvt.ClipboardContent { mime, data: b }
+}
+
+/// Answers the write that the program committed, if there is one, with `result`.
+fn stream_answer_write(mut t: tsvt.Terminal, result: tsvt.ClipboardWriteResult) {
+    if t.next_event() is .Some(.ClipboardWrite(w)) { t.finish_clipboard_write(w, result) }
+}
+
+/// A read answered with `remember` and no data.
+fn stream_read_ok(remember: bool) -> tsvt.ClipboardReadResult {
+    .Success(tsvt.ClipboardReadReply { remember, available: [], contents: [] })
+}
+
+/// Answers the read that the program sent, if there is one, with `result`.
+fn stream_answer_read(mut t: tsvt.Terminal, result: tsvt.ClipboardReadResult) {
+    if t.next_event() is .Some(.ClipboardRead(r)) { t.finish_clipboard_read(r, result) }
+}
+
+/// Answers every read request that `t` has queued and returns how many there were.
+fn stream_answer_read_count(mut t: tsvt.Terminal, result: tsvt.ClipboardReadResult) -> u64 {
+    let n: u64 = 0
+    while t.next_event() is .Some(.ClipboardRead(r)) {
+        n += 1
+        t.finish_clipboard_read(r, result)
+    }
+    n
+}
+
+/// Sends a read and answers it with success and `remember`: the count of reads, whether the grant
+/// was used, whether it may be remembered, and the length of the name.
+fn stream_read_flags(mut t: tsvt.Terminal, seq: str, remember: bool) -> (u64, bool, bool, u64) {
+    feed(mut t, seq)
+    let n: u64 = 0
+    let granted = false
+    let can = false
+    let name_len: u64 = 0
+    while t.next_event() is .Some(.ClipboardRead(r)) {
+        n += 1
+        granted = r.granted
+        can = r.can_remember
+        name_len = r.name.len()
+        t.finish_clipboard_read(r, stream_read_ok(remember))
+    }
+    (n, granted, can, name_len)
+}
+
+/// Sends a write with `head` and commits it, answering it with `remember`: the count of writes,
+/// whether the grant was used, whether it may be remembered, and the length of the name.
+fn stream_write_flags(mut t: tsvt.Terminal, head: str, remember: bool) -> (u64, bool, bool, u64) {
+    feed(mut t, head)
+    feed(mut t, "\x1B]5522;type=wdata\x1B\\")
+    let n: u64 = 0
+    let granted = false
+    let can = false
+    let name_len: u64 = 0
+    while t.next_event() is .Some(.ClipboardWrite(w)) {
+        n += 1
+        granted = w.granted
+        can = w.can_remember
+        name_len = w.name.len()
+        t.finish_clipboard_write(w, .Success(remember))
+    }
+    (n, granted, can, name_len)
+}
+
+/// Sends the query of mode `num` split at every byte; the answer comes only with the last byte.
+fn stream_decrqm_split(mut t: tsvt.Terminal, num: str) -> str {
+    let query = "\x1b[${num}$$p"
+    let got = ""
+    for split in 0..query.len() + 1 {
+        feed(mut t, query[0..split])
+        if split < query.len() { assert replies(mut t) == "" }
+        feed(mut t, query[split..query.len()])
+        got = replies(mut t)
+    }
+    got
+}
+
+/// Every codepoint of the active rows, in reading order; cells without text are skipped.
+fn parser_text(t: tsvt.Terminal) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for y in 0..t.rows() {
+        for x in 0..t.cols() {
+            for cp in codepoints(t, active_at(t, x, y)) { out.push(cp) }
+        }
+    }
+    out
+}
+
+/// `bytes` fed one byte per call.
+fn parser_feed_each(mut t: tsvt.Terminal, bytes: [u8]) {
+    for i in 0..bytes.len() { feed_bytes(mut t, bytes[i..i + 1]) }
+}
+
+/// Puts "A" two columns in, then moves right of it: a cursor control in the middle writes to a cell of
+/// its own, and "B" lands after it.
+fn parser_prefix() -> str { "\x1b[1;3HA\x1b[C" }
+
+/// `Terminal.set_default_color` for every entry of `palette`.
+fn parser_set_default(mut t: tsvt.Terminal, palette: [tsvt.Rgb]) {
+    for i in 0..256 { t.set_default_color(tsvt.ColorSlot.Palette(i.to_u8()), palette[i]) }
+}
+
+/// Whether `tsvt.color_parse` reads `input` as the color (r, g, b).
+fn parser_parses_as(input: str, r: u8, g: u8, b: u8) -> bool {
+    match tsvt.color_parse(std.bytes.of_str(input)) {
+        .Some(c) => c.r == r && c.g == g && c.b == b,
+        .None => false,
+    }
+}
+
+/// Whether `tsvt.color_parse` refuses `input`.
+fn parser_refused(input: str) -> bool {
+    match tsvt.color_parse(std.bytes.of_str(input)) {
+        .Some(_) => false,
+        .None => true,
+    }
+}
+
+/// The text of the active rows as a string.
+fn parser_str(t: tsvt.Terminal) -> str {
+    let s = std.bytes.Bytes.new()
+    for cp in parser_text(t) { s.push_scalar(cp) }
+    std.text.from_utf8_lossy(s.view_of())
+}
+
+/// Row 0 holds "a" (protected), "b", "c" (protected) and "d", with the cursor on "b". Thirty rows of
+/// scrollback sit above it.
+fn parser_protected_row() -> tsvt.Terminal {
+    let t = terminal_with(80, 24, 100)
+    feed(mut t, times("\r\n", 30))
+    feed(mut t, "\x1b[H\x1b[1\"qa\x1b[0\"qb\x1b[1\"qc\x1b[0\"qd\x1b[1;2H")
+    t
+}
+
+/// `feed_bytes` that keeps the events of every write, in order.
+fn parser_feed_keep(mut t: tsvt.Terminal, input: [u8], mut kept: Vec<tsvt.Event>) {
+    let at: u64 = 0
+    while at < input.len() {
+        at += t.write(input[at..input.len()])
+        while t.next_event() is .Some(e) { kept.push(e) }
+    }
+}
+
+/// Every event as text, in order: enough to tell two event lists apart.
+fn parser_events_text(events: Vec<tsvt.Event>) -> str {
+    let out = std.bytes.Bytes.new()
+    for e in events {
+        match e {
+            .TitleChanged(text) => { out.push_str("title "); out.push_bytes(text.view_of()) }
+            .ClipboardText { kind, text } => { out.push_str("clip "); out.push_byte(kind); out.push_bytes(text.view_of()) }
+            .ClipboardWrite(_) => out.push_str("write"),
+            .ClipboardQuery { kind, .. } => { out.push_str("query "); out.push_byte(kind) }
+            .ResizeRequest { cols, rows } => { out.push_str("resize "); out.push_str(std.text.show(cols)); out.push_byte(32); out.push_str(std.text.show(rows)) }
+            _ => out.push_str("other"),
+        }
+        out.push_byte(10)
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// What a caller can read after `input`: the snapshot, the replies, the title and the events.
+fn parser_state(input: [u8], splits: [u64]) -> std.bytes.Bytes {
+    let t = terminal_with(80, 24, 100)
+    let events: Vec<tsvt.Event> = []
+    let at: u64 = 0
+    for cut in splits {
+        parser_feed_keep(mut t, input[at..cut], mut events)
+        at = cut
+    }
+    parser_feed_keep(mut t, input[at..input.len()], mut events)
+    let out = std.bytes.Bytes.new()
+    t.snapshot(mut out)
+    out.push_str(replies(mut t))
+    out.push_str(parser_events_text(events))
+    out
+}
+
+/// The three ways of feeding `bytes` have the same effect: whole, one byte per call, and cut in two at
+/// every position.
+fn check_parser_same_under_splits(bytes: [u8]) {
+    let every: Vec<u64> = []
+    for i in 1..bytes.len() { every.push(i) }
+    let reference = parser_state(bytes, every)
+    assert parser_state(bytes, []).view_of() == reference.view_of()
+    for split in 0..bytes.len() + 1 {
+        assert parser_state(bytes, [split]).view_of() == reference.view_of()
+    }
+}
+
+/// The C0 controls that the printable-ASCII test puts into its input, by position.
+fn parser_c0_overlays() -> Vec<(u64, str)> {
+    let v: Vec<(u64, str)> = []
+    v.push((0, "\x07"))
+    v.push((1, "\x08"))
+    v.push((15, "\t"))
+    v.push((16, "\r\n"))
+    v.push((31, "\n"))
+    v.push((33, "\r"))
+    v.push((63, "\x07"))
+    v.push((64, "\x08"))
+    v.push((100, "\r\x1b[m"))
+    v.push((200, "\n\u{e9}"))
+    v.push((4094, "\r\n"))
+    v.push((4096, "\t"))
+    v.push((4097, "\n"))
+    v.push((8191, "\r"))
+    v.push((8255, "\n"))
+    v
+}
+
+/// Printable ASCII of 8,256 bytes, with each control of `overlays` replacing the bytes at its position.
+fn parser_c0_input(overlays: Vec<(u64, str)>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let k: u64 = 0
+    let i: u64 = 0
+    while i < 8256 {
+        if k < overlays.len() && overlays[k].0 == i {
+            out.push_str(overlays[k].1)
+            i += overlays[k].1.len()
+            k += 1
+        } else {
+            out.push_byte((0x20 + i % 0x60).to_u8())
+            i += 1
+        }
+    }
+    out
+}
+
+/// "abcdef" in row 0, the cursor on "b".
+fn parser_abc_row() -> tsvt.Terminal {
+    let t = terminal(80, 24)
+    feed(mut t, "abcdef\x1b[1;2H")
+    t
+}
+
+/// Feeds "\x1b]2;ab", then the byte `c`, then "Q". The title is set only by BEL and ESC. "Q" is printed
+/// after the bytes that leave the string to ground (BEL, CAN, SUB); after ESC it ends an escape sequence
+/// and prints nothing, and every other byte keeps the string open, so "Q" is swallowed.
+fn check_parser_osc_exits(per_byte: bool) {
+    for c in 0..256 {
+        let input = std.bytes.Bytes.new()
+        input.push_str("\x1b]2;ab")
+        input.push_byte(c.to_u8())
+        input.push_str("Q")
+        let t = terminal(80, 24)
+        if per_byte { parser_feed_each(mut t, input.view_of()) } else { feed_bytes(mut t, input.view_of()) }
+        if c == 7 || c == 27 { assert t.title() == b"ab" } else { assert t.title() == b"" }
+        let printed = c == 7 || c == 0x18 || c == 0x1a
+        assert parser_str(t) == if printed { "Q" } else { "" }
+    }
+}
+
+/// The style of the first cell after `sgr` and a printed "A".
+fn parser_style(sgr: str) -> tsvt.Style {
+    let t = terminal(80, 24)
+    feed(mut t, sgr)
+    feed(mut t, "A")
+    style_at(t, active_at(t, 0, 0))
+}
+
+/// The VT form of the pen after `sgr`, as the formatter writes it with `FORMAT_STYLE`.
+fn parser_pen_vt(sgr: str) -> str {
+    let t = terminal(80, 24)
+    feed(mut t, sgr)
+    let out = std.bytes.Bytes.new()
+    t.format(tsvt.FormatOptions { kind: .Vt, extra: tsvt.FORMAT_STYLE }, mut out)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The HTML span that `Terminal.format` writes around one printed "A" with the declarations `decls`.
+fn parser_html_span(move decls: str) -> str {
+    std.text.join(["<div style=\"font-family: monospace; white-space: pre;\"><div style=\"display: inline;", decls, "\">A</div></div>"], "")
+}
+
+/// The HTML form of the cell "A" printed with the pen `sgr`.
+fn parser_html_pen(sgr: str) -> str {
+    let t = terminal(80, 24)
+    feed(mut t, sgr)
+    feed(mut t, "A")
+    let out = std.bytes.Bytes.new()
+    t.format(tsvt.FormatOptions { kind: .Html }, mut out)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// A graphics command as a program sends it: `ESC _ G body ESC \`.
+priv fn images1_send(mut t: tsvt.Terminal, body: str) { feed(mut t, "\x1b_G${body}\x1b\\") }
+
+/// The answers to one graphics command.
+priv fn images1_reply(mut t: tsvt.Terminal, body: str) -> str {
+    images1_send(mut t, body)
+    replies(mut t)
+}
+
+/// An answer that reports success.
+priv fn images1_ok(reply: str) -> bool { reply.ends_with(";OK\x1b\\") }
+
+/// An answer whose message is `message`.
+priv fn images1_message_is(reply: str, message: str) -> bool { reply.ends_with(";${message}\x1b\\") }
+
+/// A terminal whose cells are 10 by 20 pixels. Placements count as placed only when the size of a
+/// cell is known, so the tests give the embedder's cell size.
+priv fn images1_cells_with(cols: u64, rows: u64, scrollback_rows: u64) -> tsvt.Terminal {
+    let t = tsvt.Terminal.new(tsvt.Config { cols, rows, scrollback_rows })
+    t.host.cell_width = 10
+    t.host.cell_height = 20
+    t
+}
+
+priv fn images1_cells(cols: u64, rows: u64) -> tsvt.Terminal { images1_cells_with(cols, rows, 10_000) }
+
+/// A terminal with the given limit for the graphics data of one screen.
+priv fn images1_limited(graphics_bytes: u64) -> tsvt.Terminal {
+    let t = tsvt.Terminal.new(tsvt.Config { cols: 5, rows: 5, graphics_bytes })
+    t.host.cell_width = 10
+    t.host.cell_height = 20
+    t
+}
+
+/// The placements that the shown screen lists.
+priv fn images1_placements(t: tsvt.Terminal) -> Vec<tsvt.ImagePlacement> {
+    let out: Vec<tsvt.ImagePlacement> = []
+    t.images(mut out)
+    out
+}
+
+/// `column,row` of the placement with this client id, or `missing`.
+priv fn images1_where(t: tsvt.Terminal, placement: u32) -> str {
+    for p in images1_placements(t) {
+        if p.placement_id == placement { return "${p.column},${p.row}" }
+    }
+    "missing"
+}
+
+/// Format, size and revision of a stored image, or `none`.
+priv fn images1_image(t: tsvt.Terminal, id: u32) -> str {
+    match t.image(id) {
+        .Some(i) => "${i.width}x${i.height} ${images1_format(i.format)}"
+        .None => "none"
+    }
+}
+
+priv fn images1_format(f: tsvt.ImageFormat) -> str {
+    match f {
+        .Rgb => "rgb"
+        .Rgba => "rgba"
+        .Png => "png"
+    }
+}
+
+priv fn images1_revision(t: tsvt.Terminal, id: u32) -> u64 {
+    match t.image(id) {
+        .Some(i) => i.revision
+        .None => 0
+    }
+}
+
+/// The pixels that the image shows now, comma separated, or `none`.
+priv fn images1_pixels(t: tsvt.Terminal, id: u32) -> str {
+    match t.image_pixels(id) {
+        .Some(px) => {
+            let out = std.bytes.Bytes.new()
+            for i in 0..px.len() {
+                if i > 0 { out.push_str(",") }
+                out.push_u64(px[i].to_u64())
+            }
+            std.text.from_utf8_lossy(out.view_of())
+        }
+        .None => "none"
+    }
+}
+
+priv fn images1_pixel_len(t: tsvt.Terminal, id: u32) -> u64 {
+    match t.image_pixels(id) {
+        .Some(px) => px.len()
+        .None => 0
+    }
+}
+
+/// Sends a chunked replacement of image 1, then `end`, and returns the bytes of image 1 afterwards.
+priv fn images1_replace_case(end: str) -> u64 {
+    let t = images1_cells(5, 5)
+    let _ = images1_reply(mut t, "a=T,t=d,f=24,i=1,s=1,v=2,C=1;////////")
+    assert images1_reply(mut t, "a=t,t=d,f=24,i=1,s=1,v=4,m=1;AAAA") == ""
+    assert images1_pixel_len(t, 1) == 6
+    assert images1_placements(t).len() == 1
+    let _ = images1_reply(mut t, end)
+    assert images1_placements(t).len() == 0
+    images1_pixel_len(t, 1)
+}
+
+/// The runs of a row that holds one placeholder cell with this row diacritic.
+priv fn images1_placeholder_runs(diacritic: u32) -> Vec<tsvt.PlaceholderRun> {
+    let t = images1_cells(5, 5)
+    print_scalar(mut t, 0x10EEEE)
+    print_scalar(mut t, diacritic)
+    let runs: Vec<tsvt.PlaceholderRun> = []
+    t.placeholder_runs(0u64, mut runs)
+    runs
+}
+
+/// A command as a program sends it: `body` between `ESC _ G` and `ESC \`.
+fn images2_apc(body: str) -> str { "\x1b_G${body}\x1b\\" }
+
+/// Sends one command and returns what the terminal answers to it.
+fn images2_send(mut t: tsvt.Terminal, body: str) -> str {
+    feed(mut t, images2_apc(body))
+    replies(mut t)
+}
+
+/// Sends base64 `data` in pieces of `size` characters. The first piece carries `head`; the others
+/// carry only `m`, as the protocol asks.
+fn images2_send_chunks(mut t: tsvt.Terminal, head: str, data: str, size: u64) -> str {
+    let at: u64 = 0
+    while at < data.len() {
+        let end = if at + size < data.len() { at + size } else { data.len() }
+        let more = if end < data.len() { "1" } else { "0" }
+        let keys = if at == 0 && head.len() > 0 { "${head},m=${more}" } else { "m=${more}" }
+        feed(mut t, images2_apc("${keys};${data[at..end]}"))
+        at = end
+    }
+    replies(mut t)
+}
+
+/// The 100 by 100 terminal of Ghostty's placement tests, with the usual graphics limit.
+fn images2_big() -> tsvt.Terminal {
+    tsvt.Terminal.new(tsvt.Config { cols: 100, rows: 100, graphics_bytes: 320_000_000 })
+}
+
+/// A terminal whose images may take `graphics_bytes` at most.
+fn images2_terminal(graphics_bytes: u64) -> tsvt.Terminal {
+    tsvt.Terminal.new(tsvt.Config { graphics_bytes })
+}
+
+/// Bytes of the displayed pixels of image `id`, or zero when it is not stored.
+fn images2_pixel_count(t: tsvt.Terminal, id: u32) -> u64 {
+    if t.image_pixels(id) is .Some(px) { px.len() } else { 0 }
+}
+
+/// Whether every displayed byte of image `id` is `value`.
+fn images2_pixels_all(t: tsvt.Terminal, id: u32, value: u8) -> bool {
+    if t.image_pixels(id) is .Some(px) {
+        for i in 0..px.len() {
+            if px[i] != value { return false }
+        }
+        return true
+    }
+    false
+}
+
+/// The placements that the terminal lists for the shown screen.
+fn images2_list(t: tsvt.Terminal) -> Vec<tsvt.ImagePlacement> {
+    let out: Vec<tsvt.ImagePlacement> = Vec.new<tsvt.ImagePlacement>()
+    t.images(mut out)
+    out
+}
+
+/// First displayed byte of image `id`; 255 when it is not stored.
+fn images2_first_byte(t: tsvt.Terminal, id: u32) -> u8 {
+    if t.image_pixels(id) is .Some(px) { px[0] } else { 255u8 }
+}
+
+/// The listed placement `placement` of image `image`, if any.
+fn images2_placed(t: tsvt.Terminal, image: u32, placement: u32) -> Option<tsvt.ImagePlacement> {
+    let shown = images2_list(t)
+    for i in 0..shown.len() {
+        if shown[i].image_id == image && shown[i].placement_id == placement { return .Some(shown[i]) }
+    }
+    .None
+}
+
+/// A transfer through a file or a shared memory object: the engine refuses it.
+fn images2_refused(mut t: tsvt.Terminal, body: str) -> bool {
+    images2_send(mut t, body) == "\x1b_Gi=31;EINVAL: unsupported medium\x1b\\" && t.image(31).is_none()
+}
+
+fn images2_count(t: tsvt.Terminal) -> u64 { images2_list(t).len() }
+
+/// Places image `image` as placement `placement` with its top left at the one-based cell (x, y).
+fn images2_place_at(mut t: tsvt.Terminal, image: u32, placement: u32, x: u64, y: u64, cols: u64, rows: u64) {
+    feed(mut t, "\x1b[${y};${x}H")
+    let _ = images2_send(mut t, "a=p,i=${image},p=${placement},c=${cols},r=${rows},C=1")
+}
+
+/// The stamp of image `id`, or zero when it is not stored.
+fn images2_revision(t: tsvt.Terminal, id: u32) -> u64 {
+    if t.image(id) is .Some(info) { info.revision } else { 0 }
+}
+
+/// Base64 of `pixels` black RGB pixels.
+fn images2_zeros(pixels: u64) -> str { "A".repeat(pixels * 4) }
+
+/// A terminal of the given size with the usual graphics limit.
+fn images2_sized(cols: u64, rows: u64) -> tsvt.Terminal {
+    tsvt.Terminal.new(tsvt.Config { cols, rows, graphics_bytes: 320_000_000 })
+}
+
+/// The first placement of image `image` that the terminal lists for the shown screen.
+fn images2_find(t: tsvt.Terminal, image: u32) -> Option<tsvt.ImagePlacement> {
+    let shown = images2_list(t)
+    for i in 0..shown.len() {
+        if shown[i].image_id == image { return .Some(shown[i]) }
+    }
+    .None
+}
+
+/// Row of the first placement of image `image`; 999 when it is not listed.
+fn images2_row(t: tsvt.Terminal, image: u32) -> i64 {
+    if images2_find(t, image) is .Some(p) { p.row } else { 999 }
+}
+
+/// Row of placement `placement` of image `image`; 999 when it is not listed.
+fn images2_row_of(t: tsvt.Terminal, image: u32, placement: u32) -> i64 {
+    let shown = images2_list(t)
+    for i in 0..shown.len() {
+        if shown[i].image_id == image && shown[i].placement_id == placement { return shown[i].row }
+    }
+    999
+}
+
+/// Source rectangle of the first placement of image `image`, as (y, height); (999, 999) when it is not listed.
+fn images2_source_rows(t: tsvt.Terminal, image: u32) -> (u32, u32) {
+    if images2_find(t, image) is .Some(p) { (p.source.y, p.source.height) } else { (999, 999) }
+}
+
+/// The first listed image that is not `image`; 0 when there is none.
+fn images2_other(t: tsvt.Terminal, image: u32) -> u32 {
+    let shown = images2_list(t)
+    for i in 0..shown.len() {
+        if shown[i].image_id != image { return shown[i].image_id }
+    }
+    0
+}
+
+/// The name of a drop event, as the tests compare them.
+priv fn kitty_drop_name(ev: tsvt.DropEvent) -> str {
+    match ev {
+        .Registration => "registration"
+        .Acceptance => "acceptance"
+        .ConcludedCancel => "concluded-cancel"
+        .ConcludedCopy => "concluded-copy"
+        .ConcludedMove => "concluded-move"
+    }
+}
+
+/// The drop events that the terminal reported since the last call, each followed by a comma.
+priv fn kitty_drops(mut t: tsvt.Terminal) -> str {
+    let names = ""
+    for e in events(mut t) {
+        if e is .DragAndDrop(ev) { names = "${names}${kitty_drop_name(ev)}," }
+    }
+    names
+}
+
+/// Four lowercase hex digits of `v`, as the glyph protocol writes codepoints.
+priv fn kitty_hex(v: u64) -> str {
+    let digits = b"0123456789abcdef"
+    let out = std.bytes.Bytes.new()
+    for k in 0..4u64 {
+        let d = (v >> ((3 - k) * 4)) & 15
+        out.push_byte(digits[d])
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Sends one Glyph Protocol command (the text after `25a1;`) and returns the answer.
+priv fn kitty_glyph(mut t: tsvt.Terminal, body: str) -> str {
+    feed(mut t, "\x1b_25a1;${body}\x1b\\")
+    replies(mut t)
+}
+
+/// Whether the glyph glossary holds a glyph for `cp`.
+priv fn kitty_glyph_has(t: tsvt.Terminal, cp: u32) -> bool {
+    match t.glyphs() {
+        .Some(g) => g.contains(cp)
+        .None => false
+    }
+}
+
+/// The glyf payload of a one-contour triangle, as the register command takes it.
+priv const KITTY_TRIANGLE: str = "AAEAZABkA4QDhAACAAABAQEB9P5wAyADhPzgAAA="
+
+/// The rows that a viewport with `top` rows of scrollback above it shows, as plain text.
+fn capi_viewport(t: tsvt.Terminal, top: u64) -> str {
+    let s = tsvt.Selection { start: tsvt.Point { row: t.first_row() + top, x: 0 }, end: tsvt.Point { row: t.first_row() + top + t.rows() - 1, x: t.cols() - 1 }, rectangle: false }
+    formatted(t, tsvt.FormatOptions { unwrap: false, trim: true, selection: .Some(s) })
+}
+
+/// A terminal that `Terminal.snapshot` saved from `src` and `Terminal.restore` brought back.
+fn capi_restore(mut src: tsvt.Terminal) -> tsvt.Terminal {
+    let out = std.bytes.Bytes.new()
+    src.snapshot(mut out)
+    let t = terminal(1, 1)
+    let ok = match t.restore(out.view_of()) { .Ok(_) => true, .Err(_) => false }
+    assert ok
+    t
+}
+
+/// Sets up a wrap pending at a column before the last one, then checks that the restored terminal
+/// writes `after` like the original.
+fn check_capi_wrap_case(setup: str, after: str) {
+    let src = terminal(24, 6)
+    feed(mut src, setup)
+    let restored = capi_restore(mut src)
+    assert src.cursor().pending_wrap == restored.cursor().pending_wrap
+    feed(mut src, after)
+    feed(mut restored, after)
+    assert src.cursor().x == restored.cursor().x && src.cursor().y == restored.cursor().y
+    assert src.cursor().pending_wrap == restored.cursor().pending_wrap
+    assert plain_string(src) == plain_string(restored)
+}
+
+/// Cuts `input` at every byte, snapshots the terminal there, and checks that the rest of the input
+/// gives the same text and cursor after restoring.
+fn check_capi_cut_case(input: [u8]) {
+    for cut in 0..input.len() + 1 {
+        let src = terminal(20, 4)
+        feed_bytes(mut src, input[0..cut])
+        let restored = capi_restore(mut src)
+        feed_bytes(mut src, input[cut..input.len()])
+        feed_bytes(mut restored, input[cut..input.len()])
+        assert plain_string(src) == plain_string(restored)
+        assert src.cursor().x == restored.cursor().x && src.cursor().y == restored.cursor().y
+    }
+}
+
+/// Whether a prompt event carries the command `text`.
+fn capi_command_is(command: Option<std.bytes.Bytes>, text: [u8]) -> bool {
+    match command {
+        .Some(c) => c.view_of() == text,
+        .None => false,
+    }
+}
+
+/// The selector of an OSC 52 text event, as `kind`.
+fn capi_clipboard_kind(e: tsvt.Event) -> u8 {
+    match e {
+        .ClipboardText { kind, text } => kind,
+        _ => 0,
+    }
+}
+
+fn check_capi_progress_case(mut t: tsvt.Terminal, seq: str, state: u8, value: Option<u8>) {
+    let mid = seq.len() / 2
+    feed(mut t, seq[0..mid])
+    assert events(mut t).len() == 0
+    feed(mut t, seq[mid..seq.len()])
+    let got = events(mut t)
+    assert got.len() == 1
+    let same = match got[0] {
+        .Progress { state: s, value: v } => s == state && v == value,
+        _ => false,
+    }
+    assert same
+}
+
+/// The wrap flag of row `y` counted from the oldest row, also for rows of the scrollback.
+fn pages_wrap_at(t: tsvt.Terminal, y: u64) -> u64 {
+    let row = tsvt.Row.new()
+    let _ = t.read_row(y, mut row)
+    row.flags & tsvt.ROW_WRAP
+}
+
+/// `terminal`, with `Host.drag_and_drop` on: the embedder passes drags and drops to the terminal.
+fn drop_terminal(cols: u64, rows: u64) -> tsvt.Terminal {
+    let t = terminal(cols, rows)
+    t.host.drag_and_drop = true
+    t
+}
+
+/// `rows` copies of `line` joined by line feeds: what `plain_string` shows for a screen of one character.
+fn filled_rows(line: str, rows: u64) -> str {
+    let parts: Vec<str> = []
+    for _ in 0..rows { parts.push(line.clone()) }
+    std.text.join(parts, "\n")
+}

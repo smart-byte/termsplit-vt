@@ -1,0 +1,8 @@
+/// Translated from Ghostty terminal/osc/parsers/mouse_shape.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "osc/parsers/mouse_shape: OSC 22: pointer cursor" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]22;pointer\x07")
+    assert t.mouse_shape() == tsvt.MouseShape.Pointer
+}

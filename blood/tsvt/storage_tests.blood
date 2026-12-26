@@ -1,0 +1,475 @@
+/// Tests of how rows are stored: pages of scrollback, text and runs rows, clusters, styles, erasing and
+/// scrolling of the stored rows, resizing, the rows a viewer is told about, and snapshots of stored rows.
+namespace tsvt
+
+/// `count` lines of the form "row N" with a line break after each.
+priv fn stg_lines(count: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..count {
+        out.push_str("row ")
+        out.push_u64(i)
+        out.push_str("\r\n")
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The foreground color that the style of the `i`th row of `stg_distinct_colors` has.
+priv fn stg_rgb_color(i: u64) -> u32 {
+    COLOR_RGB | ((i % 256).to_u32() << 16) | ((i / 256).to_u32() << 8) | 7
+}
+
+/// Writes `count` lines, each a character in a color of its own.
+priv fn stg_distinct_colors(count: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..count {
+        out.push_str("\x1b[38;2;")
+        out.push_u64(i % 256)
+        out.push_str(";")
+        out.push_u64(i / 256)
+        out.push_str(";7mx\x1b[0m\r\n")
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Attribute bits of the first cell of scrollback row `index`.
+priv fn stg_first_attrs(t: Terminal, index: u64) -> u32 {
+    let row = Row.new()
+    let _ = t.read_row(index, mut row)
+    t.row_style(row, 0).attrs
+}
+
+/// Foreground color of cell `x` of scrollback row `index`.
+priv fn stg_fg(t: Terminal, index: u64, x: u64) -> u32 {
+    let row = Row.new()
+    let _ = t.read_row(index, mut row)
+    t.row_style(row, x).fg
+}
+
+/// Whether the row at `index` has the wrap flag.
+priv fn stg_wraps(t: Terminal, index: u64) -> bool {
+    let row = Row.new()
+    let _ = t.read_row(index, mut row)
+    row.flags & ROW_WRAP != 0
+}
+
+// Pages of scrollback: the size of a page follows the scrollback limit, from 16 rows up to 1024. A
+// scrollback limit of 16 turns a page every 16 rows, and a limit of 5000 every 1024 rows.
+
+test "a big write of whole lines keeps every scrolled row in order across page turns" {
+    let t = Terminal.new(Config { cols: 8, rows: 3, scrollback_rows: 5000 })
+    test_feed(mut t, stg_lines(1500))
+    assert t.scrollback_rows() == 1498
+    assert t.screen.history.full.len() == 1
+    for i in 0..1498 { assert test_row(t, i) == "row $i" }
+    assert test_screen(t) == "row 1498\nrow 1499"
+}
+
+test "a scrollback limit of zero drops every row of a big write" {
+    let t = Terminal.new(Config { cols: 8, rows: 3, scrollback_rows: 0 })
+    test_feed(mut t, stg_lines(100))
+    assert t.scrollback_rows() == 0
+    assert test_screen(t) == "row 98\nrow 99"
+}
+
+test "a scrollback limit of one keeps only the newest row that left the screen" {
+    let t = Terminal.new(Config { cols: 8, rows: 3, scrollback_rows: 1 })
+    test_feed(mut t, stg_lines(100))
+    assert t.scrollback_rows() == 1
+    assert test_row(t, 0) == "row 97"
+}
+
+test "a scrollback limit smaller than a page keeps the newest rows and counts the dropped ones" {
+    let t = Terminal.new(Config { cols: 8, rows: 3, scrollback_rows: 5 })
+    test_feed(mut t, stg_lines(100))
+    assert t.scrollback_rows() == 5
+    assert t.first_row() == 93
+    for i in 0..5 { assert test_row(t, i) == "row ${93 + i}" }
+}
+
+test "a scrollback limit of whole pages keeps exactly that many rows across page drops" {
+    let t = Terminal.new(Config { cols: 8, rows: 3, scrollback_rows: 16 })
+    test_feed(mut t, stg_lines(60))
+    assert t.scrollback_rows() == 16
+    assert t.first_row() == 42
+    assert test_row(t, 0) == "row 42"
+    assert test_row(t, 15) == "row 57"
+}
+
+test "styled rows keep their style across page turns" {
+    let t = Terminal.new(Config { cols: 8, rows: 3, scrollback_rows: 20 })
+    let input = std.bytes.Bytes.new()
+    for i in 0..60 {
+        input.push_str("\x1b[1mrow ")
+        input.push_u64(i)
+        input.push_str("\x1b[0m\r\n")
+    }
+    test_feed(mut t, std.text.from_utf8_lossy(input.view_of()))
+    assert t.scrollback_rows() == 20
+    for i in 0..20 {
+        assert test_row(t, i) == "row ${38 + i}"
+        assert stg_first_attrs(t, i) & ATTR_BOLD != 0
+    }
+}
+
+test "combining marks in the rows of the screen stay attached across page turns" {
+    let t = Terminal.new(Config { cols: 8, rows: 3, scrollback_rows: 20 })
+    let input = std.bytes.Bytes.new()
+    for i in 0..60 {
+        input.push_str("x\u{301}")
+        input.push_u64(i)
+        input.push_str("\r\n")
+    }
+    test_feed(mut t, std.text.from_utf8_lossy(input.view_of()))
+    assert t.scrollback_rows() == 20
+    for i in 0..20 { assert test_row(t, i) == "x\u{301}${38 + i}" }
+    assert test_screen(t) == "x\u{301}58\nx\u{301}59"
+}
+
+test "wrapped rows keep their wrap flag and text across page turns" {
+    let t = Terminal.new(Config { cols: 4, rows: 3, scrollback_rows: 30 })
+    test_feed(mut t, test_repeat("abcdefghij\r\n", 40))
+    assert t.scrollback_rows() == 30
+    for i in 0..30 {
+        let k = 88 + i
+        let text = ["abcd", "efgh", "ij"][k % 3]
+        assert test_row(t, i) == text
+        assert stg_wraps(t, i) == (k % 3 != 2)
+    }
+}
+
+test "a page-turning input gives the same screen, cursor and styles when cut at every byte" {
+    let lines = stg_lines(12)
+    let bolds = test_repeat("\x1b[1mab\r\n", 6)
+    let input = "${lines}\x1b[33mq\u{301}\x1b[0m${bolds}end"
+    assert test_cut_effect(4, 2, 16, input) == ""
+}
+
+test "a mix of styles, marks and wraps gives the same screen when cut at every byte" {
+    let digits = test_repeat("0123456789\r\n", 3)
+    let input = "\x1b[31mabcdefg\u{301}\r\n\x1b[1;4;42mxy\x1b[0m z\u{302}\r\n${digits}\x1b[3;2H\x1b[K\x1b[1@"
+    assert test_cut_effect(5, 3, 1000, input) == ""
+}
+
+// Text rows: a row whose cells hold plain characters is stored as text.
+
+test "overwriting the middle of a text row keeps the characters on both sides" {
+    let t = Terminal.new(Config { cols: 8, rows: 1, scrollback_rows: 10 })
+    test_feed(mut t, "abcdef\r\x1b[3GX\r\nq")
+    assert test_row(t, 0) == "abXdef"
+}
+
+test "writing after a gap fills the skipped cells with blanks" {
+    let t = Terminal.new(Config { cols: 8, rows: 2, scrollback_rows: 10 })
+    test_feed(mut t, "ab\x1b[1;5Hx")
+    assert test_row(t, 0) == "ab  x"
+    assert t.cursor().x == 5
+}
+
+test "writing at a column that was never written leaves blanks before the character" {
+    let t = Terminal.new(Config { cols: 8, rows: 2, scrollback_rows: 10 })
+    test_feed(mut t, "\x1b[1;6Hx")
+    assert test_row(t, 0) == "     x"
+}
+
+test "clearing to the end of a text row keeps the characters before the cursor" {
+    let t = Terminal.new(Config { cols: 8, rows: 2, scrollback_rows: 10 })
+    test_feed(mut t, "abcdef\x1b[1;3H\x1b[K")
+    assert test_row(t, 0) == "ab"
+}
+
+test "erasing a whole text row leaves it empty and the other rows in place" {
+    let t = Terminal.new(Config { cols: 8, rows: 3, scrollback_rows: 10 })
+    test_feed(mut t, "abc\r\ndef\x1b[1;1H\x1b[2K")
+    assert test_screen(t) == "\ndef"
+}
+
+test "a text row rewritten many times shows only its last text" {
+    let t = Terminal.new(Config { cols: 8, rows: 2, scrollback_rows: 10 })
+    let input = std.bytes.Bytes.new()
+    for i in 0..400 {
+        input.push_str("\r")
+        input.push_u64(i)
+        input.push_str("\x1b[K")
+    }
+    input.push_str("\r\nq")
+    test_feed(mut t, std.text.from_utf8_lossy(input.view_of()))
+    assert test_row(t, 0) == "399"
+    assert test_screen(t) == "399\nq"
+}
+
+// Runs rows: a row with styled cells is stored as runs of equally styled cells.
+
+test "a styled run longer than 255 characters reads back in full with its style" {
+    let t = Terminal.new(Config { cols: 300, rows: 1, scrollback_rows: 10 })
+    let body = test_repeat("a", 300)
+    test_feed(mut t, "\x1b[31m${body}\x1b[0m\r\nq")
+    assert test_row(t, 0) == test_repeat("a", 300)
+    assert stg_fg(t, 0, 0) == COLOR_PALETTE | 1
+    assert stg_fg(t, 0, 255) == COLOR_PALETTE | 1
+    assert stg_fg(t, 0, 299) == COLOR_PALETTE | 1
+}
+
+test "a plain start followed by styled and plain text reads back each run's attributes" {
+    let t = Terminal.new(Config { cols: 8, rows: 1, scrollback_rows: 10 })
+    test_feed(mut t, "ab\x1b[1mcd\x1b[0mef\r\nq")
+    assert test_row(t, 0) == "abcdef"
+    assert stg_first_attrs(t, 0) & ATTR_BOLD == 0
+    let row = Row.new()
+    let _ = t.read_row(0, mut row)
+    assert t.row_style(row, 2).attrs & ATTR_BOLD != 0
+    assert t.row_style(row, 3).attrs & ATTR_BOLD != 0
+    assert t.row_style(row, 4).attrs & ATTR_BOLD == 0
+}
+
+test "overwriting the middle of a styled row changes the style of those cells only" {
+    let t = Terminal.new(Config { cols: 8, rows: 1, scrollback_rows: 10 })
+    test_feed(mut t, "\x1b[31mabcdef\x1b[0m\x1b[1;3H\x1b[32mX\x1b[0m\r\nq")
+    assert test_row(t, 0) == "abXdef"
+    assert stg_fg(t, 0, 0) == COLOR_PALETTE | 1
+    assert stg_fg(t, 0, 2) == COLOR_PALETTE | 2
+    assert stg_fg(t, 0, 3) == COLOR_PALETTE | 1
+}
+
+test "erasing to the end of a styled row keeps the style of the text before the cursor" {
+    let t = Terminal.new(Config { cols: 8, rows: 1, scrollback_rows: 10 })
+    test_feed(mut t, "\x1b[31mabcdef\x1b[0m\x1b[1;3H\x1b[K\r\nq")
+    assert test_row(t, 0) == "ab"
+    assert stg_fg(t, 0, 1) == COLOR_PALETTE | 1
+}
+
+test "deleting characters in a styled row moves their styles with them" {
+    let t = Terminal.new(Config { cols: 8, rows: 1, scrollback_rows: 10 })
+    test_feed(mut t, "\x1b[31mabcdef\x1b[0m\x1b[1;2H\x1b[2P\r\nq")
+    assert test_row(t, 0) == "adef"
+    assert stg_fg(t, 0, 1) == COLOR_PALETTE | 1
+}
+
+test "inserting blanks into a styled row keeps the style of the text that moves right" {
+    let t = Terminal.new(Config { cols: 8, rows: 1, scrollback_rows: 10 })
+    test_feed(mut t, "\x1b[31mabcdef\x1b[0m\x1b[1;2H\x1b[2@\r\nq")
+    assert test_row(t, 0) == "a  bcdef"
+    assert stg_fg(t, 0, 1) == 0
+    assert stg_fg(t, 0, 3) == COLOR_PALETTE | 1
+}
+
+test "a styled row reflows with its styles when the width shrinks" {
+    let t = test_terminal(8, 3, "\x1b[38;2;1;2;3mabcdefgh\x1b[0m")
+    t.resize(4, 3)
+    assert test_screen(t) == "abcd\nefgh"
+    assert t.style(t.cell(0, 0)).fg == COLOR_RGB | 0x010203
+    assert t.style(t.cell(3, 0)).fg == COLOR_RGB | 0x010203
+    assert t.style(t.cell(0, 1)).fg == COLOR_RGB | 0x010203
+}
+
+// Clusters: a base character with combining marks is stored in the page of its row.
+
+test "the first combining mark on a fresh screen is read back with its base character" {
+    let t = test_terminal(5, 1, "e\u{301}")
+    assert test_screen(t) == "e\u{301}"
+    let cell = t.cell(0, 0)
+    assert cell & CELL_TAG == TAG_CLUSTER
+    assert t.cluster(cell).len() == 2
+    assert t.cluster(cell)[1] == 0x301
+}
+
+test "a row with combining marks keeps every mark when it scrolls off" {
+    let t = test_terminal(8, 1, "a\u{301}\u{302}b\u{303}\r\nq")
+    assert test_row(t, 0) == "a\u{301}\u{302}b\u{303}"
+}
+
+test "rewriting one cell with marks many times keeps the final marks and bounds the clusters" {
+    let t = test_terminal(5, 1, test_repeat("\re\u{301}", 1500))
+    assert test_screen(t) == "e\u{301}"
+    assert t.screen.history.page.clusters.len() < 3 * 1500
+    test_feed(mut t, "\r\nq")
+    assert test_row(t, 0) == "e\u{301}"
+}
+
+test "clusters in several rows survive a resize that keeps their text" {
+    let t = test_terminal(5, 3, "e\u{301}\r\nf\u{302}\r\ng\u{303}")
+    t.resize(8, 4)
+    assert test_screen(t) == "e\u{301}\nf\u{302}\ng\u{303}"
+}
+
+test "the alternate screen has its own combining marks" {
+    let t = test_terminal(5, 2, "p\x1b[?1049h\x1b[1;1He\u{301}")
+    assert test_screen(t) == "e\u{301}"
+    test_feed(mut t, "\x1b[?1049l")
+    assert test_screen(t) == "p"
+}
+
+test "a snapshot keeps combining marks in the scrollback and on the screen" {
+    let source = test_terminal(4, 2, "e\u{301}\r\nf\u{302}\r\ng\u{303}")
+    let data = std.bytes.Bytes.new()
+    source.snapshot(mut data)
+    let copy = test_terminal(3, 1, "")
+    assert copy.restore(data.view_of()) is .Ok(_)
+    assert copy.scrollback_rows() == 1
+    assert test_row(copy, 0) == "e\u{301}"
+    assert test_row(copy, 1) == "f\u{302}"
+    assert test_screen(copy) == test_screen(source)
+}
+
+// Styles: each style is stored once in the table of the terminal and is freed when nothing uses it.
+
+test "more than a thousand different styles on scrolled rows each keep their color" {
+    let t = Terminal.new(Config { cols: 4, rows: 2, scrollback_rows: 2000 })
+    test_feed(mut t, stg_distinct_colors(1100))
+    assert t.scrollback_rows() == 1099
+    for i in 0..1099 { assert stg_fg(t, i, 0) == stg_rgb_color(i) }
+    assert t.styles.items.len() < 1100
+}
+
+test "a style used on the screen keeps its color while unused styles are collected" {
+    let t = Terminal.new(Config { cols: 4, rows: 2, scrollback_rows: 2000 })
+    let colors = stg_distinct_colors(1100)
+    test_feed(mut t, "${colors}\x1b[31mz")
+    assert test_screen(t) == "x\nz"
+    assert t.style(t.cell(0, 1)).fg == COLOR_PALETTE | 1
+}
+
+test "styles of a screen that is filled again and again are freed" {
+    let t = test_terminal(10, 4, "")
+    for i in 0..5000 { test_feed(mut t, "\x1b[38;2;${i / 256};${i % 256};7m\x1b#8") }
+    assert t.styles.items.len() < 1000
+    assert t.style(t.cell(9, 3)).fg == COLOR_RGB | (19 << 16) | (135 << 8) | 7
+    test_feed(mut t, "\x1b[Hz")
+    assert t.style(t.cell(0, 0)).fg == t.style(t.cell(9, 3)).fg
+}
+
+test "styles of a rectangle that is changed again and again are freed" {
+    let t = test_terminal(10, 4, "")
+    for i in 0..40 { test_feed(mut t, "\x1b[38;2;1;2;${i}mx") }
+    for i in 1..32u64 {
+        // One attribute more or less each time, so that all 32 combinations come up.
+        let attribute = match i.trailing_zeros() { 0 => "1", 1 => "4", 2 => "5", 3 => "7", _ => "8" }
+        test_feed(mut t, "\x1b[1;1;4;10;${attribute}$$t")
+    }
+    assert t.styles.items.len() < 200
+    for i in 0..40 { assert t.style(t.cell(i % 10, i / 10)) == Style { fg: COLOR_RGB | 0x1_0200 | i.to_u32(), attrs: ATTR_INVISIBLE } }
+    test_feed(mut t, "\x1b[Hz")
+    assert t.style(t.cell(0, 0)) == Style { fg: COLOR_RGB | 0x1_0227 }
+}
+
+// Erasing and scrolling: ED 2, ED 3, ED 22, scrolling regions and side margins.
+
+test "ED 2 erases the screen and keeps the scrollback" {
+    let t = test_terminal(5, 2, "a\r\nb\r\nc\x1b[2J")
+    assert t.scrollback_rows() == 1
+    assert test_row(t, 0) == "a"
+    assert test_screen(t) == ""
+}
+
+test "ED 22 moves the screen into the scrollback and leaves it empty" {
+    let t = test_terminal(5, 3, "a\r\nb\x1b[22J")
+    assert t.scrollback_rows() == 2
+    assert test_row(t, 0) == "a"
+    assert test_row(t, 1) == "b"
+    assert test_screen(t) == ""
+    assert t.cursor().x == 0 && t.cursor().y == 0
+}
+
+test "ED 3 leaves the rows on the screen unchanged for a viewer" {
+    let t = test_terminal(5, 2, "a\r\nb\r\nc")
+    let f = Frame.new()
+    let _ = t.update(mut f)
+    f.drawn()
+    test_feed(mut t, "\x1b[3J")
+    assert t.update(mut f) == Damage.Nothing
+    assert t.scrollback_rows() == 0
+    assert test_screen(t) == "b\nc"
+}
+
+test "a scrolling region at the top keeps the rows that scroll off, when one write has more lines than the region" {
+    let t = test_terminal(4, 5, "\x1b[1;3r\x1b[1;1H0\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n")
+    assert t.scrollback_rows() == 6
+    for i in 0..6 { assert test_row(t, i) == "$i" }
+    assert test_screen(t) == "6\n7"
+}
+
+test "a scrolling region in the middle moves only its rows when one write has more lines than the region" {
+    let t = test_terminal(4, 5, "a\r\nb\r\nc\r\nd\r\ne\x1b[2;4r\x1b[4;1H1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n")
+    assert t.scrollback_rows() == 0
+    assert test_screen(t) == "a\n5\n6\n\ne"
+}
+
+test "a scrolling region at the bottom moves only its rows and keeps none of them" {
+    let t = test_terminal(4, 4, "a\r\nb\r\nc\r\nd\x1b[3;4r\x1b[4;1H1\r\n2\r\n3\r\n")
+    assert t.scrollback_rows() == 0
+    assert test_screen(t) == "a\nb\n3"
+}
+
+test "scrolling with left and right margins moves only the columns between them" {
+    let t = test_terminal(5, 3, "abcde\r\nfghij\r\nklmno\x1b[?69h\x1b[2;4s\x1b[3;2H\n")
+    assert t.scrollback_rows() == 0
+    assert test_screen(t) == "aghie\nflmnj\nk   o"
+}
+
+// Rendering: which rows a viewer is told about after a change of the stored rows.
+
+test "printing several characters in one row reports only that row as changed" {
+    let t = test_terminal(5, 3, "")
+    let f = Frame.new()
+    let _ = t.update(mut f)
+    f.drawn()
+    test_feed(mut t, "\x1b[2;1Habc")
+    assert t.update(mut f) == Damage.Rows
+    assert f.row_changed(1)
+    assert !f.row_changed(0)
+    assert !f.row_changed(2)
+}
+
+test "a row that did not change keeps its revision while another row changes" {
+    let t = test_terminal(5, 3, "a\r\nb\r\nc")
+    let f = Frame.new()
+    let _ = t.update(mut f)
+    f.drawn()
+    let first = f.row_revision(0)
+    let third = f.row_revision(2)
+    test_feed(mut t, "\x1b[3;1Hz")
+    let _ = t.update(mut f)
+    assert f.row_revision(0) == first
+    assert f.row_revision(2) != third
+}
+
+test "switching to the alternate screen reports the whole screen as changed" {
+    let t = test_terminal(5, 3, "a")
+    let f = Frame.new()
+    let _ = t.update(mut f)
+    f.drawn()
+    test_feed(mut t, "\x1b[?1049h")
+    assert t.update(mut f) == Damage.All
+}
+
+// Snapshots of stored rows.
+
+test "a snapshot restores every scrollback row of a terminal whose rows span pages" {
+    let source = Terminal.new(Config { cols: 4, rows: 2, scrollback_rows: 16 })
+    let body = stg_lines(40)
+    test_feed(mut source, "\x1b[4mab\x1b[0m${body}\x1b[1mz\u{301}")
+    let data = std.bytes.Bytes.new()
+    source.snapshot(mut data)
+    let copy = test_terminal(3, 1, "")
+    assert copy.restore(data.view_of()) is .Ok(_)
+    assert copy.scrollback_rows() == source.scrollback_rows()
+    for i in 0..source.scrollback_rows() {
+        assert test_row(copy, i) == test_row(source, i)
+        assert stg_fg(copy, i, 0) == stg_fg(source, i, 0)
+        assert stg_first_attrs(copy, i) == stg_first_attrs(source, i)
+    }
+    assert test_screen(copy) == test_screen(source)
+}
+
+test "every cut of a snapshot of a terminal with a page turn is refused" {
+    let source = Terminal.new(Config { cols: 3, rows: 2, scrollback_rows: 8 })
+    let body = stg_lines(20)
+    test_feed(mut source, "\x1b[31mab\x1b[0m${body}e\u{301}")
+    let data = std.bytes.Bytes.new()
+    source.snapshot(mut data)
+    let t = test_terminal(4, 1, "keep")
+    let bytes = data.view_of()
+    for i in 5..bytes.len() {
+        assert t.restore(bytes[0..i]) is .Err(_)
+    }
+    assert test_screen(t) == "keep"
+}

@@ -1,0 +1,6 @@
+Package {
+    name: "tsvt-fuzz"
+    version: "0.1.0"
+    entry: "tsvt_fuzz.main"
+    deps: [Dep { name: "tsvt", source: .Path { path: "../tsvt" }, caps: [] }]
+}

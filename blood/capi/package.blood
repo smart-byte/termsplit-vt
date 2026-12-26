@@ -1,0 +1,7 @@
+Package {
+    name: "tsvt-c"
+    version: "0.1.0"
+    entry: "tsvt_c"
+    deps: [Dep { name: "tsvt", source: .Path { path: "../tsvt" }, caps: [] }]
+    ffi: Ffi { symbols: ["tsvtb_*"] }
+}

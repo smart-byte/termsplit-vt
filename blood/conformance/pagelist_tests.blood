@@ -1,0 +1,884 @@
+/// Translated from Ghostty terminal/PageList.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "PageList: PageList" {
+    let t = terminal(80, 24)
+    assert t.cols() == 80 && t.rows() == 24
+    assert t.scrollback_rows() == 0 && t.first_row() == 0
+    assert t.cursor().x == 0 && t.cursor().y == 0
+    assert active_at(t, 0, 0) == screen_at(t, 0, 0)
+}
+
+test "PageList: PageList init rows across two pages" {
+    let t = terminal_with(60, 100, 0)
+    feed(mut t, "\x1b[100;1Hz")
+    assert t.rows() == 100 && t.scrollback_rows() == 0
+    assert codepoints(t, active_at(t, 0, 99)) == [122]
+}
+
+test "PageList: PageList init more than max cols" {
+    let t = terminal_with(1000, 80, 0)
+    feed(mut t, "\x1b[80;1000Hz")
+    assert t.cols() == 1000 && t.rows() == 80 && t.scrollback_rows() == 0
+    assert codepoints(t, active_at(t, 999, 79)) == [122]
+}
+
+test "PageList: PageList active after grow" {
+    let t = terminal_with(80, 24, 1000)
+    feed(mut t, times("\r\n", 33))
+    assert t.scrollback_rows() == 10
+    assert t.scrollback_rows() + t.rows() == 34
+    assert active_at(t, 0, 0) == screen_at(t, 0, 10)
+    assert screen_at(t, 0, 0).row == t.first_row()
+}
+
+test "PageList: PageList scrollbar with max_size 0 after grow" {
+    let t = terminal_with(80, 24, 0)
+    feed(mut t, times("\r\n", 34))
+    assert t.scrollback_rows() == 0
+    assert t.rows() == 24
+}
+
+test "PageList: PageList scroll clear" {
+    let t = terminal_with(80, 24, 1000)
+    feed(mut t, "A\r\nA\x1b[22J")
+    assert t.scrollback_rows() == 2
+    assert codepoints(t, active_at(t, 0, 0)) == []
+    assert codepoints(t, screen_at(t, 0, 0)) == [65]
+}
+
+test "PageList: PageList max lines uses one-page minimum" {
+    let t = terminal_with(80, 24, 1)
+    feed(mut t, times("\r\n", 53))
+    assert t.scrollback_rows() == 1
+}
+
+test "PageList: PageList max lines does not round larger limits" {
+    let t = terminal_with(80, 24, 500)
+    feed(mut t, times("\r\n", 600))
+    assert t.scrollback_rows() == 500
+}
+
+test "PageList: PageList highlightSemanticContent output basic" {
+    let t = terminal_with(10, 20, 0)
+    feed(mut t, "\x1b[6;1H\x1b]133;A\x07$$$$\x1b]133;B\x07lll\x1b]133;C\x07ooo\x1b[9G\x1b]133;A\x07\x1b[11;1H\x1b]133;A\x07")
+    assert t.select_output(screen_at(t, 5, 5)) == selected(screen_at(t, 5, 5), screen_at(t, 7, 5))
+}
+
+test "PageList: PageList highlightSemanticContent output multiline" {
+    let t = terminal_with(10, 20, 0)
+    feed(mut t, "\x1b[6;1H\x1b]133;A\x07$$$$\x1b]133;B\x07ll\x1b]133;C\x07oooooo")
+    feed(mut t, "\x1b[7;1Hoooooooooo\x1b[8;1Hooooo\x1b]133;B\x07lllll\x1b[11;1H\x1b]133;A\x07")
+    assert t.select_output(screen_at(t, 4, 5)) == selected(screen_at(t, 4, 5), screen_at(t, 4, 7))
+}
+
+test "PageList: PageList highlightSemanticContent output stops at next prompt" {
+    let t = terminal_with(10, 20, 0)
+    feed(mut t, "\x1b[6;1H\x1b]133;A\x07$$$$\x1b]133;B\x07ll\x1b]133;C\x07oooooo")
+    feed(mut t, "\x1b[7;1Hooo\x1b]133;A\x07$$$$$$\x1b[11;1H\x1b]133;A\x07")
+    assert t.select_output(screen_at(t, 4, 5)) == selected(screen_at(t, 4, 5), screen_at(t, 2, 6))
+}
+
+test "PageList: PageList highlightSemanticContent output to end of screen" {
+    let t = terminal_with(10, 20, 0)
+    feed(mut t, "\x1b[16;1H\x1b]133;A\x07$$$$\x1b]133;B\x07cc\x1b]133;C\x07oooooo")
+    feed(mut t, "\x1b[17;1Hoooooooo\x1b]133;A\x07$$$$")
+    assert t.select_output(screen_at(t, 4, 15)) == selected(screen_at(t, 4, 15), screen_at(t, 7, 16))
+}
+
+test "PageList: PageList highlightSemanticContent output no output returns null" {
+    let t = terminal_with(10, 20, 0)
+    feed(mut t, "\x1b[6;1H\x1b]133;A\x07$$$$$$\x1b]133;B\x07ccccccc")
+    feed(mut t, "\x1b[7;1Hcccccccccc\x1b[8;1Hcccccccccc\x1b[9;1Hcccccccccc\x1b[10;1Hcccccccccc\x1b[11;1H\x1b]133;A\x07")
+    assert t.select_output(screen_at(t, 0, 5)) == .None
+}
+
+test "PageList: PageList erase" {
+    let t = terminal_with(80, 24, 1000)
+    feed(mut t, times("\r\n", 24 * 5))
+    assert t.scrollback_rows() == 97
+    t.clear_scrollback()
+    assert t.scrollback_rows() == 0 && t.rows() == 24
+}
+
+test "PageList: PageList erase active regrows automatically" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[11;1H\x1b[0J")
+    assert t.scrollback_rows() == 0 && t.rows() == 24
+}
+
+test "PageList: PageList erase a one-row active" {
+    let t = terminal(10, 1)
+    feed(mut t, "A\x1b[1;1H\x1b[0J")
+    assert codepoints(t, active_at(t, 0, 0)).len() == 0
+    assert t.scrollback_rows() == 0
+}
+
+test "PageList: PageList resize (no reflow) more rows" {
+    let t = terminal_with(10, 3, 0)
+    feed(mut t, "\x1b[?7l\x1b[3;1H")
+    t.resize(10, 10)
+    assert t.rows() == 10 && t.scrollback_rows() == 0
+    assert t.cursor().x == 0 && t.cursor().y == 2
+    assert active_at(t, 0, 0) == screen_at(t, 0, 0)
+}
+
+test "PageList: PageList resize (no reflow) more rows with history" {
+    let t = terminal_with(10, 3, 1000)
+    feed(mut t, times("\r\n", 52))
+    assert t.scrollback_rows() == 50
+    feed(mut t, "\x1b[?7l\x1b[3;1H")
+    t.resize(10, 5)
+    assert t.rows() == 5 && t.scrollback_rows() + t.rows() == 53
+    assert t.cursor().y == 4
+    assert active_at(t, 0, 0) == screen_at(t, 0, 48)
+}
+
+test "PageList: PageList resize (no reflow) less rows" {
+    let t = terminal_with(10, 10, 0)
+    print(mut t, "A\nA\nA\nA\nA\nA\nA\nA\nA\nA")
+    feed(mut t, "\x1b[?7l")
+    t.resize(10, 5)
+    assert t.rows() == 5
+    assert codepoints(t, active_at(t, 0, 0)) == [65]
+    assert t.scrollback_rows() == 0
+}
+
+test "PageList: PageList resize (no reflow) one rows" {
+    let t = terminal_with(10, 10, 0)
+    print(mut t, "A\nA\nA\nA\nA\nA\nA\nA\nA\nA")
+    feed(mut t, "\x1b[?7l")
+    t.resize(10, 1)
+    assert t.rows() == 1
+    assert codepoints(t, active_at(t, 0, 0)) == [65]
+    assert t.scrollback_rows() == 0
+}
+
+test "PageList: PageList resize (no reflow) less rows cursor on bottom" {
+    let t = terminal_with(10, 10, 0)
+    print(mut t, "0\n1\n2\n3\n4\n5\n6\n7\n8\n9")
+    feed(mut t, "\x1b[?7l\x1b[10;1H")
+    t.resize(10, 5)
+    assert t.rows() == 5
+    assert t.cursor().x == 0 && t.cursor().y == 4
+    assert codepoints(t, active_at(t, 0, 0)) == [53]
+    assert codepoints(t, active_at(t, 0, 4)) == [57]
+    assert t.scrollback_rows() == 0
+}
+
+test "PageList: PageList resize (no reflow) less rows cursor in scrollback" {
+    let t = terminal_with(10, 10, 0)
+    print(mut t, "0\n1\n2\n3\n4\n5\n6\n7\n8\n9")
+    feed(mut t, "\x1b[?7l\x1b[3;1H")
+    t.resize(10, 5)
+    assert t.rows() == 5
+    assert t.cursor().x == 0 && t.cursor().y == 0
+    assert codepoints(t, active_at(t, 0, 0)) == [53]
+}
+
+test "PageList: PageList resize (no reflow) less rows trims blank lines" {
+    let t = terminal_with(10, 5, 0)
+    feed(mut t, "A\x1b[48;2;255;0;0m\x1b[2;1H\x1b[2K\x1b[3;1H\x1b[2K\x1b[4;1H\x1b[2K\x1b[5;1H\x1b[2K\x1b[0m\x1b[1;1H\x1b[?7l")
+    t.resize(10, 2)
+    assert t.rows() == 2 && t.cursor().x == 0 && t.cursor().y == 0
+    assert codepoints(t, active_at(t, 0, 0)) == [65]
+}
+
+test "PageList: PageList resize (no reflow) less rows trims blank lines cursor in blank line" {
+    let t = terminal_with(10, 5, 0)
+    feed(mut t, "A\x1b[48;2;255;0;0m\x1b[2;1H\x1b[2K\x1b[3;1H\x1b[2K\x1b[4;1H\x1b[2K\x1b[5;1H\x1b[2K\x1b[0m\x1b[4;1H\x1b[?7l")
+    t.resize(10, 2)
+    assert t.rows() == 2
+    assert t.cursor().x == 0 && t.cursor().y == 1
+}
+
+test "PageList: PageList resize (no reflow) less rows trims blank lines erases pages" {
+    let t = terminal_with(100, 5, 0)
+    feed(mut t, "\x1b[?7l")
+    t.resize(100, 310)
+    feed(mut t, "\x1b[1;1HA")
+    t.resize(100, 5)
+    assert t.rows() == 5 && t.scrollback_rows() == 0
+    assert codepoints(t, active_at(t, 0, 0)) == [65]
+}
+
+test "PageList: PageList resize (no reflow) more rows extends blank lines" {
+    let t = terminal_with(10, 3, 0)
+    feed(mut t, "A\x1b[48;2;255;0;0m\x1b[2;1H\x1b[2K\x1b[3;1H\x1b[2K\x1b[0m\x1b[?7l")
+    t.resize(10, 7)
+    assert t.rows() == 7 && t.scrollback_rows() == 0
+    assert codepoints(t, active_at(t, 0, 0)) == [65]
+}
+
+test "PageList: PageList resize (no reflow) less cols" {
+    let t = terminal_with(10, 10, 0)
+    feed(mut t, "\x1b[?7l0123456789")
+    t.resize(5, 10)
+    assert t.cols() == 5 && t.rows() == 10
+    assert codepoints(t, active_at(t, 4, 0)) == [52]
+}
+
+test "PageList: PageList resize (no reflow) less cols pin in trimmed cols" {
+    let t = terminal_with(10, 10, 0)
+    feed(mut t, "\x1b[?7l\x1b[3;9H")
+    t.resize(5, 10)
+    assert t.cols() == 5
+    assert t.cursor().x == 4 && t.cursor().y == 2
+}
+
+test "PageList: PageList resize (no reflow) less cols clears graphemes" {
+    let t = terminal_with(10, 10, 0)
+    feed(mut t, "\x1b[?7l\x1b[1;10He\u{301}")
+    t.resize(5, 10)
+    assert t.cols() == 5
+    t.resize(10, 10)
+    assert codepoints(t, active_at(t, 9, 0)).len() == 0
+}
+
+test "PageList: PageList resize (no reflow) more cols" {
+    let t = terminal_with(5, 3, 0)
+    feed(mut t, "\x1b[?7l")
+    t.resize(10, 3)
+    assert t.cols() == 10 && t.rows() == 3 && t.scrollback_rows() == 0
+}
+
+test "PageList: PageList resize (no reflow) more cols with spacer head" {
+    let t = terminal_with(2, 3, 0)
+    feed(mut t, "x\u{1F600}")
+    feed(mut t, "\x1b[?7l")
+    t.resize(3, 3)
+    assert codepoints(t, active_at(t, 0, 0)) == [120]
+    assert width_at(t, active_at(t, 1, 0)) == 0
+    assert codepoints(t, active_at(t, 0, 1)) == [0x1F600]
+    assert width_at(t, active_at(t, 0, 1)) == tsvt.WIDTH_WIDE
+}
+
+test "PageList: PageList resize (no reflow) grow cols fast path with spacer head" {
+    let t = terminal_with(5, 3, 0)
+    feed(mut t, "xxxx\u{1F600}")
+    feed(mut t, "\x1b[?7l")
+    t.resize(10, 3)
+    assert t.cols() == 10
+    assert width_at(t, active_at(t, 4, 0)) == 0
+    assert t.row_flags(t.scrollback_rows()) & tsvt.ROW_WRAP == 0
+}
+
+test "PageList: PageList resize (no reflow) more cols forces less rows per page" {
+    let t = terminal_with(5, 150, 0)
+    feed(mut t, "\x1b[?7l")
+    t.resize(200, 150)
+    assert t.cols() == 200 && t.rows() == 150
+    t.resize(400, 150)
+    assert t.cols() == 400 && t.rows() == 150 && t.scrollback_rows() == 0
+}
+
+test "PageList: PageList resize (no reflow) less cols then more cols" {
+    let t = terminal_with(5, 3, 0)
+    feed(mut t, "\x1b[?7l")
+    t.resize(2, 3)
+    t.resize(5, 3)
+    assert t.cols() == 5 && t.rows() == 3 && t.scrollback_rows() == 0
+}
+
+test "PageList: PageList resize (no reflow) less rows and cols" {
+    let t = terminal_with(10, 10, 0)
+    feed(mut t, "\x1b[?7l")
+    t.resize(5, 7)
+    assert t.cols() == 5 && t.rows() == 7
+}
+
+test "PageList: PageList resize less rows and cols cursor at bottom" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[24;1H")
+    t.resize(79, 20)
+    assert t.cols() == 79 && t.rows() == 20
+    assert t.cursor().x == 0 && t.cursor().y == 19
+}
+
+test "PageList: PageList resize less rows and cols cursor near top pushed to scrollback" {
+    let t = terminal(80, 24)
+    for y in 0..24 {
+        if y > 0 { feed(mut t, "\r\n") }
+        feed(mut t, times("A", 80))
+    }
+    feed(mut t, "\x1b[1;1H")
+    t.resize(79, 20)
+    assert t.cols() == 79 && t.rows() == 20
+    assert t.scrollback_rows() > 0
+}
+
+test "PageList: PageList resize (no reflow) more rows and less cols" {
+    let t = terminal_with(10, 10, 0)
+    feed(mut t, "\x1b[?7l")
+    t.resize(5, 20)
+    assert t.cols() == 5 && t.rows() == 20 && t.scrollback_rows() == 0
+}
+
+test "PageList: PageList resize more rows and cols doesn't fit in single std page" {
+    let t = terminal_with(10, 10, 0)
+    t.resize(600, 600)
+    assert t.cols() == 600 && t.rows() == 600
+}
+
+test "PageList: PageList resize (no reflow) empty screen" {
+    let t = terminal_with(5, 5, 0)
+    feed(mut t, "\x1b[?7l")
+    t.resize(10, 10)
+    assert t.cols() == 10 && t.rows() == 10 && t.scrollback_rows() == 0
+}
+
+test "PageList: PageList resize (no reflow) more cols forces smaller cap" {
+    let t = terminal_with(100, 40, 0)
+    for y in 0..40 {
+        if y > 0 { feed(mut t, "\r\n") }
+        feed(mut t, times("A", 100))
+    }
+    feed(mut t, "\x1b[?7l")
+    t.resize(500, 40)
+    assert t.cols() == 500 && t.rows() == 40
+    assert codepoints(t, active_at(t, 0, 39)) == [65]
+    assert codepoints(t, active_at(t, 99, 0)) == [65]
+}
+
+test "PageList: PageList resize (no reflow) more rows adds blank rows if cursor at bottom" {
+    let t = terminal_with(5, 3, 1000)
+    print(mut t, "0\n1\n2\n3\n4")
+    assert t.scrollback_rows() == 2
+    feed(mut t, "\x1b[?7l\x1b[2;1H")
+    t.resize(5, 10)
+    assert t.rows() == 10 && t.scrollback_rows() == 2
+    assert t.cursor().y == 1
+    assert codepoints(t, active_at(t, 0, 0)) == [50]
+    assert codepoints(t, active_at(t, 0, 1)) == [51]
+    assert codepoints(t, active_at(t, 0, 2)) == [52]
+}
+
+test "PageList: PageList resize reflow from max cols to narrow" {
+    let t = terminal(65535, 1)
+    t.resize(2, 1)
+    assert t.cols() == 2 && t.rows() == 1
+}
+
+test "PageList: PageList resize reflow more cols no wrapped rows" {
+    let t = terminal_with(5, 3, 0)
+    feed(mut t, "AAAAA\r\nAAAAA\r\nAAAAA")
+    t.resize(10, 3)
+    assert t.cols() == 10 && t.rows() == 3 && t.scrollback_rows() == 0
+    assert codepoints(t, active_at(t, 0, 0)) == [65]
+    assert codepoints(t, active_at(t, 0, 2)) == [65]
+}
+
+test "PageList: PageList resize reflow more cols wrapped rows" {
+    let t = terminal_with(2, 4, 0)
+    feed(mut t, "AAAA\r\nAAAA")
+    t.resize(4, 4)
+    assert t.cols() == 4 && t.rows() == 4 && t.scrollback_rows() == 0
+    assert codepoints(t, active_at(t, 0, 0)) == [65]
+    assert codepoints(t, active_at(t, 3, 0)) == [65]
+    assert codepoints(t, active_at(t, 0, 1)) == [65]
+    assert codepoints(t, active_at(t, 3, 1)) == [65]
+    assert t.row_flags(0) & tsvt.ROW_WRAP == 0
+}
+
+test "PageList: PageList resize reflow more cols wrap across page boundary" {
+    let t = terminal_with(2, 10, 1000)
+    feed(mut t, times("\r\n", 14))
+    feed(mut t, "\x1b[9;1Hx\r\x1b[X\x1b[Cb")
+    feed(mut t, "x\r\x1b[X\x1b[Cd")
+    assert t.scrollback_rows() == 5
+    t.resize(4, 10)
+    assert t.cols() == 4 && t.rows() == 10
+    assert t.scrollback_rows() == 4
+    for x in 0..4 {
+        assert codepoints(t, active_at(t, x, 8)).len() == 0
+    }
+    assert codepoints(t, active_at(t, 0, 9)).len() == 0
+    assert codepoints(t, active_at(t, 1, 9))[0] == 98
+    assert codepoints(t, active_at(t, 2, 9)).len() == 0
+    assert codepoints(t, active_at(t, 3, 9))[0] == 100
+    assert t.row_flags(9) & tsvt.ROW_WRAP == 0 && t.row_flags(9) & tsvt.ROW_CONTINUED == 0
+}
+
+test "PageList: PageList resize reflow more cols wrap across page boundary cursor in second page" {
+    let t = terminal_with(2, 10, 1000)
+    feed(mut t, times("\r\n", 14))
+    feed(mut t, "\x1b[9;1Hx\r\x1b[X\x1b[Cb")
+    feed(mut t, "x\r\x1b[X\x1b[Cd\x1b[10;2H")
+    t.resize(4, 10)
+    assert t.cols() == 4 && t.scrollback_rows() == 4
+    assert t.cursor().x == 3 && t.cursor().y == 9
+    assert codepoints(t, active_at(t, 1, 9))[0] == 98
+    assert codepoints(t, active_at(t, 3, 9))[0] == 100
+}
+
+test "PageList: PageList resize reflow less cols wrap across page boundary cursor in second page" {
+    let t = terminal_with(5, 10, 1000)
+    feed(mut t, times("\r\n", 14))
+    feed(mut t, "\x1b[5;1Hx\r\x1b[1X\x1b[Cabcdx\r\x1b[1X\x1b[Cabcd\x1b[6;3H")
+    t.resize(4, 10)
+    assert t.cols() == 4
+    assert t.cursor().x == 3 && t.cursor().y == 5
+    for x in 0..4 {
+        assert codepoints(t, active_at(t, x, 3)).len() == 0
+    }
+    assert codepoints(t, active_at(t, 0, 4)).len() == 0
+    assert codepoints(t, active_at(t, 1, 4))[0] == 97
+    assert codepoints(t, active_at(t, 3, 4))[0] == 99
+    assert t.row_flags(4) & tsvt.ROW_WRAP != 0 && t.row_flags(4) & tsvt.ROW_CONTINUED == 0
+    assert codepoints(t, active_at(t, 0, 5))[0] == 100
+    assert codepoints(t, active_at(t, 1, 5)).len() == 0
+    assert codepoints(t, active_at(t, 3, 5))[0] == 98
+    assert t.row_flags(5) & tsvt.ROW_WRAP != 0 && t.row_flags(5) & tsvt.ROW_CONTINUED != 0
+    assert codepoints(t, active_at(t, 0, 6))[0] == 99
+    assert codepoints(t, active_at(t, 1, 6))[0] == 100
+}
+
+test "PageList: PageList resize reflow more cols cursor in wrapped row" {
+    let t = terminal_with(2, 4, 0)
+    feed(mut t, "abab\x1b[2;2H")
+    t.resize(4, 4)
+    assert t.cols() == 4 && t.rows() == 4 && t.scrollback_rows() == 0
+    assert t.cursor().x == 3 && t.cursor().y == 0
+}
+
+test "PageList: PageList resize reflow more cols cursor in not wrapped row" {
+    let t = terminal_with(2, 4, 0)
+    feed(mut t, "abab\x1b[1;2H")
+    t.resize(4, 4)
+    assert t.cols() == 4 && t.rows() == 4 && t.scrollback_rows() == 0
+    assert t.cursor().x == 1 && t.cursor().y == 0
+}
+
+test "PageList: PageList resize reflow more cols cursor in wrapped row that isn't unwrapped" {
+    let t = terminal_with(2, 4, 0)
+    feed(mut t, "ababab\x1b[3;2H")
+    t.resize(4, 4)
+    assert t.cols() == 4 && t.rows() == 4 && t.scrollback_rows() == 0
+    assert t.cursor().x == 1 && t.cursor().y == 1
+}
+
+test "PageList: PageList resize reflow more cols no reflow preserves semantic prompt" {
+    let t = terminal_with(2, 4, 0)
+    feed(mut t, "\x1b[2;1H\x1b]133;A\x07")
+    t.resize(4, 4)
+    assert t.cols() == 4 && t.rows() == 4 && t.scrollback_rows() == 0
+    assert t.row_flags(1) & tsvt.ROW_PROMPT != 0
+    assert t.row_flags(0) & tsvt.ROW_PROMPT == 0
+}
+
+test "PageList: PageList resize reflow more cols unwrap wide spacer head" {
+    let t = terminal_with(2, 2, 0)
+    feed(mut t, "x\u{1F600}")
+    t.resize(4, 2)
+    assert t.rows() == 2 && t.scrollback_rows() == 0
+    assert codepoints(t, active_at(t, 0, 0)) == [120]
+    assert width_at(t, active_at(t, 0, 0)) == 0
+    assert t.row_flags(0) & tsvt.ROW_WRAP == 0
+    assert codepoints(t, active_at(t, 1, 0)) == [0x1F600]
+    assert width_at(t, active_at(t, 1, 0)) == tsvt.WIDTH_WIDE
+    assert width_at(t, active_at(t, 2, 0)) == tsvt.WIDTH_TAIL
+    assert codepoints(t, active_at(t, 2, 0)) == []
+}
+
+test "PageList: PageList resize reflow more cols unwrap wide spacer head across two rows" {
+    let t = terminal_with(2, 3, 0)
+    feed(mut t, "xxx\u{1F600}")
+    t.resize(4, 3)
+    assert t.rows() == 3 && t.scrollback_rows() == 0
+    assert codepoints(t, active_at(t, 0, 0)) == [120] && codepoints(t, active_at(t, 2, 0)) == [120]
+    assert width_at(t, active_at(t, 3, 0)) == tsvt.WIDTH_HEAD
+    assert t.row_flags(0) & tsvt.ROW_WRAP != 0
+    assert codepoints(t, active_at(t, 0, 1)) == [0x1F600]
+    assert width_at(t, active_at(t, 0, 1)) == tsvt.WIDTH_WIDE
+}
+
+test "PageList: PageList resize reflow more cols unwrap still requires wide spacer head" {
+    let t = terminal_with(2, 2, 0)
+    feed(mut t, "xx\u{1F600}")
+    t.resize(3, 2)
+    assert t.rows() == 2 && t.scrollback_rows() == 0
+    assert codepoints(t, active_at(t, 0, 0)) == [120] && codepoints(t, active_at(t, 1, 0)) == [120]
+    assert width_at(t, active_at(t, 2, 0)) == tsvt.WIDTH_HEAD
+    assert t.row_flags(0) & tsvt.ROW_WRAP != 0
+    assert codepoints(t, active_at(t, 0, 1)) == [0x1F600]
+    assert width_at(t, active_at(t, 0, 1)) == tsvt.WIDTH_WIDE
+}
+
+test "PageList: PageList resize reflow less cols no reflow preserves semantic prompt" {
+    let t = terminal_with(4, 4, 0)
+    feed(mut t, "\x1b[2;1H\x1b]133;A\x07abcd")
+    t.resize(2, 4)
+    assert t.cols() == 2 && t.rows() == 4 && t.scrollback_rows() == 0
+    assert t.row_flags(1) & tsvt.ROW_PROMPT != 0 && t.row_flags(1) & tsvt.ROW_WRAP != 0
+    assert t.row_flags(2) & tsvt.ROW_PROMPT_CONT != 0
+}
+
+test "PageList: PageList resize reflow semantic prompt marks" {
+    let cases = [
+        (4u64, 2u64, "\x1b]133;A\x07abcd", "PC"),
+        (4u64, 2u64, "\x1b]133;A\x07abcdef\x1b]133;P;k=c\x07", "PCC"),
+        (2u64, 4u64, "\x1b]133;A\x07abcd\x1b]133;P;k=c\x07", "P-"),
+        (3u64, 4u64, "\x1b]133;A\x07abcdef\x1b]133;P;k=c\x07", "PC"),
+        (2u64, 4u64, "\x1b]133;A\x07abcd\x1b]133;P;k=c\x07\r\n\x1b]133;A\x07efgh\x1b]133;P;k=c\x07", "PP-"),
+        (4u64, 2u64, "abcd\r\n\x1b]133;A\x07ef", "--P"),
+    ]
+    for (cols, new_cols, input, marks) in cases {
+        let t = terminal_with(cols, 4, 0)
+        feed(mut t, input)
+        t.resize(new_cols, 4)
+        let want = std.bytes.of_str(marks)
+        for y in 0..want.len() {
+            let flag = t.row_flags(y) & tsvt.ROW_PROMPT_MASK
+            let code = want[y]
+            if code == 80 { assert flag == tsvt.ROW_PROMPT }
+            else if code == 67 { assert flag == tsvt.ROW_PROMPT_CONT }
+            else { assert flag == 0 }
+        }
+    }
+}
+
+test "PageList: PageList resize reflow less cols no reflow preserves semantic prompt on first line" {
+    let t = terminal_with(4, 4, 0)
+    feed(mut t, "\x1b]133;A\x07abcd")
+    t.resize(2, 4)
+    assert t.cols() == 2 && t.rows() == 4 && t.scrollback_rows() == 0
+    assert t.row_flags(0) & tsvt.ROW_PROMPT != 0
+}
+
+test "PageList: PageList resize reflow less cols wrap preserves semantic prompt" {
+    let t = terminal_with(4, 4, 0)
+    feed(mut t, "\x1b]133;A\x07abcd")
+    t.resize(2, 4)
+    assert t.cols() == 2 && t.rows() == 4 && t.scrollback_rows() == 0
+    assert t.row_flags(0) & tsvt.ROW_PROMPT != 0
+}
+
+test "PageList: PageList resize reflow less cols no wrapped rows" {
+    let t = terminal_with(10, 3, 0)
+    feed(mut t, "abcd\r\nabcd\r\nabcd")
+    t.resize(5, 3)
+    assert t.cols() == 5 && t.rows() == 3 && t.scrollback_rows() == 0
+    assert codepoints(t, active_at(t, 3, 0)) == [100]
+    assert codepoints(t, active_at(t, 3, 2)) == [100]
+}
+
+test "PageList: PageList resize reflow less cols wrapped rows" {
+    let t = terminal_with(4, 2, 1000)
+    feed(mut t, "abcd\r\nabcd")
+    t.resize(2, 2)
+    assert t.cols() == 2 && t.rows() == 2 && t.scrollback_rows() == 2
+    assert codepoints(t, active_at(t, 0, 0)) == [97]
+    assert t.row_flags(0) & tsvt.ROW_WRAP != 0
+    assert codepoints(t, active_at(t, 0, 1)) == [99]
+    assert t.row_flags(1) & tsvt.ROW_WRAP == 0
+}
+
+test "PageList: PageList resize reflow less cols wrapped rows with graphemes" {
+    let t = terminal_with(4, 2, 1000)
+    feed(mut t, "abc\u{301}d\r\nabc\u{301}d")
+    t.resize(2, 2)
+    assert t.cols() == 2 && t.rows() == 2 && t.scrollback_rows() == 2
+    assert active_at(t, 0, 0) == screen_at(t, 0, 2)
+    assert codepoints(t, active_at(t, 0, 0)) == [97]
+    assert codepoints(t, active_at(t, 0, 1)) == [99, 0x301]
+    assert pages_wrap_at(t, 0) != 0 && pages_wrap_at(t, 1) == 0
+    assert pages_wrap_at(t, 2) != 0 && pages_wrap_at(t, 3) == 0
+    assert t.row_flags(0) & tsvt.ROW_WRAP != 0 && t.row_flags(1) & tsvt.ROW_WRAP == 0
+}
+
+test "PageList: PageList resize reflow less cols cursor in wrapped row" {
+    let t = terminal_with(4, 2, 0)
+    feed(mut t, "abcd\r\nabcd\x1b[2;3H")
+    t.resize(2, 2)
+    assert t.cols() == 2 && t.rows() == 2
+    assert t.cursor().x == 0 && t.cursor().y == 1
+}
+
+test "PageList: PageList resize reflow less cols wraps spacer head" {
+    let t = terminal_with(4, 3, 0)
+    feed(mut t, "xxx\u{1F600}")
+    t.resize(3, 3)
+    assert t.cols() == 3 && t.rows() == 3 && t.scrollback_rows() == 0
+    assert codepoints(t, active_at(t, 2, 0)) == [120]
+    assert t.row_flags(0) & tsvt.ROW_WRAP != 0
+    assert codepoints(t, active_at(t, 0, 1)) == [0x1F600]
+    assert width_at(t, active_at(t, 0, 1)) == tsvt.WIDTH_WIDE
+}
+
+test "PageList: PageList resize reflow less cols cursor goes to scrollback" {
+    let t = terminal_with(4, 2, 1000)
+    feed(mut t, "abcd\r\nabcd\x1b[1;3H")
+    t.resize(2, 2)
+    assert t.cols() == 2 && t.rows() == 2 && t.scrollback_rows() == 2
+    assert codepoints(t, active_at(t, 0, 0)) == [97]
+}
+
+test "PageList: PageList resize reflow less cols cursor in unchanged row" {
+    let t = terminal_with(4, 2, 0)
+    feed(mut t, "ab\r\nab\x1b[1;2H")
+    t.resize(2, 2)
+    assert t.cols() == 2 && t.rows() == 2 && t.scrollback_rows() == 0
+    assert t.cursor().x == 1 && t.cursor().y == 0
+}
+
+test "PageList: PageList resize reflow less cols cursor in blank cell" {
+    let t = terminal_with(6, 2, 0)
+    feed(mut t, "ab\r\nab\x1b[1;3H")
+    t.resize(4, 2)
+    assert t.cols() == 4 && t.rows() == 2
+    assert t.cursor().x == 2 && t.cursor().y == 0
+}
+
+test "PageList: PageList resize reflow less cols cursor in final blank cell" {
+    let t = terminal_with(6, 2, 0)
+    feed(mut t, "ab\r\nab\x1b[1;4H")
+    t.resize(4, 2)
+    assert t.cols() == 4 && t.rows() == 2
+    assert t.cursor().x == 3 && t.cursor().y == 0
+}
+
+test "PageList: PageList resize reflow pin in blank cells after line break" {
+    // The tracked pin of the original is an image placement here: the cell that it is anchored to.
+    for (input, cols, x, y) in [("abc\r\ng\x1b[2;6H", 8u64, 5i64, 1i64), ("abcdefg\x1b[2;4H", 8u64, 7i64, 0i64), ("abcdefg\x1b[2;3H", 3u64, 2i64, 2i64)] {
+        let t = terminal_with(6, 4, 0)
+        feed(mut t, "\x1b_Ga=t,i=1,f=24,s=1,v=1;AAAA\x1b\\")
+        feed(mut t, input)
+        feed(mut t, "\x1b_Ga=p,i=1,c=1,r=1,C=1\x1b\\")
+        t.resize(cols, 4)
+        let ps = images1_placements(t)
+        assert ps.len() == 1 && ps[0].column == x && ps[0].row == y
+    }
+}
+
+test "PageList: PageList resize reflow less cols cursor in wrapped blank cell" {
+    // The tracked pin of the original is an image placement here: the cell that it is anchored to.
+    let t = terminal_with(6, 2, 0)
+    feed(mut t, "\x1b_Ga=t,i=1,f=24,s=1,v=1;AAAA\x1b\\")
+    feed(mut t, " b\r\n b\x1b[1;6H\x1b_Ga=p,i=1,c=1,r=1,C=1\x1b[1;1H")
+    t.resize(4, 2)
+    let ps = images1_placements(t)
+    assert ps.len() == 1 && ps[0].column == 3 && ps[0].row == 0
+}
+
+test "PageList: PageList resize reflow less cols blank lines" {
+    let t = terminal_with(4, 3, 0)
+    feed(mut t, "0123")
+    t.resize(2, 3)
+    assert t.cols() == 2 && t.rows() == 3 && t.scrollback_rows() == 0
+    assert codepoints(t, active_at(t, 0, 0)) == [48]
+    assert codepoints(t, active_at(t, 1, 0)) == [49]
+    assert t.row_flags(0) & tsvt.ROW_WRAP != 0
+    assert codepoints(t, active_at(t, 0, 1)) == [50]
+    assert codepoints(t, active_at(t, 1, 1)) == [51]
+    assert t.row_flags(1) & tsvt.ROW_WRAP == 0
+}
+
+test "PageList: PageList resize reflow less cols blank lines between" {
+    let t = terminal_with(4, 3, 1000)
+    feed(mut t, "0123\r\n\r\n0123")
+    t.resize(2, 3)
+    assert t.cols() == 2 && t.rows() == 3 && t.scrollback_rows() == 2
+    assert codepoints(t, active_at(t, 0, 1)) == [48]
+    assert t.row_flags(1) & tsvt.ROW_WRAP != 0
+    assert codepoints(t, active_at(t, 0, 2)) == [50]
+    assert t.row_flags(2) & tsvt.ROW_WRAP == 0
+}
+
+test "PageList: PageList resize reflow less cols blank lines between no scrollback" {
+    let t = terminal_with(5, 3, 0)
+    feed(mut t, "A\r\n\r\nC")
+    t.resize(2, 3)
+    assert t.cols() == 2 && t.rows() == 3
+    assert codepoints(t, active_at(t, 0, 0)) == [65]
+    assert t.row_flags(0) & tsvt.ROW_WRAP == 0
+    assert codepoints(t, active_at(t, 0, 2)) == [67]
+    assert t.row_flags(2) & tsvt.ROW_WRAP == 0
+}
+
+test "PageList: PageList resize reflow less cols cursor not on last line preserves location" {
+    let t = terminal_with(5, 5, 1000)
+    feed(mut t, "ab\r\nab\r\nab\r\nab\r\nab\r\nab\r\nab\r\nab\r\nab\r\nab\x1b[2;2H")
+    t.resize(4, 5)
+    assert t.cols() == 4 && t.scrollback_rows() == 5
+    assert t.cursor().x == 1 && t.cursor().y == 1
+}
+
+test "PageList: PageList resize reflow less cols copy style" {
+    let t = terminal_with(4, 2, 0)
+    feed(mut t, "\x1b[1m012")
+    t.resize(2, 2)
+    assert t.cols() == 2 && t.rows() == 2
+    assert codepoints(t, active_at(t, 0, 1)) == [50]
+    assert style_at(t, active_at(t, 0, 0)).attrs & tsvt.ATTR_BOLD != 0
+    assert style_at(t, active_at(t, 1, 0)).attrs & tsvt.ATTR_BOLD != 0
+    assert style_at(t, active_at(t, 0, 1)).attrs & tsvt.ATTR_BOLD != 0
+}
+
+test "PageList: PageList resize reflow less cols to eliminate a wide char" {
+    let t = terminal_with(2, 1, 0)
+    feed(mut t, "\u{1F600}")
+    t.resize(1, 1)
+    assert t.cols() == 1 && t.rows() == 1
+    assert codepoints(t, active_at(t, 0, 0)).len() == 0
+    assert width_at(t, active_at(t, 0, 0)) == 0
+}
+
+test "PageList: PageList resize reflow less cols to wrap a wide char" {
+    let t = terminal_with(3, 1, 1000)
+    feed(mut t, "x\u{1F600}")
+    t.resize(2, 1)
+    assert t.cols() == 2 && t.scrollback_rows() == 1
+    assert codepoints(t, screen_at(t, 0, 0)) == [120]
+    assert width_at(t, screen_at(t, 1, 0)) == tsvt.WIDTH_HEAD
+    let row = tsvt.Row.new()
+    let _ = t.read_row(0, mut row)
+    assert row.flags & tsvt.ROW_WRAP != 0
+    assert codepoints(t, active_at(t, 0, 0)) == [0x1F600]
+    assert width_at(t, active_at(t, 0, 0)) == tsvt.WIDTH_WIDE
+    assert width_at(t, active_at(t, 1, 0)) == tsvt.WIDTH_TAIL
+}
+
+test "PageList: PageList resize reflow less cols wide char bulk run" {
+    let t = terminal_with(8, 1, 1000)
+    feed(mut t, "一丁丂七")
+    t.resize(4, 1)
+    assert t.cols() == 4 && t.scrollback_rows() == 1
+    assert codepoints(t, screen_at(t, 0, 0)) == [0x4E00]
+    assert codepoints(t, screen_at(t, 2, 0)) == [0x4E01]
+    assert codepoints(t, active_at(t, 0, 0)) == [0x4E02]
+    assert codepoints(t, active_at(t, 2, 0)) == [0x4E03]
+    assert width_at(t, active_at(t, 1, 0)) == tsvt.WIDTH_TAIL
+}
+
+test "PageList: PageList resize reflow less cols wide char bulk run odd cols spacer head" {
+    let t = terminal_with(8, 1, 1000)
+    feed(mut t, "一丁丂七")
+    t.resize(5, 1)
+    assert t.cols() == 5 && t.scrollback_rows() == 1
+    assert codepoints(t, screen_at(t, 0, 0)) == [0x4E00]
+    assert width_at(t, screen_at(t, 4, 0)) == tsvt.WIDTH_HEAD
+    assert codepoints(t, active_at(t, 0, 0)) == [0x4E02]
+    assert width_at(t, active_at(t, 1, 0)) == tsvt.WIDTH_TAIL
+}
+
+test "PageList: PageList resize reflow less cols wide char bulk run mixed narrow round trip" {
+    let t = terminal_with(9, 1, 1000)
+    feed(mut t, "一x丁y丂z")
+    t.resize(6, 1)
+    assert t.cols() == 6 && t.scrollback_rows() == 1
+    assert codepoints(t, screen_at(t, 0, 0)) == [0x4E00]
+    assert codepoints(t, screen_at(t, 5, 0)) == [121]
+    assert codepoints(t, active_at(t, 0, 0)) == [0x4E02]
+    assert codepoints(t, active_at(t, 2, 0)) == [122]
+    t.resize(9, 1)
+    assert t.cols() == 9
+    assert codepoints(t, screen_at(t, 0, 0)) == [0x4E00]
+    assert codepoints(t, screen_at(t, 2, 0)) == [120]
+    assert codepoints(t, screen_at(t, 3, 0)) == [0x4E01]
+    assert codepoints(t, screen_at(t, 8, 0)) == [122]
+}
+
+test "PageList: PageList resize reflow less cols wide char bulk run styled" {
+    let t = terminal_with(8, 1, 1000)
+    feed(mut t, "\x1b[1m一丁丂七")
+    t.resize(4, 1)
+    assert t.cols() == 4 && t.scrollback_rows() == 1
+    assert codepoints(t, screen_at(t, 0, 0)) == [0x4E00]
+    assert codepoints(t, active_at(t, 0, 0)) == [0x4E02]
+    assert style_at(t, screen_at(t, 1, 0)).attrs & tsvt.ATTR_BOLD != 0
+    assert style_at(t, active_at(t, 3, 0)).attrs & tsvt.ATTR_BOLD != 0
+}
+
+test "PageList: PageList resize reflow less cols to wrap a multi-codepoint grapheme with a spacer head" {
+    let t = terminal_with(4, 2, 0)
+    feed(mut t, "\x1b[?2027h")
+    feed(mut t, "\u{1F468}\u{200D}\u{1F468}\u{200D}\u{1F466}\u{200D}\u{1F466}")
+    feed(mut t, "\u{1F468}\u{200D}\u{1F468}\u{200D}\u{1F466}\u{200D}\u{1F466}")
+    t.resize(3, 2)
+    assert t.cols() == 3 && t.rows() == 2 && t.scrollback_rows() == 0
+    assert codepoints(t, active_at(t, 0, 0)).len() == 7
+    assert codepoints(t, active_at(t, 0, 0))[0] == 0x1F468
+    assert width_at(t, active_at(t, 0, 0)) == tsvt.WIDTH_WIDE
+    assert width_at(t, active_at(t, 1, 0)) == tsvt.WIDTH_TAIL
+    assert width_at(t, active_at(t, 2, 0)) == tsvt.WIDTH_HEAD
+    assert t.row_flags(0) & tsvt.ROW_WRAP != 0
+    assert codepoints(t, active_at(t, 0, 1)).len() == 7
+    assert codepoints(t, active_at(t, 0, 1))[0] == 0x1F468
+    assert width_at(t, active_at(t, 0, 1)) == tsvt.WIDTH_WIDE
+    assert width_at(t, active_at(t, 1, 1)) == tsvt.WIDTH_TAIL
+}
+
+test "PageList: PageList resize reflow less cols copy kitty placeholder" {
+    let t = terminal_with(4, 2, 0)
+    feed(mut t, "\u{10EEEE}\u{10EEEE}\u{10EEEE}")
+    t.resize(2, 2)
+    assert t.cols() == 2 && t.rows() == 2
+    assert t.row_flags(0) & tsvt.ROW_PLACEHOLDER != 0
+    assert t.row_flags(1) & tsvt.ROW_PLACEHOLDER != 0
+}
+
+test "PageList: PageList resize reflow more cols clears kitty placeholder" {
+    let t = terminal_with(4, 2, 0)
+    feed(mut t, "\u{10EEEE}\u{10EEEE}\u{10EEEE}")
+    t.resize(2, 2)
+    t.resize(4, 2)
+    assert t.cols() == 4 && t.rows() == 2
+    assert t.row_flags(0) & tsvt.ROW_PLACEHOLDER != 0
+    assert t.row_flags(1) & tsvt.ROW_PLACEHOLDER == 0
+}
+
+test "PageList: PageList resize reflow wrap moves kitty placeholder" {
+    let t = terminal_with(4, 2, 0)
+    feed(mut t, "ab\u{10EEEE}")
+    t.resize(2, 2)
+    assert t.cols() == 2 && t.rows() == 2
+    assert t.row_flags(0) & tsvt.ROW_PLACEHOLDER == 0
+    assert t.row_flags(1) & tsvt.ROW_PLACEHOLDER != 0
+}
+
+test "PageList: PageList reset" {
+    let t = terminal(80, 24)
+    t.reset()
+    assert t.scrollback_rows() == 0 && t.rows() == 24 && t.cols() == 80
+    assert t.cursor().x == 0 && t.cursor().y == 0
+}
+
+test "PageList: PageList reset across two pages" {
+    let t = terminal(50, 100)
+    t.reset()
+    assert t.scrollback_rows() == 0 && t.rows() == 100
+    assert t.cursor().x == 0 && t.cursor().y == 0
+}
+
+test "PageList: PageList clears history" {
+    let t = terminal_with(80, 24, 1000)
+    feed(mut t, times("\r\n", 53))
+    assert t.scrollback_rows() == 30
+    t.reset()
+    assert t.scrollback_rows() == 0 && t.rows() == 24
+}
+
+test "PageList: PageList resize reflow grapheme cell whose hyperlink is out of space" {
+    let t = terminal_with(2, 2, 0)
+    feed(mut t, "\x1b]8;;u\x07a\u{301}\x1b]8;;\x07")
+    t.resize(1, 2)
+    assert codepoints(t, active_at(t, 0, 0)) == [97, 0x301]
+    assert style_at(t, active_at(t, 0, 0)).link != 0
+}
+
+test "PageList: PageList resize (no reflow) more cols when a later row fails to clone" {
+    let t = terminal_with(10, 2, 0)
+    feed(mut t, "a")
+    feed(mut t, times("\u{301}", 48))
+    feed(mut t, "\r\n")
+    for n in [52u64, 64, 52, 64, 52, 64, 52, 64] {
+        feed(mut t, "a")
+        feed(mut t, times("\u{301}", n))
+    }
+    feed(mut t, "\x1b[?7l")
+    t.resize(300, 2)
+    assert t.cols() == 300 && t.rows() == 2 && t.scrollback_rows() == 0
+    assert codepoints(t, active_at(t, 0, 0)).len() == 49
+    assert codepoints(t, active_at(t, 0, 1)).len() == 53
+    assert codepoints(t, active_at(t, 1, 1)).len() == 65
+}

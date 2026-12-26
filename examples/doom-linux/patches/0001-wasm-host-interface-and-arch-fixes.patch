@@ -1,0 +1,511 @@
+Subject: [PATCH] wasm: host thread wait and wake, arch atomics, string builtins
+
+Changes to the WebAssembly port of Linux 7.3.4 (arch/wasm and its host
+glue in tools/wasm/host), applied on top of the commit named in
+sources.env. Files keep their license headers; this patch adds no
+license of its own. A line below the header of each changed file names
+who changed it and when, as section 2(a) of the GPL asks for.
+
+- host.h, thread.js: thread_wait() and thread_wake() host calls, used
+  instead of the wasm atomic intrinsics so that one host thread can run
+  several tasks; clock_ns() returns a double, not a BigInt.
+- Kconfig, asm/Kbuild, atomic.h, cmpxchg.h, lib/string.c: 64-bit atomics
+  and cmpxchg in the architecture instead of the generic fallbacks.
+- string.h: memcpy and memset call the builtins when the size is a
+  constant, and an out-of-line version otherwise.
+- irq.c, syscall.c: a busy program gets the timer polled every 16 system
+  calls, not on every one.
+
+diff --git a/arch/wasm/Kconfig b/arch/wasm/Kconfig
+index 946cc0d..cc90a49 100644
+--- a/arch/wasm/Kconfig
++++ b/arch/wasm/Kconfig
+@@ -1,4 +1,5 @@
+ # SPDX-License-Identifier: GPL-2.0
++# Modified by Smart-Byte GmbH on 2026-12-28.
+ #
+ # WebAssembly (wasm32) architecture.
+ #
+@@ -17,7 +18,6 @@ config WASM
+ 	select ARCH_HAS_SYSCALL_WRAPPER
+ 	select ARCH_NO_PREEMPT
+ 	select ARCH_NO_SWAP
+-	select GENERIC_ATOMIC64
+ 	select GENERIC_CPU_DEVICES
+ 	select GENERIC_IRQ_SHOW
+ 	select HAVE_ARCH_COMPILER_H
+diff --git a/arch/wasm/include/asm/Kbuild b/arch/wasm/include/asm/Kbuild
+index 2f8150b..0a42fd8 100644
+--- a/arch/wasm/include/asm/Kbuild
++++ b/arch/wasm/include/asm/Kbuild
+@@ -1,7 +1,7 @@
+ # SPDX-License-Identifier: GPL-2.0
++# Modified by Smart-Byte GmbH on 2026-12-28.
+ syscall-y += syscall_table_32.h
+ 
+-generic-y += cmpxchg.h
+ generic-y += extable.h
+ generic-y += kvm_para.h
+ generic-y += parport.h
+diff --git a/arch/wasm/include/asm/atomic.h b/arch/wasm/include/asm/atomic.h
+new file mode 100644
+index 0000000..1049a7d
+--- /dev/null
++++ b/arch/wasm/include/asm/atomic.h
+@@ -0,0 +1,82 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/* As asm-generic/atomic.h and lib/atomic64.c, see asm/cmpxchg.h. */
++#ifndef _ASM_WASM_ATOMIC_H
++#define _ASM_WASM_ATOMIC_H
++
++#include <linux/types.h>
++#include <asm/barrier.h>
++#include <asm/cmpxchg.h>
++
++typedef struct {
++	s64 __aligned(sizeof(s64)) counter;
++} atomic64_t;
++
++#define ATOMIC64_INIT(i)	{ (i) }
++
++#define arch_atomic_read(v)		READ_ONCE((v)->counter)
++#define arch_atomic_set(v, i)		WRITE_ONCE((v)->counter, (i))
++#define arch_atomic64_read(v)		READ_ONCE((v)->counter)
++#define arch_atomic64_set(v, i)		WRITE_ONCE((v)->counter, (i))
++
++#define ATOMIC_OP(prefix, type, op, c_op)				\
++static __always_inline void						\
++arch_##prefix##_##op(type i, prefix##_t *v)				\
++{									\
++	v->counter = v->counter c_op i;					\
++}
++
++#define ATOMIC_OP_RETURN(prefix, type, op, c_op)			\
++static __always_inline type						\
++arch_##prefix##_##op##_return(type i, prefix##_t *v)			\
++{									\
++	return v->counter = v->counter c_op i;				\
++}
++
++#define ATOMIC_FETCH_OP(prefix, type, op, c_op)				\
++static __always_inline type						\
++arch_##prefix##_fetch_##op(type i, prefix##_t *v)			\
++{									\
++	type old = v->counter;						\
++									\
++	v->counter = old c_op i;					\
++	return old;							\
++}
++
++#define ATOMIC_OPS(prefix, type)					\
++	ATOMIC_OP(prefix, type, add, +)					\
++	ATOMIC_OP(prefix, type, sub, -)					\
++	ATOMIC_OP(prefix, type, and, &)					\
++	ATOMIC_OP(prefix, type, or, |)					\
++	ATOMIC_OP(prefix, type, xor, ^)					\
++	ATOMIC_OP_RETURN(prefix, type, add, +)				\
++	ATOMIC_OP_RETURN(prefix, type, sub, -)				\
++	ATOMIC_FETCH_OP(prefix, type, add, +)				\
++	ATOMIC_FETCH_OP(prefix, type, sub, -)				\
++	ATOMIC_FETCH_OP(prefix, type, and, &)				\
++	ATOMIC_FETCH_OP(prefix, type, or, |)				\
++	ATOMIC_FETCH_OP(prefix, type, xor, ^)
++
++ATOMIC_OPS(atomic, int)
++ATOMIC_OPS(atomic64, s64)
++
++#define arch_atomic_add_return		arch_atomic_add_return
++#define arch_atomic_sub_return		arch_atomic_sub_return
++#define arch_atomic_fetch_add		arch_atomic_fetch_add
++#define arch_atomic_fetch_sub		arch_atomic_fetch_sub
++#define arch_atomic_fetch_and		arch_atomic_fetch_and
++#define arch_atomic_fetch_or		arch_atomic_fetch_or
++#define arch_atomic_fetch_xor		arch_atomic_fetch_xor
++#define arch_atomic64_add_return	arch_atomic64_add_return
++#define arch_atomic64_sub_return	arch_atomic64_sub_return
++#define arch_atomic64_fetch_add		arch_atomic64_fetch_add
++#define arch_atomic64_fetch_sub		arch_atomic64_fetch_sub
++#define arch_atomic64_fetch_and		arch_atomic64_fetch_and
++#define arch_atomic64_fetch_or		arch_atomic64_fetch_or
++#define arch_atomic64_fetch_xor		arch_atomic64_fetch_xor
++
++#undef ATOMIC_OPS
++#undef ATOMIC_FETCH_OP
++#undef ATOMIC_OP_RETURN
++#undef ATOMIC_OP
++
++#endif
+diff --git a/arch/wasm/include/asm/cmpxchg.h b/arch/wasm/include/asm/cmpxchg.h
+new file mode 100644
+index 0000000..951e639
+--- /dev/null
++++ b/arch/wasm/include/asm/cmpxchg.h
+@@ -0,0 +1,33 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Nothing can interrupt running wasm code (see irqflags.h), and there is one
++ * CPU: plain accesses are atomic. Words that the host accesses as well need
++ * the compiler's atomics instead.
++ */
++#ifndef _ASM_WASM_CMPXCHG_H
++#define _ASM_WASM_CMPXCHG_H
++
++#ifdef CONFIG_SMP
++#error "arch/wasm has one CPU"
++#endif
++
++#define arch_xchg(ptr, x) ({						\
++	__typeof__(ptr) __ptr = (ptr);					\
++	__typeof__(*__ptr) __old = *__ptr;				\
++	*__ptr = (__typeof__(*__ptr))(x);				\
++	__old;								\
++})
++
++#define arch_cmpxchg(ptr, o, n) ({					\
++	__typeof__(ptr) __ptr = (ptr);					\
++	__typeof__(*__ptr) __old = *__ptr;				\
++	if (__old == (__typeof__(*__ptr))(o))				\
++		*__ptr = (__typeof__(*__ptr))(n);			\
++	__old;								\
++})
++
++#define arch_cmpxchg64		arch_cmpxchg
++#define arch_cmpxchg_local	arch_cmpxchg
++#define arch_cmpxchg64_local	arch_cmpxchg
++
++#endif
+diff --git a/arch/wasm/include/asm/host.h b/arch/wasm/include/asm/host.h
+index d887fd5..942a93e 100644
+--- a/arch/wasm/include/asm/host.h
++++ b/arch/wasm/include/asm/host.h
+@@ -1,4 +1,5 @@
+ /* SPDX-License-Identifier: GPL-2.0 */
++/* Modified by Smart-Byte GmbH on 2026-12-28. */
+ /*
+  * The complete interface between the kernel and whatever runs the wasm
+  * module (a browser page, node, a server-side runtime, ...).
+@@ -17,7 +18,8 @@
+  *                             rows << 16 | columns, 0 if unknown. Must
+  *                             not block. The host announces a change by
+  *                             raising interrupt 1 as well.
+- *   clock_ns() -> i64         Monotonic clock in nanoseconds.
++ *   clock_ns() -> f64         Monotonic clock in nanoseconds. Not an i64,
++ *                             which would be a BigInt in JavaScript.
+  *   clock_realtime_ns()       Wall-clock time in nanoseconds since the Unix
+  *     -> i64                  epoch. Read once at boot to set the time.
+  *   random(ptr, len)          Fill len bytes with random numbers fit for
+@@ -29,6 +31,14 @@
+  *                             May return before the thread has started.
+  *   thread_exit()             The calling host thread is finished and can
+  *                             be destroyed. Does not return.
++ *   thread_wait(word)         Block the calling thread until another one
++ *                             calls thread_wake() for the word at this
++ *                             address. May return early. Nothing has to
++ *                             be done if the word is not 0 any more.
++ *   thread_wake(word)         See thread_wait. The caller goes on to
++ *                             thread_wait() or thread_exit() without
++ *                             another host call in between, so a host can
++ *                             delay the other thread until then.
+  *   halt(reason)              Stop the whole machine (enum wasm_halt).
+  *                             Does not return.
+  *   get_cmdline(ptr, len)     Copy up to len bytes of kernel command line
+@@ -155,7 +165,7 @@ __wasm_host(console_write)
+ void wasm_host_console_write(const char *s, size_t len);
+ 
+ __wasm_host(clock_ns)
+-u64 wasm_host_clock_ns(void);
++double wasm_host_clock_ns(void);
+ 
+ __wasm_host(clock_realtime_ns)
+ u64 wasm_host_clock_realtime_ns(void);
+@@ -169,6 +179,12 @@ void wasm_host_spawn_thread(struct task_struct *task, void *sp);
+ __wasm_host(thread_exit)
+ void __noreturn wasm_host_thread_exit(void);
+ 
++__wasm_host(thread_wait)
++void wasm_host_thread_wait(int *word);
++
++__wasm_host(thread_wake)
++void wasm_host_thread_wake(int *word);
++
+ __wasm_host(halt)
+ void __noreturn wasm_host_halt(int reason);
+ 
+diff --git a/arch/wasm/include/asm/string.h b/arch/wasm/include/asm/string.h
+index 4717bad..8e66453 100644
+--- a/arch/wasm/include/asm/string.h
++++ b/arch/wasm/include/asm/string.h
+@@ -1,7 +1,29 @@
+ /* SPDX-License-Identifier: GPL-2.0 */
++/* Modified by Smart-Byte GmbH on 2026-12-28. */
+ #ifndef _ASM_WASM_STRING_H
+ #define _ASM_WASM_STRING_H
+ 
+-/* Use the generic C implementations from lib/string.c. */
++#include <linux/types.h>
++
++/*
++ * clang turns these into memory.copy and memory.fill if it does not know the
++ * size. Engines run a function of their own for that, which takes longer than
++ * the few bytes that most callers have.
++ */
++#define __HAVE_ARCH_MEMCPY
++extern void *memcpy(void *dest, const void *src, size_t count);
++extern void *__wasm_memcpy(void *dest, const void *src, size_t count);
++#define memcpy(dest, src, count)					\
++	(__builtin_constant_p(count) ?					\
++	 __builtin_memcpy(dest, src, count) :				\
++	 __wasm_memcpy(dest, src, count))
++
++#define __HAVE_ARCH_MEMSET
++extern void *memset(void *dest, int c, size_t count);
++extern void *__wasm_memset(void *dest, int c, size_t count);
++#define memset(dest, c, count)						\
++	(__builtin_constant_p(count) ?					\
++	 __builtin_memset(dest, c, count) :				\
++	 __wasm_memset(dest, c, count))
+ 
+ #endif
+diff --git a/arch/wasm/kernel/irq.c b/arch/wasm/kernel/irq.c
+index b99f5a5..fbb26da 100644
+--- a/arch/wasm/kernel/irq.c
++++ b/arch/wasm/kernel/irq.c
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0
++/* Modified by Smart-Byte GmbH on 2026-12-28. */
+ /*
+  * Cooperative interrupt delivery. The pending-word design follows
+  * arch/wasm/kernel/irq.c in tombl/linux, reduced to one CPU and 32 IRQs.
+@@ -95,6 +96,19 @@ void arch_cpu_idle(void)
+ 	wasm_timer_poll();
+ }
+ 
++/*
++ * A busy program that calls the kernel a lot. It gets its interrupts at once,
++ * but the timer is polled now and then only: asking the host for the time
++ * takes longer than many a system call.
++ */
++void wasm_relax_syscall(void)
++{
++	static unsigned int calls;
++
++	if (++calls % 16 == 0 || wasm_irq_pending)
++		cpu_relax();
++}
++
+ /*
+  * FIXME(wasm): this is the only place besides idle where the timer is
+  * polled. Kernel code that runs for a long time without idling or calling
+diff --git a/arch/wasm/kernel/process.c b/arch/wasm/kernel/process.c
+index 62fe114..47b3d15 100644
+--- a/arch/wasm/kernel/process.c
++++ b/arch/wasm/kernel/process.c
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0
++/* Modified by Smart-Byte GmbH on 2026-12-28. */
+ /*
+  * Tasks and context switching.
+  *
+@@ -7,6 +8,8 @@
+  * its own host thread, each running its own instance of the kernel module
+  * on the shared linear memory. A context switch wakes the next task's
+  * thread and parks the current one; exactly one thread runs at a time.
++ * That is why the host may also run all of them on a single thread, if its
++ * engine can suspend a wasm call and continue another one.
+  */
+ #include <linux/init.h>
+ #include <linux/kernel.h>
+@@ -68,6 +71,7 @@ struct task_struct *__switch_to(struct task_struct *prev,
+ 	bool dead = READ_ONCE(prev->__state) == TASK_DEAD;
+ 	/* The task this host thread carries once it runs again. */
+ 	struct task_struct *self = wasm_thread_handoff ?: prev;
++	unsigned long sp;
+ 
+ 	wasm_thread_handoff = NULL;
+ 
+@@ -82,16 +86,18 @@ struct task_struct *__switch_to(struct task_struct *prev,
+ 		next->thread.spawned = 1;
+ 		wasm_host_spawn_thread(next, sp);
+ 	} else {
+-		__builtin_wasm_memory_atomic_notify(&next->thread.run, 1);
++		wasm_host_thread_wake(&next->thread.run);
+ 	}
+ 
+ 	/* From here on @prev's memory must not be touched if it is dead. */
+ 	if (dead)
+ 		wasm_host_thread_exit();
+ 
++	/* The globals are shared if the host runs all tasks on one thread. */
++	sp = wasm_get_stack_pointer();
+ 	while (!__atomic_load_n(&self->thread.run, __ATOMIC_SEQ_CST))
+-		__builtin_wasm_memory_atomic_wait32(&self->thread.run, 0, -1);
+-
++		wasm_host_thread_wait(&self->thread.run);
++	wasm_set_stack_pointer(sp);
+ 	wasm_set_current(self);
+ 	return wasm_last_task;
+ }
+diff --git a/arch/wasm/kernel/syscall.c b/arch/wasm/kernel/syscall.c
+index 23735b6..2b65eb6 100644
+--- a/arch/wasm/kernel/syscall.c
++++ b/arch/wasm/kernel/syscall.c
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0
++/* Modified by Smart-Byte GmbH on 2026-12-28. */
+ /*
+  * System call entry.
+  *
+@@ -68,7 +69,7 @@ long wasm_do_syscall(long nr, unsigned long a0, unsigned long a1,
+ 	 * Running user code cannot be interrupted, so this is the only
+ 	 * point where a busy program lets timers and interrupts through.
+ 	 */
+-	cpu_relax();
++	wasm_relax_syscall();
+ 
+ 	regs->syscall_nr = nr;
+ 	regs->syscall_args[0] = a0;
+diff --git a/arch/wasm/kernel/wasm.h b/arch/wasm/kernel/wasm.h
+index 708b58c..1eda4fc 100644
+--- a/arch/wasm/kernel/wasm.h
++++ b/arch/wasm/kernel/wasm.h
+@@ -1,4 +1,5 @@
+ /* SPDX-License-Identifier: GPL-2.0 */
++/* Modified by Smart-Byte GmbH on 2026-12-28. */
+ /* Declarations private to arch/wasm/kernel. */
+ #ifndef _WASM_KERNEL_WASM_H
+ #define _WASM_KERNEL_WASM_H
+@@ -41,6 +42,9 @@ int wasm_user_thrown(void);
+ long wasm_vfork(void);
+ long wasm_vfork_leave(void);
+ 
++/* irq.c */
++void wasm_relax_syscall(void);
++
+ /* Absolute host clock time of the next timer event, 0 if none. */
+ extern u64 wasm_timer_deadline;
+ 
+diff --git a/arch/wasm/lib/Makefile b/arch/wasm/lib/Makefile
+index 47aebd1..f48e54c 100644
+--- a/arch/wasm/lib/Makefile
++++ b/arch/wasm/lib/Makefile
+@@ -1,2 +1,3 @@
+ # SPDX-License-Identifier: GPL-2.0
+-lib-y += multi3.o
++# Modified by Smart-Byte GmbH on 2026-12-28.
++lib-y += multi3.o string.o
+diff --git a/arch/wasm/lib/string.c b/arch/wasm/lib/string.c
+new file mode 100644
+index 0000000..8c4cf9d
+--- /dev/null
++++ b/arch/wasm/lib/string.c
+@@ -0,0 +1,74 @@
++// SPDX-License-Identifier: GPL-2.0
++/* Copying and filling memory, see asm/string.h. */
++#include <linux/compiler.h>
++#include <linux/string.h>
++#include <linux/types.h>
++
++#undef memcpy
++#undef memset
++
++#define SHORT 128
++
++typedef u64 __attribute__((aligned(1), may_alias)) unaligned_u64;
++
++/* Without it, clang finds out what the loop does and uses memory.copy. */
++#define keep_loop() barrier()
++
++void *__wasm_memcpy(void *dest, const void *src, size_t count)
++{
++	u8 *to = dest;
++	const u8 *from = src;
++
++	if (count > SHORT)
++		return __builtin_memcpy(dest, src, count);
++	if (count >= 8) {
++		const u8 *last = from + count - 8;
++		u64 tail = *(const unaligned_u64 *)last;
++
++		for (; from < last; from += 8, to += 8) {
++			*(unaligned_u64 *)to = *(const unaligned_u64 *)from;
++			keep_loop();
++		}
++		*(unaligned_u64 *)((u8 *)dest + count - 8) = tail;
++		return dest;
++	}
++	for (; count; count--) {
++		*to++ = *from++;
++		keep_loop();
++	}
++	return dest;
++}
++
++void *memcpy(void *dest, const void *src, size_t count)
++{
++	return __wasm_memcpy(dest, src, count);
++}
++
++void *__wasm_memset(void *dest, int c, size_t count)
++{
++	u8 *to = dest;
++
++	if (count > SHORT)
++		return __builtin_memset(dest, c, count);
++	if (count >= 8) {
++		u64 word = (u8)c * 0x0101010101010101ULL;
++		u8 *last = to + count - 8;
++
++		for (; to < last; to += 8) {
++			*(unaligned_u64 *)to = word;
++			keep_loop();
++		}
++		*(unaligned_u64 *)last = word;
++		return dest;
++	}
++	for (; count; count--) {
++		*to++ = c;
++		keep_loop();
++	}
++	return dest;
++}
++
++void *memset(void *dest, int c, size_t count)
++{
++	return __wasm_memset(dest, c, count);
++}
+diff --git a/tools/wasm/host/thread.js b/tools/wasm/host/thread.js
+index c353f6d..5cac9ec 100644
+--- a/tools/wasm/host/thread.js
++++ b/tools/wasm/host/thread.js
+@@ -1,3 +1,5 @@
++// Modified by Smart-Byte GmbH on 2026-12-28.
++//
+ // Runs one kernel thread: instantiates the kernel module on the shared
+ // memory and calls its entry point. Environment independent (a browser Worker
+ // or node worker_threads); the glue passes every message of the machine to
+@@ -143,9 +145,7 @@ function prepareThread(init, postUnordered) {
+ 
+     clock_ns() {
+       // timeOrigin + now() is the same clock in every worker.
+-      return BigInt(
+-        Math.round((performance.timeOrigin + performance.now()) * 1e6),
+-      );
++      return (performance.timeOrigin + performance.now()) * 1e6;
+     },
+ 
+     random(ptr, len) {
+@@ -171,6 +171,14 @@ function prepareThread(init, postUnordered) {
+       throw THREAD_EXIT;
+     },
+ 
++    thread_wait(word) {
++      Atomics.wait(new Int32Array(memory.buffer), word >>> 2, 0);
++    },
++
++    thread_wake(word) {
++      Atomics.notify(new Int32Array(memory.buffer), word >>> 2, 1);
++    },
++
+     halt(reason) {
+       post({ type: "halt", reason });
+       throw HALT;

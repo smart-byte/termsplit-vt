@@ -1,0 +1,82 @@
+/// Translated from Ghostty terminal/apc.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "apc: unknown APC command" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b_Xabcdef1234\x1b\\")
+    assert events(mut t).len() == 0
+    assert replies(mut t) == ""
+}
+
+test "apc: garbage Kitty command" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b_Gabcdef1234\x1b\\")
+    assert events(mut t).len() == 0
+    assert replies(mut t) == ""
+}
+
+test "apc: Kitty command with overflow u32" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b_Ga=p,i=10000000000\x1b\\")
+    assert replies(mut t) == ""
+}
+
+test "apc: Kitty command with overflow i32" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b_Ga=p,i=1,z=-9999999999\x1b\\")
+    assert replies(mut t) == ""
+}
+
+test "apc: identify with unrecognized command" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b_abcd;payload\x1b\\")
+    assert events(mut t).len() == 0
+    assert replies(mut t) == ""
+}
+
+test "apc: identify buffer overflow" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b_abcde;payload\x1b\\")
+    assert events(mut t).len() == 0
+    assert replies(mut t) == ""
+}
+
+test "apc: identify with no input" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b_\x1b\\")
+    assert events(mut t).len() == 0
+    assert replies(mut t) == ""
+}
+
+test "apc: identify with unknown partial input" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b_25a\x1b\\")
+    assert events(mut t).len() == 0
+    assert replies(mut t) == ""
+}
+
+test "apc: garbage glyph command" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b_25a1;X\x1b\\")
+    assert events(mut t).len() == 0
+    assert replies(mut t) == ""
+}
+
+test "apc: valid glyph command" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b_25a1;q;cp=E0A0\x1b\\")
+    assert replies(mut t) == "\x1b_25a1;q;cp=e0a0;status=\x1b\\"
+}
+
+test "apc: feedSlice unknown APC command is ignored" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b_Xabcdef1234more data that is dropped\x1b\\")
+    assert events(mut t).len() == 0
+    assert replies(mut t) == ""
+}
+
+test "apc: feedSlice valid glyph command" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b_25a1;q;cp=E0A0\x1b\\")
+    assert replies(mut t) == "\x1b_25a1;q;cp=e0a0;status=\x1b\\"
+}

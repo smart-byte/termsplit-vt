@@ -1,0 +1,137 @@
+/// Translated from Ghostty input/mouse_encode.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+/// Ghostty's `shouldReport` is private; a report is checked through the bytes that the encoder writes.
+test "input/mouse_encode: shouldReport: none mode never reports" {
+    for action in [tsvt.MouseAction.Press, tsvt.MouseAction.Release, tsvt.MouseAction.Motion] {
+        let out = input_mouse_encoded(input_mouse(action, .Some(.Left), 0.0, 0.0), input_mouse_options(.None, .Sgr), tsvt.MouseState { last_cell: .Untracked })
+        assert out.len() == 0
+    }
+}
+
+test "input/mouse_encode: shouldReport: x10 reports only left/middle/right press" {
+    let state = tsvt.MouseState { last_cell: .Untracked }
+    for button in [tsvt.MouseButton.Left, tsvt.MouseButton.Middle, tsvt.MouseButton.Right] {
+        assert input_mouse_encoded(input_mouse(.Press, .Some(button), 0.0, 0.0), input_mouse_options(.X10, .X10), state).len() > 0
+    }
+    assert input_mouse_encoded(input_mouse(.Release, .Some(.Left), 0.0, 0.0), input_mouse_options(.X10, .X10), state).len() == 0
+    assert input_mouse_encoded(input_mouse(.Motion, .Some(.Left), 0.0, 0.0), input_mouse_options(.X10, .X10), state).len() == 0
+    assert input_mouse_encoded(input_mouse(.Press, .Some(.Four), 0.0, 0.0), input_mouse_options(.X10, .X10), state).len() == 0
+    assert input_mouse_encoded(input_mouse(.Press, .None, 0.0, 0.0), input_mouse_options(.X10, .X10), state).len() == 0
+}
+
+test "input/mouse_encode: shouldReport: normal reports press and release but not motion" {
+    let state = tsvt.MouseState { last_cell: .Untracked }
+    assert input_mouse_encoded(input_mouse(.Press, .Some(.Left), 0.0, 0.0), input_mouse_options(.Normal, .Sgr), state).len() > 0
+    assert input_mouse_encoded(input_mouse(.Release, .Some(.Left), 0.0, 0.0), input_mouse_options(.Normal, .Sgr), state).len() > 0
+    assert input_mouse_encoded(input_mouse(.Motion, .Some(.Left), 0.0, 0.0), input_mouse_options(.Normal, .Sgr), state).len() == 0
+}
+
+test "input/mouse_encode: shouldReport: button mode requires a button" {
+    let state = tsvt.MouseState { last_cell: .Untracked }
+    for action in [tsvt.MouseAction.Press, tsvt.MouseAction.Release, tsvt.MouseAction.Motion] {
+        assert input_mouse_encoded(input_mouse(action, .Some(.Left), 0.0, 0.0), input_mouse_options(.Button, .Sgr), state).len() > 0
+        assert input_mouse_encoded(input_mouse(action, .None, 0.0, 0.0), input_mouse_options(.Button, .Sgr), state).len() == 0
+    }
+}
+
+test "input/mouse_encode: shouldReport: any mode reports everything" {
+    let state = tsvt.MouseState { last_cell: .Untracked }
+    for action in [tsvt.MouseAction.Press, tsvt.MouseAction.Release, tsvt.MouseAction.Motion] {
+        assert input_mouse_encoded(input_mouse(action, .Some(.Left), 0.0, 0.0), input_mouse_options(.Any, .Sgr), state).len() > 0
+    }
+    assert input_mouse_encoded(input_mouse(.Motion, .None, 0.0, 0.0), input_mouse_options(.Any, .Sgr), state).len() > 0
+}
+
+test "input/mouse_encode: x10 press left" {
+    let event = input_mouse(.Press, .Some(.Left), 0.0, 0.0)
+    event.modifiers = tsvt.MouseModifiers { shift: true, alt: true, ctrl: true }
+    assert input_is(input_mouse_encoded(event, input_mouse_options(.X10, .X10), tsvt.MouseState { last_cell: .Tracked(.None) }), b"\x1b[M\x20\x21\x21")
+}
+
+test "input/mouse_encode: x10 ignores release" {
+    assert input_is(input_mouse_encoded(input_mouse(.Release, .Some(.Left), 0.0, 0.0), input_mouse_options(.X10, .X10), tsvt.MouseState { last_cell: .Tracked(.None) }), b"")
+}
+
+test "input/mouse_encode: normal ignores motion" {
+    assert input_is(input_mouse_encoded(input_mouse(.Motion, .Some(.Left), 0.0, 0.0), input_mouse_options(.Normal, .Sgr), tsvt.MouseState { last_cell: .Tracked(.None) }), b"")
+}
+
+test "input/mouse_encode: button mode requires button" {
+    assert input_is(input_mouse_encoded(input_mouse(.Motion, .None, 0.0, 0.0), input_mouse_options(.Button, .Sgr), tsvt.MouseState { last_cell: .Tracked(.None) }), b"")
+}
+
+test "input/mouse_encode: sgr release keeps button identity" {
+    assert input_is(input_mouse_encoded(input_mouse(.Release, .Some(.Right), 4.0, 5.0), input_mouse_options(.Any, .Sgr), tsvt.MouseState { last_cell: .Tracked(.None) }), b"\x1b[<2;5;6m")
+}
+
+test "input/mouse_encode: sgr motion with no button" {
+    assert input_is(input_mouse_encoded(input_mouse(.Motion, .None, 1.0, 2.0), input_mouse_options(.Any, .Sgr), tsvt.MouseState { last_cell: .Tracked(.None) }), b"\x1b[<35;2;3M")
+}
+
+test "input/mouse_encode: urxvt with modifiers" {
+    let event = input_mouse(.Press, .Some(.Left), 2.0, 3.0)
+    event.modifiers = tsvt.MouseModifiers { shift: true, alt: true, ctrl: true }
+    assert input_is(input_mouse_encoded(event, input_mouse_options(.Any, .Urxvt), tsvt.MouseState { last_cell: .Tracked(.None) }), b"\x1b[60;3;4M")
+}
+
+test "input/mouse_encode: utf8 encodes large coordinates" {
+    assert input_is(input_mouse_encoded(input_mouse(.Press, .Some(.Left), 300.0, 400.0), input_mouse_options(.Any, .Utf8), tsvt.MouseState { last_cell: .Tracked(.None) }), b"\x1b[M\x20\xc5\x8d\xc6\xb1")
+}
+
+test "input/mouse_encode: utf8 encodes extended mouse buttons" {
+    assert input_is(input_mouse_encoded(input_mouse(.Press, .Some(.Eight), 2.0, 3.0), input_mouse_options(.Any, .Utf8), tsvt.MouseState { last_cell: .Untracked }), b"\x1b[M\xc2\xa0#$")
+}
+
+test "input/mouse_encode: x10 coordinate limit" {
+    assert input_is(input_mouse_encoded(input_mouse(.Press, .Some(.Left), 223.0, 0.0), input_mouse_options(.X10, .X10), tsvt.MouseState { last_cell: .Tracked(.None) }), b"")
+}
+
+test "input/mouse_encode: sgr wheel button mappings" {
+    for (button, code) in [(tsvt.MouseButton.Four, 64u64), (tsvt.MouseButton.Five, 65u64), (tsvt.MouseButton.Six, 66u64), (tsvt.MouseButton.Seven, 67u64)] {
+        let out = input_mouse_encoded(input_mouse(.Press, .Some(button), 0.0, 0.0), input_mouse_options(.Any, .Sgr), tsvt.MouseState { last_cell: .Tracked(.None) })
+        assert input_is(out, std.bytes.of_str("\x1b[<${code};1;1M").view_of())
+    }
+}
+
+test "input/mouse_encode: urxvt release uses legacy button 3 encoding" {
+    assert input_is(input_mouse_encoded(input_mouse(.Release, .Some(.Right), 2.0, 3.0), input_mouse_options(.Any, .Urxvt), tsvt.MouseState { last_cell: .Tracked(.None) }), b"\x1b[35;3;4M")
+}
+
+test "input/mouse_encode: unsupported button is ignored" {
+    assert input_is(input_mouse_encoded(input_mouse(.Press, .Some(.Ten), 1.0, 1.0), input_mouse_options(.Any, .Sgr), tsvt.MouseState { last_cell: .Tracked(.None) }), b"")
+}
+
+test "input/mouse_encode: sgr pixels uses terminal-space cursor coordinates" {
+    assert input_is(input_mouse_encoded(input_mouse(.Press, .Some(.Left), 10.0, 20.0), input_mouse_options(.Any, .SgrPixels), tsvt.MouseState { last_cell: .Tracked(.None) }), b"\x1b[<0;10;20M")
+}
+
+test "input/mouse_encode: sgr pixels release keeps button identity" {
+    assert input_is(input_mouse_encoded(input_mouse(.Release, .Some(.Right), 10.0, 20.0), input_mouse_options(.Any, .SgrPixels), tsvt.MouseState { last_cell: .Tracked(.None) }), b"\x1b[<2;10;20m")
+}
+
+test "input/mouse_encode: position exactly at viewport boundary is encoded in final cell" {
+    let options = tsvt.MouseOptions { event_mode: .Any, format: .Sgr, size: input_mouse_size(10, 2) }
+    assert input_is(input_mouse_encoded(input_mouse(.Press, .Some(.Left), 10.0, 10.0), options, tsvt.MouseState { last_cell: .Tracked(.None) }), b"\x1b[<0;5;5M")
+}
+
+test "input/mouse_encode: outside viewport motion with no pressed button is ignored" {
+    assert input_is(input_mouse_encoded(input_mouse(.Motion, .Some(.Left), -1.0, -1.0), input_mouse_options(.Any, .Sgr), tsvt.MouseState { last_cell: .Tracked(.None) }), b"")
+}
+
+test "input/mouse_encode: outside viewport motion with pressed button is reported" {
+    let options = input_mouse_options(.Any, .Sgr)
+    options.any_button_pressed = true
+    assert input_is(input_mouse_encoded(input_mouse(.Motion, .Some(.Left), -1.0, -1.0), options, tsvt.MouseState { last_cell: .Tracked(.None) }), b"\x1b[<32;1;1M")
+}
+
+test "input/mouse_encode: motion is deduped by last cell except sgr pixels" {
+    let state = tsvt.MouseState { last_cell: .Tracked(.None) }
+    let sgr = input_mouse_options(.Any, .Sgr)
+    let first = input_mouse_encoded_state(input_mouse(.Motion, .Some(.Left), 5.0, 6.0), sgr, mut state)
+    assert first.len() > 0
+    let second = input_mouse_encoded_state(input_mouse(.Motion, .Some(.Left), 5.0, 6.0), sgr, mut state)
+    assert second.len() == 0
+    let pixels = input_mouse_encoded_state(input_mouse(.Motion, .Some(.Left), 5.0, 6.0), input_mouse_options(.Any, .SgrPixels), mut state)
+    assert pixels.len() > 0
+}

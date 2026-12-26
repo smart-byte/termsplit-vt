@@ -1,0 +1,15 @@
+/// Translated from Ghostty terminal/c/key_encode.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "c/key_encode: set_from_terminal" {
+    let o = terminal(80, 24).key_options()
+    let flags = tsvt.KeyFlags {}
+    assert !o.cursor_key_application && o.alt_esc_prefix && o.flags == flags && o.option_as_alt is .False
+}
+
+test "c/key_encode: encode: kitty ctrl release with ctrl mod set" {
+    let ctrl = input_event(.ControlLeft)
+    ctrl.action = .Release
+    ctrl.modifiers.ctrl = true
+    assert input_is(input_encoded(ctrl, b"", input_flags_all()), b"\x1b[57442;5:3u")
+}

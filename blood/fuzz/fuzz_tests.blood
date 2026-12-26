@@ -1,0 +1,288 @@
+/// Tests of the fuzzer: the plan format, the generator and the checks, the encoders of the streams,
+/// the named and hostile streams, and the regression plans.
+namespace tsvt_fuzz
+
+/// Whether the plan text parses and every check of the plan passes.
+priv fn passes(text: str) -> bool {
+    match plan_parse(text) {
+        .Some(p) => {
+            let (msg, _, _) = run_plan(p, false)
+            msg == ""
+        },
+        .None => false,
+    }
+}
+
+/// Whether a named or hostile stream passes every check with `n` units.
+priv fn target_passes(name: str, n: u64) -> bool {
+    match target_plan(name, n) {
+        .Some(p) => {
+            let (msg, _, _) = run_plan(p, false)
+            msg == ""
+        },
+        .None => false,
+    }
+}
+
+test "plan text round trips" {
+    let p = gen_plan(7, 40)
+    let text = plan_text(p)
+    let again = plan_parse(text) ?? return
+    assert plan_text(again) == text
+}
+
+test "hex round trips" {
+    let bytes = hex_bytes("00ff7a1b") ?? return
+    assert bytes.len() == 4 && bytes[1] == 0xff && bytes[3] == 0x1b
+    assert hex_bytes("0g") .is_none()
+    assert hex_bytes("abc") .is_none()
+}
+
+test "a seed gives one plan" {
+    assert plan_text(gen_plan(3, 30)) == plan_text(gen_plan(3, 30))
+    assert plan_text(gen_plan(3, 30)) != plan_text(gen_plan(4, 30))
+}
+
+test "replies that are whole sequences pass" {
+    assert reply_problem(b"\x1b[?62;22c") == ""
+    assert reply_problem(b"\x1b]52;c;QQ==\x07") == ""
+    assert reply_problem(b"\x1bP1$r0m\x1b\\") == ""
+    assert reply_problem(b"\x1b_Gi=1;OK\x1b\\") == ""
+}
+
+test "replies with program text fail" {
+    assert reply_problem(b"title\x1b[0m") != ""
+    assert reply_problem(b"\x1b]2;a\x1bb\x07") != ""
+    assert reply_problem(b"\x1bP1$r\x07\x1b\\") != ""
+    assert reply_problem(b"\x1b[1") != ""
+}
+
+test "replies with C1 characters or invalid text fail, replies with UTF-8 text pass" {
+    assert reply_problem(b"\x1b]2;a\xc2\x9bb\x07") != ""
+    assert reply_problem(b"\x1b]2;a\x9bb\x07") != ""
+    assert reply_problem(b"\x1b]2;a\xc3\x07") != ""
+    assert reply_problem(b"\x1b]2;caf\xc3\xa9\x07") == ""
+    assert reply_problem(b"\x1b]2;\xc4\x9b\x07") == ""
+}
+
+test "only image commands that refer to older images end the twin" {
+    assert !refers_to_image(b"plain text", false)
+    assert !refers_to_image(b"\x1b_Ga=t,i=1;AAAA\x1b\\", false)
+    assert !refers_to_image(b"\x1b_Ga=T,f=24,s=1,v=1;AQID\x1b\\", false)
+    assert !refers_to_image(b"\x1b_Ga=d,d=A\x1b\\", false)
+    assert refers_to_image(b"\x1b_Ga=p,i=1\x1b\\", false)
+    assert refers_to_image(b"\x1b_Gi=1,a=q;\x1b\\", false)
+    assert refers_to_image(b"\x1b_Gi=1,a=f;AAAA\x1b\\", false)
+    assert refers_to_image(b"\x1b_Gi=1,m=1;AAAA\x1b\\\x1b_Ga=p,i=1\x1b\\", false)
+    assert refers_to_image(b"\x1b_Gi=1,", false)
+    assert refers_to_image(b"\x1b_Xglyph\x1b\\", false)
+    assert !refers_to_image(b"text\x1b", false)
+    assert refers_to_image(b"_Ga=p,i=1\x1b\\", true)
+    assert !refers_to_image(b"_Ga=t,i=1;AAAA\x1b\\", true)
+    assert !refers_to_image(b"[1H", true)
+    // SOS and PM strings are read like APC strings, and all three have a one-byte form.
+    assert refers_to_image(b"\x1bXGa=p,i=1\x1b\\", false)
+    assert refers_to_image(b"\x1b^Ga=p,i=1\x1b\\", false)
+    assert refers_to_image(b"^Ga=p,i=1\x1b\\", true)
+    assert refers_to_image(b"\x1b\x9fGa=p,i=1\x1b\\", false)
+    assert refers_to_image(b"\x98Ga=q,i=1\x9c", false)
+    assert refers_to_image(b"\x9e", false)
+    assert !refers_to_image(b"\x9fGa=t,i=1;AAAA\x9c", false)
+    assert !refers_to_image(b"stra\xc3\x9fe", false)
+}
+
+test "a fixed set of seeds passes every check" {
+    for seed in 1..9 {
+        let (msg, _, _) = run_plan(gen_plan(seed, 60), false)
+        assert msg == ""
+    }
+}
+
+test "search folds ASCII case only" {
+    assert same_folded(b"Hello", b"hELLO")
+    assert !same_folded(b"Hello", b"Hellx")
+}
+
+test "budget lines round trip" {
+    let text = "setup 80 24 100 0 1\nbudget 250\nwrite 41\n"
+    let p = plan_parse(text) ?? return
+    assert plan_text(p) == text
+}
+
+test "base64 follows RFC 4648" {
+    assert std.text.from_utf8_lossy(base64(b"Man")) == "TWFu"
+    assert std.text.from_utf8_lossy(base64(b"Ma")) == "TWE="
+    assert std.text.from_utf8_lossy(base64(b"M")) == "TQ=="
+}
+
+test "crc32 of the PNG end chunk" {
+    assert crc32(b"IEND") == 0xAE42_6082
+}
+
+test "zlib_repeat inflates to the repeated pattern" {
+    let pattern: [u8] = b"\x10\x20\x30\x40"
+    let data = zlib_repeat(pattern, 1000)
+    let back = match (try std.compress.deflate.inflate_zlib(data.view_of(), std.compress.deflate.Options.default())) {
+        .Ok(v) => v,
+        .Err(_) => Vec.new(),
+    }
+    assert back.len() == 1000
+    for i in 0..1000 { assert back[i] == pattern[i % 4] }
+}
+
+test "zlib_repeat inflates short and odd lengths" {
+    for total in [0u64, 1, 2, 3, 4, 5, 257, 258, 259, 300, 5000] {
+        let data = zlib_repeat(b"\x00\x01\x02", total)
+        let back = match (try std.compress.deflate.inflate_zlib(data.view_of(), std.compress.deflate.Options.default())) {
+            .Ok(v) => v,
+            .Err(_) => Vec.new(),
+        }
+        assert back.len() == total
+        for i in 0..total { assert back[i] == (i % 3).to_u8() }
+    }
+}
+
+test "a sample of the named and hostile streams passes" {
+    assert target_passes("clusters", 3)
+    assert target_passes("links", 3)
+    assert target_passes("styles", 3)
+    assert target_passes("saved_cursors", 3)
+    assert target_passes("resize_storm", 3)
+    assert target_passes("glyphs_valid", 3)
+    assert target_passes("png_header", 3)
+    assert target_passes("text", 2)
+    assert target_passes("image_by_number", 2)
+    assert target_passes("placements_lf_full_history", 2)
+    assert target_passes("frame_small_many", 2)
+    assert target_passes("repeat_max_wide", 1)
+    assert target_passes("image_inflate", 1)
+}
+
+test "the regression plans pass" {
+    assert passes("setup 40 2 3 4096 1\nwrite 0707\nsnapshot\nresize 8 37\n") // bel-snap-resize
+    assert passes("setup 2 1 1 1048576 0\nwrite 43811b5b5a\nclipboard 1 3244686c3d5a20\n") // cbt-clip
+    assert passes("setup 2 1 1 1048576 0\nwrite 43811b5b5a\n") // cbt-only
+    assert passes("setup 2 1 1 1048576 0\nwrite 43811b5b5a\nwrite 61\n") // cbt-then-print
+    assert passes("setup 2 1 1 1048576 0\nwrite 43\nclipboard 1 3244686c3d5a20\n") // clip-only
+    assert passes("setup 10 24 0 0 1\nupdate\nwrite 1b5b3443\nupdate\n") // ctl-cuf-only
+    assert passes("setup 10 24 0 0 1\nupdate\nwrite 1b5b3443cc81\n") // ctl-noupdate
+    assert passes("setup 10 24 0 0 1\nupdate\nwrite 1b5b344361\nupdate\n") // ctl-print
+    assert passes("setup 10 24 0 0 1\nupdate\nwrite 1b5b3443cc81\nupdate\n") // frame-combining
+    assert passes("setup 2 1 1 1048576 0\nwrite 43811b5b5a\nclipboard 1 3244686c3d5a20\n") // pending-wrap-cbt-clipboard
+    assert passes("setup 2 1 2 0 1\nwrite 376d\nwrite 1b5b5a\nclear\n") // pending-wrap-clear
+    assert passes("setup 40 2 3 4096 1\nresize 8 37\nsnapshot\n") // resize-snap
+    assert passes("setup 132 4 0 0 1\nwrite 1b5b3f3430681b5b3f3368\nwrite 1b6361\nwrite \nwrite \nwrite \nwrite \nwrite \n") // events-released-by-replies
+    assert passes("setup 10 4 0 1048576 0\nwrite 1b5f47613d742c663d32342c733d312c763d312c693d323b415149441b\nsnapshot\nwrite 9f47613d702c693d321b5c\nwrite \n") // image-shown-by-c1-after-snapshot
+    assert passes("setup 10 4 0 1048576 0\nwrite 1b5f47613d742c663d32342c733d312c763d312c693d323b415149441b5c1b5f47613d702c693d32\nsnapshot\nwrite 1b5c\nwrite \n") // image-shown-by-command-cut-by-snapshot
+    assert passes("setup 40 24 1000 4096 1\nwrite 3168900a208ef537810a412e506c5a0a37464220732c6b0c4a4e37542c442532465b34383b353b303b343239343936373239323134373438333634393b3160c3c03269726a39204b6643646b6e4838642c3678574b3b7959703b656b6e6a7469592f49717778372c6f632f35514539484e723d31392c7a3d332c793d33322c643d31302c743d383b474c302f493567784f5139376e393535313631353b3134541b448a393535571b45497336656b4b5f6c2c357946546a7852675f704f70496765416761434c425956483a492d4d513546674f4e6c2d44754f3d526c43623b77352e1b5b35383a353a356d3130343b5a394f626442435a374f674e63624e6d6153812e814c641b444f715058786a2f3b4a4844317a44316d544e682e4e497270464a4a352e3d7a2c7370752e3d1b5b3f36681b4d1b4d\nwrite 2c743d323134373438333635303b737948426f5a577558686c68483879742f6375693759652f54752f\nresize 9 16\nsnapshot\n") // round-trip-long
+    assert passes("setup 10 2 100 1048576 1\nwrite 1b441b5b35383a353b336d787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878\nresize 23 10\nsnapshot\n") // round-trip-underline-scrollback
+    assert passes("setup 40 2 0 0 0\nsnapshot\nresize 8 37\n") // snap-resize-noscroll
+    assert passes("setup 40 2 3 4096 1\nsnapshot\nresize 8 37\n") // snap-resize
+    assert passes("setup 10 24 0 0 1\nupdate\nwrite 1b5b3443\nupdate\nwrite cc81\nupdate\n") // split
+    assert passes("setup 40 2 3 4096 1\nwrite 41424344\nsnapshot\nresize 8 37\n") // text-snap-resize
+    assert passes("setup 3 5 100 1048576 1\nwrite 56651b8144583a8141cc8168615531cc81e2808defb88f1b441b5b3130323b35383a353a386d3b504a6936786c433b703b456f4b3a1b391b4d1b68e7958c\nwrite 663b693b52547548304b764c6f2f744c3b5150315472376a3838775a67636f584e5a416d2f45527a544e71482d5f35556a6b54494c6569476a3471cc81726370cc81752c4c7a375832\nwrite 1b561b5b343b39376de7958c1b44\nresize 30 11\nwrite 444757763b6c7a3b3a6e4431cc812e5174613068563b3b81cc815a30205f0c724f4d62316a686464375a683a3077776a714c3a3a3a\nwrite 684e33209c1b7573650b355a551b8155744d5f3433355f5cbccc812f4c52391b5b336d\nwrite 1b5b3f343768\nwrite 1b5d303b4f345a4f744f77666bcc816e3b3bcc8166cc814f532f591b5b326d\ndamage 1 65535\n") // trap-damaged-snapshot
+    assert passes("setup 40 2 3 4096 1\nwrite 30382c583d31383434363734343037333730393535313631352c593d393232333337323033363835343737353830383b66326371786b4c325a3652575843686637341b5b533b79613735357140e2d4c40c3f3030330a\nsnapshot\nresize 8 37\n") // twin-resize-after-restore
+}
+
+/// The matches of `needle` after `input` in a small terminal, and what the check of all rows says about them.
+priv fn found_in(input: [u8], needle: [u8]) -> (u64, str) {
+    let t = tsvt.Terminal.new(tsvt.Config { cols: 5, rows: 3, scrollback_rows: 100, graphics_bytes: 0, events: false })
+    let _ = t.write(input)
+    let s = tsvt.Search.new(needle)
+    let found = search_all(mut s, t, 2)
+    (found.len(), expected_problem(t, needle, found))
+}
+
+test "all rows are searched, and the check counts the same matches" {
+    assert found_in(b"ell\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\nEll", b"ell") == (2, "")
+    // A row that wraps goes on in the next one; a blank or a line end stands between two words.
+    assert found_in(b"xxxxxxx x\r\nx", b"xx") == (6, "")
+    assert found_in(b"abc\x1b[5Gde", b"cd") == (0, "")
+    // Marks stand behind their character, and other characters match nothing.
+    assert found_in(b"ae\xcc\x81b\xe7\x95\x8cab", b"ae") == (1, "")
+    assert found_in(b"ae\xcc\x81b\xe7\x95\x8cab", b"eb") == (0, "")
+}
+
+test "the check of all rows notices missing, additional and moved matches" {
+    let t = tsvt.Terminal.new(tsvt.Config { cols: 5, rows: 3, scrollback_rows: 100, graphics_bytes: 0, events: false })
+    let _ = t.write(b"ab ab")
+    let s = tsvt.Search.new(b"ab")
+    let found = search_all(mut s, t, 2)
+    assert expected_problem(t, b"ab", found) == ""
+    assert expected_problem(t, b"ab", [found[0]]) != ""
+    assert expected_problem(t, b"ab", [found[0], found[1], found[1]]) != ""
+    assert expected_problem(t, b"ab", [found[0], found[0]]) != ""
+}
+
+test "a painted row differs when a color or a link changes behind it" {
+    let t = tsvt.Terminal.new(tsvt.Config { cols: 10, rows: 2, scrollback_rows: 0, graphics_bytes: 0, events: false })
+    let _ = t.write(b"a\x1b[31mb\x1b[0m")
+    let before = new_drawn()
+    draw_row(mut before, t, 0)
+    let _ = t.write(b"\x1b]4;1;#010203\x07")
+    let after = new_drawn()
+    draw_row(mut after, t, 0)
+    assert painted_problem(before, before) == ""
+    assert painted_problem(before, after) != ""
+    assert painted_digest(before) != painted_digest(after)
+    let _ = t.write(b"\x1b]104\x07")
+    draw_row(mut after, t, 0)
+    assert painted_problem(before, after) == ""
+    assert painted_digest(before) == painted_digest(after)
+}
+
+test "blank cells at the end of a row show nothing" {
+    // The second time with a default background, which a blank cell has as well.
+    for colors in ["\x1b[m", "\x1b]11;#112233\x07"] {
+        let t = tsvt.Terminal.new(tsvt.Config { cols: 10, rows: 2, scrollback_rows: 0, graphics_bytes: 0, events: false })
+        let _ = t.write(std.bytes.of_str(colors))
+        let _ = t.write(b"ab\r\nab   ")
+        let first = new_drawn()
+        let second = new_drawn()
+        draw_row(mut first, t, 0)
+        draw_row(mut second, t, 1)
+        assert first.row.used != second.row.used
+        assert painted_digest(first) == painted_digest(second) && painted_problem(first, second) == ""
+        let _ = t.write(b"\x1b[41m ")
+        draw_row(mut second, t, 1)
+        assert painted_digest(first) != painted_digest(second) && painted_problem(first, second) != ""
+    }
+}
+
+test "a reproducer sets the host as its run did" {
+    // Three steps: the drag protocol on, no cell size.
+    let three = reproducer("setup 5 3 0 0 1\nwrite 41\nresize 4 2\nupdate\n", 9, "screen_invariant")
+    assert std.text.contains(three, "t.host.drag_and_drop = true\n")
+    assert !std.text.contains(three, "cell_width")
+    assert std.text.contains(three, "t.resize(4, 2)\n") && std.text.contains(three, "    // update\n")
+    let four = reproducer("setup 5 3 0 0 1\nwrite 41\nresize 4 2\nupdate\nwrite 42\n", 9, "replies_differ")
+    assert std.text.contains(four, "t.host.cell_width = 8\n") && std.text.contains(four, "granted each size request")
+}
+
+test "the plan itself does not count as memory of the engine" {
+    let hex = std.bytes.Bytes.new()
+    for _ in 0..3_000_000 { hex.push_str("1b5b6d") }
+    assert passes("setup 80 24 100 0 1\nwrite ${hex.into_str() ?? ""}\n")
+}
+
+test "one sequence may add events past the event limit" {
+    let hex = std.bytes.Bytes.new()
+    for _ in 0..1023 { hex.push_str("07") }
+    hex.push_str("1b5d3130343b")
+    for _ in 0..1000 { hex.push_str("313b") }
+    hex.push_str("07")
+    let text = "setup 80 24 100 1048576 1\nwrite ${hex.into_str() ?? ""}\ntake\n"
+    assert passes(text)
+}
+
+test "a write of device reports may stop after 1 MiB of replies" {
+    let hex = std.bytes.Bytes.new()
+    for _ in 0..120000 { hex.push_str("1b5b63") }
+    let text = "setup 80 24 100 1048576 1\nwrite ${hex.into_str() ?? ""}\ntake\n"
+    assert passes(text)
+}
+
+test "a child that runs past its limit counts as a timeout" {
+    assert io_outcome(std.sys.IoKind.TimedOut) == "timeout"
+    assert io_outcome(std.sys.IoKind.NotFound) == "spawn_failed"
+}

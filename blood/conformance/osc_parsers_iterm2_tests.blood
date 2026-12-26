@@ -1,0 +1,82 @@
+/// Translated from Ghostty terminal/osc/parsers/iterm2.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "osc/parsers/iterm2: OSC: 1337: test valid unimplemented key with no value" {
+    assert osc2_events("\x1b]1337;SetBadgeFormat\x1b\\", false, false).len() == 0
+}
+
+test "osc/parsers/iterm2: OSC: 1337: test valid unimplemented key with empty value" {
+    assert osc2_events("\x1b]1337;SetBadgeFormat=\x1b\\", false, false).len() == 0
+}
+
+test "osc/parsers/iterm2: OSC: 1337: test valid unimplemented key with non-empty value" {
+    assert osc2_events("\x1b]1337;SetBadgeFormat=abc123\x1b\\", false, false).len() == 0
+}
+
+test "osc/parsers/iterm2: OSC: 1337: test valid key with lower case and with no value" {
+    assert osc2_events("\x1b]1337;setbadgeformat\x1b\\", false, false).len() == 0
+}
+
+test "osc/parsers/iterm2: OSC: 1337: test valid key with lower case and with empty value" {
+    assert osc2_events("\x1b]1337;setbadgeformat=\x1b\\", false, false).len() == 0
+}
+
+test "osc/parsers/iterm2: OSC: 1337: test valid key with lower case and with non-empty value" {
+    assert osc2_events("\x1b]1337;setbadgeformat=abc123\x1b\\", false, false).len() == 0
+}
+
+test "osc/parsers/iterm2: OSC: 1337: test invalid key with no value" {
+    assert osc2_events("\x1b]1337;BobrKurwa\x1b\\", false, false).len() == 0
+}
+
+test "osc/parsers/iterm2: OSC: 1337: test invalid key with empty value" {
+    assert osc2_events("\x1b]1337;BobrKurwa=\x1b\\", false, false).len() == 0
+}
+
+test "osc/parsers/iterm2: OSC: 1337: test invalid key with non-empty value" {
+    assert osc2_events("\x1b]1337;BobrKurwa=abc123\x1b\\", false, false).len() == 0
+}
+
+test "osc/parsers/iterm2: OSC: 1337: test Copy with no value" {
+    assert osc2_events("\x1b]1337;Copy\x1b\\", true, false).len() == 0
+}
+
+test "osc/parsers/iterm2: OSC: 1337: test Copy with empty value" {
+    assert osc2_events("\x1b]1337;Copy=\x1b\\", true, false).len() == 0
+}
+
+test "osc/parsers/iterm2: OSC: 1337: test Copy with only prefix colon" {
+    assert osc2_events("\x1b]1337;Copy=:\x1b\\", true, false).len() == 0
+}
+
+test "osc/parsers/iterm2: OSC: 1337: test Copy with question mark" {
+    assert osc2_events("\x1b]1337;Copy=:?\x1b\\", true, false).len() == 0
+}
+
+test "osc/parsers/iterm2: OSC: 1337: test Copy with non-empty value that is invalid base64" {
+    assert osc2_events("\x1b]1337;Copy=:abc123\x1b\\", false, false).len() == 1
+}
+
+test "osc/parsers/iterm2: OSC: 1337: test Copy with non-empty value that is valid base64 but not prefixed with a colon" {
+    assert osc2_events("\x1b]1337;Copy=YWJjMTIz\x1b\\", true, false).len() == 0
+}
+
+test "osc/parsers/iterm2: OSC: 1337: test Copy with non-empty value that is valid base64" {
+    let evs = osc2_events("\x1b]1337;Copy=:YWJjMTIz\x1b\\", false, false)
+    assert evs.len() == 1
+    assert evs[0] is .ClipboardText { kind: 'c', text } && osc2_text(text) == "abc123"
+}
+
+test "osc/parsers/iterm2: OSC: 1337: test CurrentDir with no value" {
+    assert osc2_events("\x1b]1337;CurrentDir\x1b\\", false, false).len() == 0
+}
+
+test "osc/parsers/iterm2: OSC: 1337: test CurrentDir with empty value" {
+    assert osc2_events("\x1b]1337;CurrentDir=\x1b\\", false, false).len() == 0
+}
+
+test "osc/parsers/iterm2: OSC: 1337: test CurrentDir with non-empty value" {
+    let evs = osc2_events("\x1b]1337;CurrentDir=abc123\x1b\\", false, false)
+    assert evs.len() == 1
+    assert evs[0] is .DirectoryChanged(text) && osc2_text(text) == "abc123"
+}

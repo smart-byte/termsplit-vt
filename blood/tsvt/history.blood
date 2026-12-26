@@ -1,0 +1,920 @@
+/// The rows of a screen in the order they were printed, the scrollback first.
+///
+/// Rows are kept in pages. All but the last hold the same number of rows, so any row is found by a
+/// division. The last page begins with the newest rows of the scrollback and ends with those on the
+/// screen: a row that scrolls off the top stays where it is, and only `base` moves past it.
+///
+/// A row is stored in one of these forms:
+///
+/// - text: one byte per cell, zero for a blank, for characters up to U+00FF in the default style;
+/// - runs: the same bytes and a word for each run of equally styled cells;
+/// - raw: the cells themselves;
+/// - open: a slot of `Screen.cells`, only while the row is on the screen.
+///
+/// Rows use the clusters of their page, and those of the scrollback also its styles, so dropping a page
+/// needs no bookkeeping elsewhere. Rows on the screen use the styles of the terminal.
+namespace tsvt
+
+priv struct Page {
+    /// Row headers. The low half is an offset into `text`, into `words`, or for an open row into
+    /// `Screen.cells`.
+    lines: buf<u64>
+    /// Bytes of rows in the text and runs forms, in the order they were written. What is behind
+    /// `text_end` is unused.
+    text: buf<u8>
+    text_end: u64 = 0
+    /// Raw rows, and for rows with runs a head (offset into `text`, number of runs in the high half)
+    /// followed by the runs: a cell with the number of cells in place of the character.
+    words: buf<u64>
+    words_end: u64 = 0
+    styles: buf<Style>
+    /// Grapheme clusters: a length followed by that many scalars, found by cell payload.
+    clusters: buf<u32>
+    /// Bytes that the rows of a full page need. The buffers can be larger by an amount that depends on how
+    /// the output arrived, which must not decide what `byte_limit` keeps.
+    size: u64 = 0
+}
+
+priv struct History {
+    /// Rows a page holds, as a power of two.
+    shift: u64
+    full: std.VecDeque<Page>
+    page: Page
+    /// Rows of `page` that left the screen.
+    base: u64 = 0
+    /// The oldest rows, stored because pages are dropped as a whole, that must not come back when the
+    /// scrollback gets shorter at its other end.
+    hidden: u64 = 0
+    row_limit: u64
+    byte_limit: u64
+    /// The sizes of the pages in `full` together.
+    bytes: u64 = 0
+    /// Revision of the content of each row on the screen, at the index its header has in `page.lines`.
+    /// Empty until `Terminal.update` is used.
+    revisions: buf<u64>
+    /// For each style of the terminal its index in `page`, valid while the high half is `stamp`.
+    renamed: buf<u64>
+    stamp: u64 = 1
+    /// How long the clusters of `page` can become before unused ones are dropped. Zero when there are too
+    /// many in use to look for others again before rows leave.
+    cluster_limit: u64 = CLUSTER_LIMIT_MIN
+}
+
+/// Bytes kept free behind the text, so that short texts can be written as whole vectors.
+priv const TEXT_SLACK: u64 = 64
+
+priv fn page_new() -> Page {
+    Page {
+        lines: std.buf.new<u64>()
+        text: std.buf.new<u8>()
+        words: std.buf.new<u64>()
+        styles: std.buf.new<Style>()
+        clusters: std.buf.new<u32>()
+    }
+}
+
+priv fn history_new(rows: u64, bytes: u64) -> History {
+    let shift: u64 = 4
+    while shift < 10 && (1u64 << shift) < rows { shift += 1 }
+    History {
+        shift
+        full: std.VecDeque.new<Page>()
+        page: page_new()
+        row_limit: if bytes == 0 { 0 } else { rows }
+        byte_limit: bytes
+        revisions: std.buf.new<u64>()
+        renamed: std.buf.new<u64>()
+    }
+}
+
+/// Rows of scrollback.
+@inline
+@overflow(wrap)
+priv fn history_count(h: History) -> u64 { std.num.min((h.full.len() << h.shift) + h.base - h.hidden, h.row_limit) }
+
+/// Place of row `index` among all that are stored. Rows are counted from the oldest of the
+/// scrollback on; those of the screen follow.
+@inline
+@overflow(wrap)
+priv fn history_place(h: History, index: u64) -> u64 { (h.full.len() << h.shift) + h.base - history_count(h) + index }
+
+/// How many rows before the scrollback decide with it when the next block is dropped. More can be stored, by a
+/// number that depends on how the output arrived.
+@overflow(wrap)
+priv fn history_unseen(h: History) -> u64 {
+    if h.row_limit == 0 { return 0 }
+    let place = history_place(h, 0)
+    let spare = (place + history_count(h)).saturating_sub(h.row_limit)
+    place - (spare >> h.shift << h.shift)
+}
+
+/// The page that holds row `index`.
+@overflow(wrap)
+priv fn history_page(h: History, index: u64) -> view Page from { h } {
+    let at = history_place(h, index) >> h.shift
+    if at < h.full.len() { h.full.get(at) ?? h.page } else { h.page }
+}
+
+/// The header of row `index`.
+@overflow(wrap)
+priv fn history_line(h: History, index: u64) -> u64 {
+    let place = history_place(h, index)
+    let sealed = h.full.len() << h.shift
+    if place < sealed { history_page(h, index).lines.get(place & ((1u64 << h.shift) - 1)) } else { h.page.lines.get(place - sealed) }
+}
+
+/// Whether scrollback row `index` is the first of its page.
+@inline
+@overflow(wrap)
+priv fn history_begins_page(h: History, index: u64) -> bool { history_place(h, index) & ((1u64 << h.shift) - 1) == 0 }
+
+/// Drops the scrollback. The `visible` rows of the screen stay.
+priv fn history_clear(mut h: History, visible: u64) {
+    h.full = std.VecDeque.new<Page>()
+    h.bytes = 0
+    history_forget_first(mut h, visible)
+    h.page.styles.clear()
+    if visible == 0 { h.page.clusters.clear() }
+    h.stamp += 1
+}
+
+/// The numbers of unused `styles` can get other styles.
+priv fn history_forget_styles(mut h: History, styles: StyleTable) {
+    for id in 1..std.num.min(h.renamed.len(), styles.items.len()) {
+        if styles.items.get(id).attrs == STYLE_FREE { h.renamed.set(id, 0) }
+    }
+}
+
+/// Appends a row to the scrollback while no rows of a screen follow it. `cells` ends at the last
+/// cell that may be nonzero. Empty tables mean that it uses those of the page already.
+@overflow(wrap)
+priv fn history_push(mut h: History, line: u64, cells: [u64], styles: buf<Style>, clusters: buf<u32>) {
+    if h.row_limit == 0 { return }
+    let stored = row_pack(mut h, 0, line, cells, styles)
+    if stored & ROW_RAW != 0 && clusters.len() != 0 {
+        let at = stored & ROW_OFFSET
+        clusters_move(mut std.buf.slice_mut(mut h.page.words, at, at + cells.len()), clusters, mut h.page.clusters)
+    }
+    history_commit(mut h, stored)
+}
+
+/// Appends the header of a row that is stored in the page already.
+@overflow(wrap)
+priv fn history_commit(mut h: History, line: u64) {
+    if h.base == h.page.lines.len() { h.page.lines = grown(h.page.lines, h.base, std.num.max(16, h.base * 2)) }
+    h.page.lines.set(h.base, line)
+    h.base += 1
+    if h.base >> h.shift != 0 {
+        let none = std.buf.new<u64>()
+        history_seal(mut h, mut none, 0)
+    }
+}
+
+/// A copy of the first `used` items in a buffer of `size`.
+priv fn grown(b: buf<u64>, used: u64, size: u64) -> buf<u64> {
+    let out = std.buf.filled<u64>(size, 0)
+    out.copy_from_slice(0, std.buf.view_of(b), 0, used)
+    out
+}
+
+/// Makes room for `text` more bytes and `words` more words. The offsets of all rows can change.
+@inline(always)
+@overflow(wrap)
+priv fn page_reserve(mut h: History, visible: u64, text: u64, words: u64) {
+    if h.page.words_end + words > h.page.words.len() { page_make_room(mut h, visible, text, words) }
+    text_reserve(mut h, visible, text)
+}
+
+/// Makes room for `count` more bytes. The offsets of all rows can change.
+@inline(always)
+@overflow(wrap)
+priv fn text_reserve(mut h: History, visible: u64, count: u64) {
+    if h.page.text_end + count + TEXT_SLACK > h.page.text.len() { page_make_room(mut h, visible, count, 0) }
+}
+
+@cold
+@overflow(wrap)
+priv fn page_make_room(mut h: History, visible: u64, text: u64, words: u64) {
+    let rows = h.base + visible
+    if h.row_limit == 0 {
+        history_forget_first(mut h, visible)
+    } else {
+        let live = rows_used(h.page, rows)
+        if h.page.text_end > live + live / 4 + rows * 4 { rows_gather(mut h.page, 0, rows) }
+    }
+    let need = h.page.text_end + text + TEXT_SLACK
+    if need + need / 4 > h.page.text.len() {
+        let bytes = std.buf.filled<u8>(page_room(h, visible, need), 0)
+        bytes.copy_from_slice(0, std.buf.view_of(h.page.text), 0, h.page.text_end)
+        h.page.text = move bytes
+    }
+    need = h.page.words_end + words
+    if words != 0 && need + need / 4 > h.page.words.len() { h.page.words = grown(h.page.words, h.page.words_end, page_room(h, visible, need)) }
+}
+
+/// Cells of the first `count` rows.
+@overflow(wrap)
+priv fn rows_used(p: Page, count: u64) -> u64 {
+    let sum: u64 = 0
+    for line in std.buf.slice(p.lines, 0, count) { sum += row_used(line) }
+    sum
+}
+
+/// The size for a buffer of the last page that must hold `need` items now: twice as many, or less if
+/// the page is likely to be complete before. It never gets smaller, since a row without cells can keep
+/// an old offset.
+@overflow(wrap)
+priv fn page_room(h: History, visible: u64, need: u64) -> u64 {
+    if h.row_limit == 0 { return need * 4 }
+    let whole = need * ((1u64 << h.shift) + visible) / (h.base + visible + 1)
+    std.num.max(need + need / 2, std.num.min(need * 2, whole + whole / 16))
+}
+
+/// Forgets the scrollback rows of the last page.
+priv fn history_forget_first(mut h: History, visible: u64) {
+    let base = h.base
+    rows_gather(mut h.page, base, visible)
+    if h.revisions.len() != 0 { h.revisions.copy_within(0, base, visible) }
+    h.base = 0
+    h.hidden = 0
+}
+
+/// Makes room for `count` headers behind those of the `visible` rows, which are at least as many.
+/// Those that are open are in `cells`.
+@cold
+@overflow(wrap)
+priv fn lines_make_room(mut h: History, mut cells: buf<u64>, visible: u64, count: u64) {
+    if h.cluster_limit == 0 { h.cluster_limit = CLUSTER_LIMIT_MIN }
+    let size = h.page.lines.len()
+    let limit = visible + (if h.row_limit == 0 { visible } else { 1u64 << h.shift })
+    if size < limit {
+        size = std.num.min(limit, size * 2)
+        h.page.lines = grown(h.page.lines, h.base + visible, size)
+        if h.revisions.len() != 0 { h.revisions = grown(h.revisions, h.base + visible, size) }
+        if h.base + visible + count <= size { return }
+    }
+    if h.row_limit != 0 {
+        history_seal(mut h, mut cells, visible)
+        return
+    }
+    h.page.lines.copy_within(0, h.base, visible)
+    if h.revisions.len() != 0 { h.revisions.copy_within(0, h.base, visible) }
+    h.base = 0
+}
+
+/// Appends plain characters.
+@inline(always)
+@overflow(wrap)
+priv fn text_append(mut p: Page, text: [u8]) {
+    p.text.copy_from_slice(p.text_end, text, 0, text.len())
+    p.text_end += text.len()
+}
+
+/// Stores the cells of a row in the page and returns its header. Their clusters stay as they are.
+@inline(never)
+@overflow(wrap)
+priv fn row_pack(mut h: History, visible: u64, line: u64, cells: [u64], styles: buf<Style>) -> u64 {
+    let count = cells.len()
+    let bits = cells_bits(cells)
+    if bits & ~0xFF == 0 { return row_pack_text(mut h, visible, line, cells) }
+    page_reserve(mut h, visible, count, count + 1)
+    let at = h.page.words_end
+    if bits & (TAG_CLUSTER | CELL_WIDTH | 0xFF_FF00) == 0 && row_pack_runs(mut h, cells, styles) { return (line & ROW_KEEP) | ROW_RUNS | at }
+    h.page.words.copy_from_slice(at, cells, 0, count)
+    h.page.words_end = at + count
+    if bits & CELL_TABLE != 0 && styles.len() != 0 { words_adopt(mut h, at, cells, styles) }
+    (line & ROW_KEEP) | ROW_RAW | at
+}
+
+/// Every bit that is set in one of the cells.
+@inline(always)
+priv fn cells_bits(cells: [u64]) -> u64 {
+    let bits: u64 = 0
+    for cell in cells { bits |= cell }
+    bits
+}
+
+/// Stores cells that are plain characters.
+@overflow(wrap)
+priv fn row_pack_text(mut h: History, visible: u64, line: u64, cells: [u64]) -> u64 {
+    let count = cells.len()
+    text_reserve(mut h, visible, count)
+    let at = h.page.text_end
+    cells_to_text(mut std.buf.slice_mut(mut h.page.text, at, at + count), cells)
+    h.page.text_end = at + count
+    (line & ROW_KEEP & ~ROW_WIDE) | ROW_TEXT | at
+}
+
+/// Stores cells as runs if that takes less space than the cells do.
+@inline
+@overflow(wrap)
+priv fn row_pack_runs(mut h: History, cells: [u64], styles: buf<Style>) -> bool {
+    let count = cells.len()
+    let text = h.page.text_end
+    let head = h.page.words_end
+    let at = head + 1
+    let start: u64 = 0
+    let first: u64 = 0
+    while first < count {
+        // The last cell of each look.
+        let ends = looks_end(cells, first)
+        first += CHUNK
+        while ends != 0 {
+            let end = first - CHUNK + ends.trailing_zeros() + 1
+            ends &= ends - 1
+            let look = history_adopt(mut h, cells[end - 1] & ~0xFF, styles)
+            while end - start > 255 {
+                h.page.words.set(at, look | 255)
+                at += 1
+                start += 255
+            }
+            h.page.words.set(at, look | (end - start))
+            at += 1
+            start = end
+            if (at - head) * 8 + count >= count * 8 { return false }
+        }
+    }
+    cells_to_text(mut std.buf.slice_mut(mut h.page.text, text, text + count), cells)
+    h.page.text_end = text + count
+    h.page.words.set(head, text | ((at - head - 1) << 32))
+    h.page.words_end = at
+    true
+}
+
+/// How many cells `looks_end` and `cells_with` examine.
+priv const CHUNK: u64 = 16
+
+/// Bit `i` is set if cell `first + i` has one of `bits`.
+@inline(always)
+@overflow(wrap)
+priv fn cells_with(cells: [u64], first: u64, bits: u64) -> u64 {
+    let left = cells.len() - first
+    if left >= CHUNK { return chunk_with(cells[first..first + CHUNK], bits) }
+    let found: u64 = 0
+    for i in 0..left {
+        if cells[first + i] & bits != 0 { found |= 1u64 << i }
+    }
+    found
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn chunk_with(cells: [u64], bits: u64) -> u64 {
+    let none: [u8; 16] = [0; 16]
+    for i in 0..16 { none[i] = if cells[i] & bits == 0 { 1 } else { 0 } }
+    (std.simd.u8x16.load(none, 0) == std.simd.u8x16.splat(0)).bitmask().to_u64()
+}
+
+/// Bit `i` is set if cell `first + i` is the last one of the row or the next one looks different.
+@inline(always)
+@overflow(wrap)
+priv fn looks_end(cells: [u64], first: u64) -> u64 {
+    let left = cells.len() - first
+    if left > CHUNK { return looks_differ(cells[first..first + CHUNK], cells[first + 1..first + 1 + CHUNK]) }
+    let ends = 1u64 << (left - 1)
+    for i in 1..left {
+        if (cells[first + i] ^ cells[first + i - 1]) & ~0xFF != 0 { ends |= 1u64 << (i - 1) }
+    }
+    ends
+}
+
+/// Bit `i` is set if cell `i` of `a` and `b` differ in more than the character.
+@inline(always)
+@overflow(wrap)
+priv fn looks_differ(a: [u64], b: [u64]) -> u64 {
+    let same: [u8; 16] = [0; 16]
+    for i in 0..16 { same[i] = if (a[i] ^ b[i]) & ~0xFF == 0 { 1 } else { 0 } }
+    (std.simd.u8x16.load(same, 0) == std.simd.u8x16.splat(0)).bitmask().to_u64()
+}
+
+/// Writes the low byte of each cell.
+@inline(always)
+priv fn cells_to_text(mut out: [u8], cells: [u64]) {
+    for i in 0..std.num.min(out.len(), cells.len()) { out[i] = cells[i].to_u8() }
+}
+
+/// Set in cells whose style is in a table.
+priv const CELL_TABLE: u64 = 0x2_0000_0000
+
+/// Rewrites a cell to use the styles of the last page. An empty table means that it already does.
+@inline
+@overflow(wrap)
+priv fn history_adopt(mut h: History, cell: u64, styles: buf<Style>) -> u64 {
+    if cell & CELL_TABLE == 0 || styles.len() == 0 { return cell }
+    let id = cell >> 34
+    if id < h.renamed.len() {
+        let known = h.renamed.get(id)
+        if known >> 32 == h.stamp & 0xFFFF_FFFF { return (cell & CELL_CONTENT) | CELL_TABLE | (known << 34) }
+    }
+    (cell & CELL_CONTENT) | CELL_TABLE | (history_style(mut h, id, styles) << 34)
+}
+
+/// The number in the last page of style `id`, which it gets now if it has none.
+@inline(never)
+@overflow(wrap)
+priv fn history_style(mut h: History, id: u64, styles: buf<Style>) -> u64 {
+    while h.renamed.len() <= id { h.renamed.push(0) }
+    let known = h.renamed.get(id)
+    if known >> 32 == h.stamp & 0xFFFF_FFFF { return known & 0xFFFF_FFFF }
+    let new = h.page.styles.len()
+    h.page.styles.push(styles.get(id))
+    h.renamed.set(id, ((h.stamp & 0xFFFF_FFFF) << 32) | new)
+    new
+}
+
+/// Makes the last page's copy of `cells` at `at` use the styles of that page.
+@inline(never)
+@overflow(wrap)
+priv fn words_adopt(mut h: History, at: u64, cells: [u64], styles: buf<Style>) {
+    // The last style, and the word for it in the page.
+    let style: u64 = 0
+    let word: u64 = 0
+    let first: u64 = 0
+    while first < cells.len() {
+        let found = cells_with(cells, first, CELL_TABLE)
+        while found != 0 {
+            let i = first + found.trailing_zeros()
+            found &= found - 1
+            let cell = cells[i]
+            if cell >> 32 != style {
+                style = cell >> 32
+                word = CELL_TABLE | (history_style(mut h, cell >> 34, styles) << 34)
+            }
+            h.page.words.set(at + i, (cell & CELL_CONTENT) | word)
+        }
+        first += CHUNK
+    }
+}
+
+/// Makes `cells` use copies in `to` of their clusters.
+@overflow(wrap)
+priv fn clusters_move(mut cells: [u64], from: buf<u32>, mut to: buf<u32>) {
+    // Clusters that were printed in order follow each other, so `start..end` is copied at once.
+    let start: u64 = 0
+    let end: u64 = 0
+    let first: u64 = 0
+    while first < cells.len() {
+        let found = cells_with(cells, first, TAG_CLUSTER)
+        while found != 0 {
+            let i = first + found.trailing_zeros()
+            found &= found - 1
+            let cell = cells[i]
+            if cell & CELL_TAG != TAG_CLUSTER { continue }
+            let at = cell & CELL_PAYLOAD
+            if at != end {
+                clusters_append(mut to, from, start, end)
+                start = at
+            }
+            end = at + 1 + from.get(at).to_u64()
+            cells[i] = (cell & ~CELL_PAYLOAD) | (to.len() + at - start)
+        }
+        first += CHUNK
+    }
+    clusters_append(mut to, from, start, end)
+}
+
+/// `cell` with a copy in `to` of its cluster. An empty `from` means that it is there already.
+@inline
+@overflow(wrap)
+priv fn cluster_move(cell: u64, from: buf<u32>, mut to: buf<u32>) -> u64 {
+    if cell & CELL_TAG != TAG_CLUSTER || from.len() == 0 { return cell }
+    let at = cell & CELL_PAYLOAD
+    let out = (cell & ~CELL_PAYLOAD) | to.len()
+    clusters_append(mut to, from, at, at + 1 + from.get(at).to_u64())
+    out
+}
+
+@inline
+@overflow(wrap)
+priv fn clusters_append(mut to: buf<u32>, from: buf<u32>, start: u64, end: u64) {
+    to.reserve(end - start)
+    to.copy_from_slice(to.len(), std.buf.view_of(from), start, end - start)
+}
+
+/// Changes the newest scrollback row, given by its page and its place there.
+@overflow(wrap)
+priv fn history_last(mut h: History, change: |mut Page, u64| -> ()) {
+    if history_count(h) == 0 { return }
+    if h.base != 0 {
+        change(mut h.page, h.base - 1)
+        return
+    }
+    let .Some(page) = h.full.pop_back() else { return }
+    change(mut page, (1u64 << h.shift) - 1)
+    h.full.push_back(move page)
+}
+
+/// Empties the rows `from..to` of the scrollback. They keep their flags.
+@overflow(wrap)
+priv fn history_blank(mut h: History, from: u64, to: u64) {
+    let first = history_place(h, from)
+    let end = first + to - from
+    let changed = std.VecDeque.new<Page>()
+    while first < h.full.len() << h.shift {
+        let .Some(page) = h.full.pop_back() else { break }
+        page_blank(mut page, h.full.len() << h.shift, first, end)
+        changed.push_front(move page)
+    }
+    while changed.pop_front() is .Some(page) { h.full.push_back(move page) }
+    page_blank(mut h.page, h.full.len() << h.shift, first, end)
+}
+
+/// Empties those of the rows `first..end` that are in `p`, whose first row is `base`.
+@overflow(wrap)
+priv fn page_blank(mut p: Page, base: u64, first: u64, end: u64) {
+    let last = std.num.min(end, base + p.lines.len())
+    for place in std.num.max(first, base)..last {
+        p.lines.set(place - base, p.lines.get(place - base) & (ROW_WRAP | ROW_CONTINUED | ROW_PROMPT_MASK))
+    }
+}
+
+/// The row after `slot` no longer continues it: ends its soft wrap and drops the spacer head.
+priv fn page_unwrap_row(mut p: Page, slot: u64) {
+    let line = p.lines.get(slot)
+    p.lines.set(slot, line & ~ROW_WRAP)
+    if page_head_at(p, line) is .Some(at) { p.words.set(at, p.words.get(at) & ~CELL_WIDTH) }
+}
+
+/// Puts `cell` in the place of the spacer head that row `slot` may end with.
+priv fn page_head_set(mut p: Page, slot: u64, cell: u64) {
+    if page_head_at(p, p.lines.get(slot)) is .Some(at) { p.words.set(at, cell) }
+}
+
+/// Where the spacer head of a row is in `words`.
+@overflow(wrap)
+priv fn page_head_at(p: Page, line: u64) -> Option<u64> {
+    if line & ROW_WIDE == 0 || line & ROW_RAW == 0 { return .None }
+    let last = (line & ROW_OFFSET) + row_used(line) - 1
+    if p.words.get(last) & CELL_WIDTH == WIDTH_HEAD { .Some(last) } else { .None }
+}
+
+/// The part of `words` that a row takes: where it starts and how long it is.
+@inline
+@overflow(wrap)
+priv fn row_words(p: Page, line: u64) -> (u64, u64) {
+    let at = line & ROW_OFFSET
+    if line & ROW_RAW != 0 { return (at, row_used(line)) }
+    if line & ROW_RUNS != 0 { return (at, 1 + (p.words.get(at) >> 32)) }
+    (0, 0)
+}
+
+/// The last page is complete: `base` reached the number of rows a page holds. The next one begins with
+/// the `visible` rows of the screen. Those that are open are in `cells`.
+@inline(never)
+@overflow(wrap)
+priv fn history_seal(mut h: History, mut cells: buf<u64>, visible: u64) {
+    let base = h.base
+    let next = history_spare(mut h)
+    rows_copy(mut next, h.page, base, visible)
+    if h.page.clusters.len() != 0 {
+        for i in base..base + visible {
+            let line = h.page.lines.get(i)
+            let at = line & ROW_OFFSET
+            if line & ROW_STORED == 0 { clusters_move(mut std.buf.slice_mut(mut cells, at, at + row_used(line)), h.page.clusters, mut next.clusters) }
+        }
+    }
+    if h.revisions.len() != 0 { h.revisions.copy_within(0, base, visible) }
+    let page = std.mem.replace(mut h.page, move next)
+    let need = (base + page.words_end) * 8 + rows_used(page, base)
+    if page_bytes(page) > need + need / 2 + 4096 {
+        let copy = page_extract(page, 0, base)
+        copy.styles = std.mem.replace(mut page.styles, std.buf.new<Style>())
+        copy.clusters = std.mem.replace(mut page.clusters, std.buf.new<u32>())
+        page = move copy
+    }
+    page.styles = buf_exact(page.styles, Style {})
+    page.clusters = buf_exact(page.clusters, 0)
+    page.size = rows_size(page, base)
+    h.bytes += page.size
+    h.full.push_back(move page)
+    h.base = 0
+    h.stamp += 1
+    history_enforce(mut h, visible)
+}
+
+/// A copy without spare room. A buffer that grew item by item has up to as much of it as it has items.
+priv fn buf_exact<T: std.Copy>(from: buf<T>, move zero: T) -> buf<T> {
+    let out = std.buf.filled<T>(from.len(), move zero)
+    out.copy_from_slice(0, std.buf.view_of(from), 0, from.len())
+    out
+}
+
+/// An empty page with room for as much as the last one holds. It takes the buffers of the oldest page
+/// if that is not needed any more once the last one is in `full`.
+@overflow(wrap)
+priv fn history_spare(mut h: History) -> Page {
+    let lines = h.page.lines.len()
+    let text = h.page.text_end + TEXT_SLACK
+    let words = h.page.words_end
+    let page = page_new()
+    if h.full.len() << h.shift >= h.row_limit {
+        if history_drop_page(mut h) is .Some(old) {
+            page.lines = std.mem.replace(mut old.lines, std.buf.new<u64>())
+            page.text = std.mem.replace(mut old.text, std.buf.new<u8>())
+            page.words = std.mem.replace(mut old.words, std.buf.new<u64>())
+            page.clusters = std.mem.replace(mut old.clusters, std.buf.new<u32>())
+            page.clusters.clear()
+        }
+    }
+    if page.lines.len() != lines { page.lines = std.buf.filled<u64>(lines, 0) }
+    if page.text.len() < text || page.text.len() > text * 2 { page.text = std.buf.filled<u8>(text + text / 8, 0) }
+    if page.words.len() < words || page.words.len() > words * 2 { page.words = std.buf.filled<u64>(words + words / 8, 0) }
+    page
+}
+
+/// Drops pages that are not needed for as many rows and bytes as the limits allow. The newest block of
+/// rows does not count: without rows after it that is the last full page.
+@overflow(wrap)
+priv fn history_enforce(mut h: History, visible: u64) {
+    if h.row_limit == 0 {
+        history_clear(mut h, visible)
+        return
+    }
+    let newest: u64 = 0
+    if h.base == 0 && visible == 0 {
+        if h.full.get(h.full.len() - 1) is .Some(page) { newest = page.size }
+    }
+    while h.full.len() != 0 && (((h.full.len() - 1) << h.shift) + h.base >= h.row_limit || h.bytes - newest > h.byte_limit) {
+        let _ = history_drop_page(mut h)
+    }
+}
+
+/// Takes out the oldest page.
+@overflow(wrap)
+priv fn history_drop_page(mut h: History) -> Option<Page> {
+    let .Some(page) = h.full.pop_front() else { return .None }
+    h.bytes -= page.size
+    h.hidden -= std.num.min(h.hidden, 1u64 << h.shift)
+    .Some(move page)
+}
+
+@overflow(wrap)
+priv fn page_bytes(p: Page) -> u64 {
+    p.lines.len() * 8 + p.text.len() + p.words.len() * 8 + p.styles.len() * 20 + p.clusters.len() * 4
+}
+
+/// Bytes that the first `count` rows need, with the styles and clusters of the page.
+@overflow(wrap)
+priv fn rows_size(p: Page, count: u64) -> u64 {
+    let extra = p.styles.len() * 20 + p.clusters.len() * 4
+    // Without words, all rows are plain text, one byte for each cell.
+    if p.words_end == 0 { return count * 8 + rows_used(p, count) + extra }
+    let text = Extent {}
+    let words = Extent {}
+    let _ = rows_measure(p, 0, count, mut text, mut words)
+    (count + words.live) * 8 + text.live + extra
+}
+
+/// The part of a buffer that a number of rows use.
+@derive(Copy)
+priv struct Extent {
+    low: u64 = 0xFFFF_FFFF_FFFF_FFFF
+    high: u64 = 0
+    /// Items in between that belong to one of the rows.
+    live: u64 = 0
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn extent_add(mut e: Extent, at: u64, count: u64) {
+    if count == 0 { return }
+    e.low = std.num.min(e.low, at)
+    e.high = std.num.max(e.high, at + count)
+    e.live += count
+}
+
+/// Finds which parts of the page rows `first..first + count` use. Returns whether these are dense
+/// enough to be copied as a whole. Line breaks between the rows do not count against that.
+@overflow(wrap)
+priv fn rows_measure(p: Page, first: u64, count: u64, mut text: Extent, mut words: Extent) -> bool {
+    for line in std.buf.slice(p.lines, first, first + count) {
+        if line & ROW_TEXT != 0 {
+            extent_add(mut text, line & ROW_OFFSET, row_used(line))
+        } else if line & (ROW_RUNS | ROW_RAW) != 0 {
+            let (at, length) = row_words(p, line)
+            extent_add(mut words, at, length)
+            if line & ROW_RUNS != 0 { extent_add(mut text, p.words.get(at) & ROW_OFFSET, row_used(line)) }
+        }
+    }
+    if text.live == 0 { text = Extent { low: 0 } }
+    if words.live == 0 { words = Extent { low: 0 } }
+    text.high - text.low <= text.live + text.live / 4 + count * 4 && words.high - words.low <= words.live + words.live / 4 + count
+}
+
+/// A page with copies of rows `first..first + count` and nothing else. It has no styles and clusters.
+@overflow(wrap)
+priv fn page_extract(p: Page, first: u64, count: u64) -> Page {
+    let text = Extent {}
+    let words = Extent {}
+    let dense = rows_measure(p, first, count, mut text, mut words)
+    let out = page_new()
+    out.lines = std.buf.filled<u64>(count, 0)
+    out.text = std.buf.filled<u8>(if dense { text.high - text.low } else { text.live }, 0)
+    out.words = std.buf.filled<u64>(if dense { words.high - words.low } else { words.live }, 0)
+    rows_copy(mut out, p, first, count)
+    out
+}
+
+/// Stores copies of rows `first..first + count` in the page `out`, which is empty and large enough.
+@overflow(wrap)
+priv fn rows_copy(mut out: Page, p: Page, first: u64, count: u64) {
+    let text = Extent {}
+    let words = Extent {}
+    if rows_measure(p, first, count, mut text, mut words) {
+        out.text_end = text.high - text.low
+        out.words_end = words.high - words.low
+        out.text.copy_from_slice(0, std.buf.view_of(p.text), text.low, out.text_end)
+        out.words.copy_from_slice(0, std.buf.view_of(p.words), words.low, out.words_end)
+        for i in 0..count {
+            let line = row_moved(mut out.words, p.lines.get(first + i), text.low, words.low)
+            out.lines.set(i, line)
+        }
+        return
+    }
+    for i in 0..count {
+        let line = p.lines.get(first + i)
+        let used = row_used(line)
+        let from = line & ROW_OFFSET
+        if line & (ROW_RUNS | ROW_RAW) != 0 {
+            let (at, length) = row_words(p, line)
+            out.words.copy_from_slice(out.words_end, std.buf.view_of(p.words), at, length)
+            line = (line & ~ROW_OFFSET) | out.words_end
+            if line & ROW_RUNS != 0 {
+                from = p.words.get(at) & ROW_OFFSET
+                out.words.set(out.words_end, (p.words.get(at) & ~ROW_OFFSET) | out.text_end)
+            }
+            out.words_end += length
+        } else if line & ROW_TEXT != 0 {
+            line = (line & ~ROW_OFFSET) | out.text_end
+        }
+        if line & (ROW_TEXT | ROW_RUNS) != 0 && used != 0 {
+            out.text.copy_from_slice(out.text_end, std.buf.view_of(p.text), from, used)
+            out.text_end += used
+        }
+        out.lines.set(i, line)
+    }
+}
+
+/// The header of a row whose bytes moved down by `text` and whose words by `words`; `at` holds those
+/// words already.
+@inline(always)
+@overflow(wrap)
+priv fn row_moved(mut at: buf<u64>, line: u64, text: u64, words: u64) -> u64 {
+    if line & ROW_TEXT != 0 { return if line & ROW_USED == 0 { line & ~ROW_OFFSET } else { line - text } }
+    if line & (ROW_RUNS | ROW_RAW) == 0 { return line }
+    let out = line - words
+    if line & ROW_RUNS != 0 { at.set(out & ROW_OFFSET, at.get(out & ROW_OFFSET) - text) }
+    out
+}
+
+/// Moves rows `first..first + count` to the front of the page, with what they store in it, and
+/// forgets the others.
+@inline(never)
+@overflow(wrap)
+priv fn rows_gather(mut p: Page, first: u64, count: u64) {
+    let text = Extent {}
+    let words = Extent {}
+    if rows_measure(p, first, count, mut text, mut words) {
+        p.text_end = text.high - text.low
+        p.words_end = words.high - words.low
+        if first == 0 && text.low == 0 && words.low == 0 { return }
+        p.text.copy_within(0, text.low, p.text_end)
+        p.words.copy_within(0, words.low, p.words_end)
+        for i in 0..count {
+            let line = row_moved(mut p.words, p.lines.get(first + i), text.low, words.low)
+            p.lines.set(i, line)
+        }
+        return
+    }
+    let copy = page_extract(p, first, count)
+    p.text_end = copy.text_end
+    p.words_end = copy.words_end
+    p.text.copy_from_slice(0, std.buf.view_of(copy.text), 0, copy.text_end)
+    p.words.copy_from_slice(0, std.buf.view_of(copy.words), 0, copy.words_end)
+    p.lines.copy_from_slice(0, std.buf.view_of(copy.lines), 0, count)
+}
+
+/// Writes a row that is not open to the front of `cells`, which grows if needed.
+@overflow(wrap)
+priv fn row_unpack(p: Page, line: u64, mut cells: buf<u64>) {
+    let at = line & ROW_OFFSET
+    let used = row_used(line)
+    if cells.len() < used { cells = std.buf.filled<u64>(used, 0) }
+    if used == 0 { return }
+    if line & ROW_RAW != 0 {
+        cells.copy_from_slice(0, std.buf.view_of(p.words), at, used)
+        return
+    }
+    if line & ROW_TEXT != 0 {
+        cells_from_text(mut std.buf.slice_mut(mut cells, 0, used), 0, std.buf.slice(p.text, at, at + used))
+        return
+    }
+    runs_unpack(p, line, mut std.buf.slice_mut(mut cells, 0, used))
+}
+
+/// Writes a row in runs to `cells`, which are as many as it has.
+@overflow(wrap)
+priv fn runs_unpack(p: Page, line: u64, mut cells: [u64]) {
+    let at = line & ROW_OFFSET
+    let used = cells.len()
+    let text = p.words.get(at) & ROW_OFFSET
+    let x: u64 = 0
+    while x < used {
+        at += 1
+        let run = p.words.get(at)
+        let end = std.num.min(x + (run & 0xFF), used)
+        cells_from_text(mut cells[x..end], run & ~0xFF, std.buf.slice(p.text, text + x, text + end))
+        x = end
+    }
+}
+
+/// Cell `x` of a row in runs.
+@inline(never)
+@overflow(wrap)
+priv fn runs_cell(p: Page, line: u64, x: u64) -> u64 {
+    let at = line & ROW_OFFSET
+    let char = p.text.get((p.words.get(at) & ROW_OFFSET) + x).to_u64()
+    let run: u64 = 0
+    let end: u64 = 0
+    while end <= x {
+        at += 1
+        run = p.words.get(at)
+        end += run & 0xFF
+    }
+    (run & ~0xFF) | char
+}
+
+/// The header of a row after `count` more characters, at most 255, that look like `look`; the caller
+/// appends these to the text of the page. A row of plain characters becomes one in runs. Returns zero,
+/// with nothing done, if the row is not the last one in the page or there is no room for more words.
+@inline(always)
+@overflow(wrap)
+priv fn runs_extend(mut p: Page, line: u64, look: u64, count: u64) -> u64 {
+    let at = line & ROW_OFFSET
+    let used = row_used(line)
+    let end = p.words_end
+    if end + used / 128 + 4 > p.words.len() { return 0 }
+    if line & ROW_RUNS != 0 {
+        let head = p.words.get(at)
+        if at + 1 + (head >> 32) != end || (head & ROW_OFFSET) + used != p.text_end { return 0 }
+        let run = p.words.get(end - 1)
+        if (run ^ look) & ~0xFF == 0 && (run & 0xFF) + count <= 255 {
+            p.words.set(end - 1, run + count)
+        } else {
+            p.words.set(end, look | count)
+            p.words.set(at, head + (1u64 << 32))
+            p.words_end = end + 1
+        }
+        return (line & ~ROW_USED) | ((used + count) << ROW_USED_SHIFT)
+    }
+    if used != 0 && at + used != p.text_end { return 0 }
+    let next = end + 1
+    let left = used
+    while left != 0 {
+        let run = std.num.min(left, 255)
+        p.words.set(next, run)
+        next += 1
+        left -= run
+    }
+    p.words.set(next, look | count)
+    p.words.set(end, (p.text_end - used) | ((next - end) << 32))
+    p.words_end = next + 1
+    (line & ~(ROW_TEXT | ROW_OFFSET | ROW_USED)) | ROW_RUNS | end | ((used + count) << ROW_USED_SHIFT)
+}
+
+/// Makes a row in runs, which has left the screen, use the styles of the last page.
+@overflow(wrap)
+priv fn runs_adopt(mut h: History, line: u64, styles: buf<Style>) {
+    let (at, count) = row_words(h.page, line)
+    for i in at + 1..at + count {
+        let run = h.page.words.get(i)
+        if run & CELL_TABLE != 0 {
+            let own = history_adopt(mut h, run, styles)
+            h.page.words.set(i, own)
+        }
+    }
+}
+
+/// Writes a cell that looks like `look` for each character.
+@inline(always)
+priv fn cells_from_text(mut out: [u64], look: u64, text: [u8]) {
+    for i in 0..std.num.min(out.len(), text.len()) { out[i] = look | text[i].to_u64() }
+}
+
+/// Makes the last full page the current one again if that has no rows and no rows of a screen follow.
+@overflow(wrap)
+priv fn history_reopen(mut h: History) {
+    if h.base != 0 { return }
+    let .Some(page) = h.full.pop_back() else { return }
+    h.bytes -= page.size
+    h.page = move page
+    h.base = 1u64 << h.shift
+    h.stamp += 1
+}
+
+/// Removes the newest scrollback row while no rows of a screen follow it.
+@overflow(wrap)
+priv fn history_pop(mut h: History) {
+    history_reopen(mut h)
+    if h.base != 0 { h.base -= 1 }
+}

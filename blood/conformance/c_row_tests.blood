@@ -1,0 +1,15 @@
+/// Translated from Ghostty terminal/c/row.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "c/row: get wrap" {
+    let t = terminal(10, 3)
+    feed(mut t, "0123456789ab")
+    assert (t.row_flags(0) & tsvt.ROW_WRAP) != 0
+    assert (t.row_flags(1) & tsvt.ROW_WRAP) == 0
+}
+
+test "c/row: get semantic_prompt" {
+    let t = terminal(10, 3)
+    feed(mut t, "\x1b]133;A\x07$ ")
+    assert (t.row_flags(0) & tsvt.ROW_PROMPT_MASK) == tsvt.ROW_PROMPT
+}

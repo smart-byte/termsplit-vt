@@ -1,0 +1,211 @@
+/// Translated from Ghostty terminal/c/kitty_graphics.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "c/kitty_graphics: image_get_handle returns null for missing id" {
+    let t = images2_sized(80, 24)
+    assert t.image(1).is_none()
+}
+
+test "c/kitty_graphics: image_get_handle and image_get with transmitted image" {
+    let t = images2_sized(80, 24)
+    let _ = images2_send(mut t, "a=t,i=1,p=1,f=24,s=1,v=2;////////")
+    if t.image(1) is .Some(info) {
+        assert info.width == 1 && info.height == 2 && info.format == tsvt.ImageFormat.Rgb
+    } else {
+        assert false
+    }
+}
+
+test "c/kitty_graphics: placement_rect with transmit and display" {
+    let t = images2_sized(80, 24)
+    let _ = images2_send(mut t, "a=T,i=1,p=1,f=24,s=1,v=2,c=10,r=1;////////")
+    if images2_find(t, 1) is .Some(p) {
+        assert p.column == 0 && p.row == 0 && p.columns == 10 && p.rows == 1
+    } else {
+        assert false
+    }
+}
+
+test "c/kitty_graphics: placement_grid_size with transmit and display" {
+    let t = images2_sized(80, 24)
+    let _ = images2_send(mut t, "a=T,i=1,p=1,f=24,s=1,v=2,c=10,r=1;////////")
+    if images2_find(t, 1) is .Some(p) {
+        assert p.columns == 10 && p.rows == 1
+    } else {
+        assert false
+    }
+}
+
+test "c/kitty_graphics: placement_viewport_pos with transmit and display" {
+    let t = images2_sized(80, 24)
+    let _ = images2_send(mut t, "a=T,i=1,p=1,f=24,s=1,v=2,c=10,r=1;////////")
+    if images2_find(t, 1) is .Some(p) {
+        assert p.column == 0 && p.row == 0
+    } else {
+        assert false
+    }
+}
+
+test "c/kitty_graphics: placement_viewport_pos fully off-screen above" {
+    let t = images2_sized(80, 5)
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=1,v=2;////////")
+    images2_place_at(mut t, 1, 1, 1, 1, 1, 1)
+    feed(mut t, "\x1b[5;1H")
+    for _ in 0..10 { feed(mut t, "\n") }
+    assert images2_list(t).len() == 0
+    assert t.image(1).is_some()
+}
+
+test "c/kitty_graphics: placement_viewport_pos top off-screen" {
+    let t = images2_sized(80, 5)
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=1,v=2;////////")
+    images2_place_at(mut t, 1, 1, 1, 1, 1, 4)
+    for _ in 0..6 { feed(mut t, "\n") }
+    if images2_find(t, 1) is .Some(p) {
+        assert p.row == -2
+    } else {
+        assert false
+    }
+}
+
+test "c/kitty_graphics: placement_viewport_pos bottom off-screen" {
+    let t = images2_sized(80, 5)
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=1,v=2;////////")
+    images2_place_at(mut t, 1, 1, 1, 4, 1, 4)
+    if images2_find(t, 1) is .Some(p) {
+        assert p.row == 3 && p.column == 0
+    } else {
+        assert false
+    }
+}
+
+test "c/kitty_graphics: placement_viewport_pos top and bottom off-screen" {
+    let t = images2_sized(80, 5)
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=1,v=2;////////")
+    images2_place_at(mut t, 1, 1, 1, 1, 1, 10)
+    for _ in 0..7 { feed(mut t, "\n") }
+    if images2_find(t, 1) is .Some(p) {
+        assert p.row == -3
+    } else {
+        assert false
+    }
+}
+
+test "c/kitty_graphics: placement_source_rect defaults to full image" {
+    let t = images2_sized(80, 24)
+    t.host.cell_width = 10
+    t.host.cell_height = 20
+    let _ = images2_send(mut t, "a=T,i=1,p=1,f=24,s=1,v=2;////////")
+    if images2_find(t, 1) is .Some(p) {
+        assert p.source.x == 0 && p.source.y == 0 && p.source.width == 1 && p.source.height == 2
+    } else {
+        assert false
+    }
+}
+
+test "c/kitty_graphics: placement_source_rect with explicit source rect" {
+    let t = images2_sized(80, 24)
+    t.host.cell_width = 10
+    t.host.cell_height = 20
+    let _ = images2_send(mut t, "a=t,i=1,f=32,s=4,v=4;${images2_zeros(21)}AA==")
+    let _ = images2_send(mut t, "a=p,i=1,p=1,x=1,y=1,w=2,h=2")
+    if images2_find(t, 1) is .Some(p) {
+        assert p.source.x == 1 && p.source.y == 1 && p.source.width == 2 && p.source.height == 2
+    } else {
+        assert false
+    }
+}
+
+test "c/kitty_graphics: placement_source_rect clamps to image bounds" {
+    let t = images2_sized(80, 24)
+    t.host.cell_width = 10
+    t.host.cell_height = 20
+    let _ = images2_send(mut t, "a=t,i=1,f=32,s=4,v=4;${images2_zeros(21)}AA==")
+    let _ = images2_send(mut t, "a=p,i=1,p=1,x=3,y=3,w=10,h=10")
+    if images2_find(t, 1) is .Some(p) {
+        assert p.source.x == 3 && p.source.y == 3 && p.source.width == 1 && p.source.height == 1
+    } else {
+        assert false
+    }
+}
+
+test "c/kitty_graphics: placement_render_info returns all fields" {
+    let t = images2_sized(80, 24)
+    let _ = images2_send(mut t, "a=T,i=1,p=1,f=24,s=1,v=2,c=10,r=1;////////")
+    if images2_find(t, 1) is .Some(p) {
+        assert p.column == 0 && p.row == 0 && p.columns == 10 && p.rows == 1
+        assert p.row >= 0 && p.row < 24
+        assert p.source.x == 0 && p.source.y == 0 && p.source.width == 1 && p.source.height == 2 && p.z == 0
+    } else {
+        assert false
+    }
+}
+
+test "c/kitty_graphics: placement_render_info off-screen sets viewport_visible false" {
+    let t = images2_sized(80, 5)
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=1,v=2;////////")
+    let _ = images2_send(mut t, "a=p,i=1,p=1,c=1,r=1")
+    for _ in 0..10 { feed(mut t, "\n") }
+    assert images2_find(t, 1).is_none()
+    assert t.image(1).is_some()
+}
+
+test "c/kitty_graphics: storage generation via get" {
+    let t = images2_sized(80, 24)
+    assert t.images_revision() == 0
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=1,v=2;////////")
+    let gen1 = t.images_revision()
+    assert gen1 > 0
+    feed(mut t, "hello world")
+    assert t.images_revision() == gen1
+    let _ = images2_send(mut t, "a=p,i=1,p=1,c=1,r=1")
+    let gen3 = t.images_revision()
+    assert gen3 > gen1
+    let _ = images2_send(mut t, "a=d,d=A")
+    assert t.images_revision() > gen3
+}
+
+test "c/kitty_graphics: image generation detects same-sized retransmission" {
+    let t = images2_sized(80, 24)
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=1,v=2;////////")
+    let gen1: u64 = 0
+    let w1: u32 = 0
+    let h1: u32 = 0
+    let len1: u64 = 0
+    if t.image(1) is .Some(a) {
+        gen1 = a.revision
+        w1 = a.width
+        h1 = a.height
+        len1 = images2_pixel_count(t, 1)
+    } else {
+        assert false
+    }
+    assert gen1 > 0
+    let _ = images2_send(mut t, "a=t,i=1,f=24,s=1,v=2;AAAAAAAA")
+    if t.image(1) is .Some(b) {
+        assert b.width == w1 && b.height == h1 && images2_pixel_count(t, 1) == len1
+        assert b.revision > gen1
+    } else {
+        assert false
+    }
+}
+
+test "c/kitty_graphics: animation_tick without animations returns no value" {
+    let t = images2_sized(80, 24)
+    assert t.tick_images(0u64).next_delay_ms.is_none()
+    let _ = images2_send(mut t, "a=T,f=32,i=1,s=1,v=1,c=1,r=1;/wAA/w==")
+    assert t.tick_images(0u64).next_delay_ms.is_none()
+    assert t.tick_images(1000u64).next_delay_ms.is_none()
+}
+
+test "c/kitty_graphics: placement_pixel_size with transmit and display" {
+    let t = images2_sized(80, 24)
+    t.host.cell_width = 10
+    t.host.cell_height = 20
+    let _ = images2_send(mut t, "a=T,i=1,p=1,f=24,s=1,v=2,c=10,r=1;////////")
+    if images2_find(t, 1) is .Some(p) {
+        assert p.width == 100 && p.height == 20
+    } else {
+        assert false
+    }
+}

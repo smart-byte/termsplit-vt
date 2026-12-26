@@ -1,0 +1,829 @@
+/// Translated from Ghostty terminal/Terminal.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "Terminal: cursor defaults update current default cursor" {
+    let t = tsvt.Terminal.new(tsvt.Config { cursor_shape: .Bar, cursor_blink: true })
+    assert t.cursor().follows_default
+    assert t.cursor().shape == .Bar
+    assert t.cursor().blinking
+}
+
+test "Terminal: cursor defaults do not override explicit cursor" {
+    let t = tsvt.Terminal.new(tsvt.Config { cursor_shape: .Underline, cursor_blink: false })
+    feed(mut t, "\x1b[5 q")
+    assert !t.cursor().follows_default
+    assert t.cursor().shape == .Bar
+    assert t.cursor().blinking
+    feed(mut t, "\x1b[0 q")
+    assert t.cursor().follows_default
+    assert t.cursor().shape == .Underline
+    assert !t.cursor().blinking
+    feed(mut t, "\x1b[2 q\x1bc")
+    assert t.cursor().follows_default
+    assert t.cursor().shape == .Underline
+    assert !t.cursor().blinking
+}
+
+test "Terminal: fullReset with a non-empty pen" {
+    let t = terminal(80, 80)
+    feed(mut t, "\x1b[38;2;255;0;127m\x1b[48;2;255;0;127m\x1b]133;B\x07\x1bc")
+    assert style_at(t, active_at(t, t.cursor().x, t.cursor().y)) == tsvt.Style {}
+    assert t.cursor().style == tsvt.Style {}
+    feed(mut t, "x")
+    assert (t.cell(0, 0) & tsvt.CELL_SEMANTIC) == 0
+}
+
+test "Terminal: fullReset hyperlink" {
+    let t = terminal(80, 80)
+    feed(mut t, "\x1b]8;;http://example.com\x1b\\\x1bcx")
+    assert style_at(t, active_at(t, 0, 0)).link == 0
+}
+
+test "Terminal: fullReset with a non-empty saved cursor" {
+    let t = terminal(80, 80)
+    feed(mut t, "\x1b[38;2;255;0;127m\x1b[48;2;255;0;127m\x1b7\x1bc")
+    assert style_at(t, active_at(t, t.cursor().x, t.cursor().y)) == tsvt.Style {}
+    assert t.cursor().style == tsvt.Style {}
+}
+
+test "Terminal: fullReset origin mode" {
+    let t = terminal(10, 10)
+    feed(mut t, "\x1b[3;5H\x1b[?6h\x1bc")
+    assert t.cursor().y == 0 && t.cursor().x == 0
+    assert !t.has_mode(tsvt.MODE_ORIGIN)
+}
+
+test "Terminal: fullReset status display" {
+    let t = terminal(10, 10)
+    feed(mut t, "\x1b[2$$}\x1bcx")
+    assert plain_string(t) == "x"
+}
+
+test "Terminal: fullReset changes kitty dirty" {
+    let t = terminal(10, 10)
+    let revision = t.images_revision()
+    feed(mut t, "\x1bc")
+    assert t.images_revision() == revision
+    let u = terminal(10, 10)
+    feed(mut u, "\x1b_Ga=t,i=1,f=24,s=1,v=1;AAAA\x1b\\")
+    let stored = u.images_revision()
+    feed(mut u, "\x1bc")
+    assert u.images_revision() != stored
+}
+
+test "Terminal: fullReset then a new image gets a new revision" {
+    let t = terminal(10, 10)
+    feed(mut t, "\x1b_Ga=t,i=1,f=24,s=1,v=1;AAAA\x1b\\")
+    let stored = t.images_revision()
+    feed(mut t, "\x1bc")
+    feed(mut t, "\x1b_Ga=t,i=1,f=24,s=1,v=1;AAAA\x1b\\")
+    assert t.images_revision() != stored
+}
+
+test "Terminal: fullReset clears alt screen kitty keyboard state" {
+    let t = terminal(10, 10)
+    feed(mut t, "\x1b[?1049h\x1b[>31u")
+    assert tsvt.KeyFlags.bits(t.key_options().flags) != 0
+    feed(mut t, "\x1b[?1049l\x1bc\x1b[?1049h")
+    assert tsvt.KeyFlags.bits(t.key_options().flags) == 0
+}
+
+test "Terminal: fullReset default modes" {
+    let t = tsvt.Terminal.new(tsvt.Config { cols: 10, rows: 10, modes: tsvt.MODE_DEFAULTS | tsvt.MODE_CLUSTERS })
+    assert t.has_mode(tsvt.MODE_CLUSTERS)
+    feed(mut t, "\x1bc")
+    assert t.has_mode(tsvt.MODE_CLUSTERS)
+}
+
+test "Terminal: softReset modes" {
+    let t = terminal(10, 10)
+    feed(mut t, "\x1b[4h\x1b[?6h\x1b[?7l\x1b[?45h\x1b[?25l\x1b[?1h\x1b=\x1b[?2004h\x1b[!p")
+    assert !t.has_mode(tsvt.MODE_INSERT)
+    assert !t.has_mode(tsvt.MODE_ORIGIN)
+    assert t.has_mode(tsvt.MODE_WRAPAROUND)
+    assert !t.has_mode(tsvt.MODE_REVERSE_WRAP)
+    assert t.has_mode(tsvt.MODE_CURSOR_VISIBLE)
+    assert !t.has_mode(tsvt.MODE_CURSOR_KEYS)
+    assert !t.has_mode(tsvt.MODE_KEYPAD)
+    assert t.has_mode(tsvt.MODE_BRACKETED_PASTE)
+}
+
+test "Terminal: softReset margins" {
+    let t = terminal(10, 10)
+    feed(mut t, "\x1b[3;4r\x1b[?69h\x1b[5;6s\x1b[!p")
+    assert !t.has_mode(tsvt.MODE_SIDE_MARGINS)
+    feed(mut t, "A\x1b[10;1H\n")
+    assert plain_string(t) == ""
+}
+
+test "Terminal: softReset keeps the cursor and screen" {
+    let t = terminal(10, 10)
+    feed(mut t, "hello\x1b[6;5H\x1b[!p")
+    assert t.cursor().x == 4 && t.cursor().y == 5
+    assert plain_string(t) == "hello"
+}
+
+test "Terminal: softReset saved cursor" {
+    let t = terminal(10, 10)
+    feed(mut t, "\x1b[6;5H\x1b[1m\x1b7\x1b[!p\x1b8")
+    assert t.cursor().x == 0 && t.cursor().y == 0
+    assert (t.cursor().style.attrs & tsvt.ATTR_BOLD) == 0
+}
+
+test "Terminal: softReset pen, protection, and charsets" {
+    let t = terminal(10, 10)
+    feed(mut t, "\x1b[1m\x1b[1\"q\x1b(0\x1b[!p")
+    assert t.cursor().style == tsvt.Style {}
+    feed(mut t, "q")
+    assert plain_string(t) == "q"
+    feed(mut t, "\x1b[?2J")
+    assert plain_string(t) == ""
+}
+
+test "Terminal: softReset ends ISO protection for erase" {
+    let t = terminal(10, 10)
+    feed(mut t, "\x1bVA\x1bW\x1b[!p\x1b[2J")
+    assert plain_string(t) == ""
+}
+
+test "Terminal: softReset status display and checksum" {
+    let t = terminal(10, 10)
+    feed(mut t, "\x1b[2$$}\x1b[!px")
+    assert plain_string(t) == "x"
+}
+
+test "Terminal: softReset palette" {
+    let t = terminal(10, 10)
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[!p")
+    assert t.update(mut frame) == tsvt.Damage.Nothing
+    feed(mut t, "\x1b]4;1;rgb:ff/00/00\x07\x1b]4;200;rgb:ff/00/00\x07\x1b[!p")
+    assert t.update(mut frame) == tsvt.Damage.All
+    assert t.palette(1) == tsvt.color_default_palette()[1]
+    assert t.palette(200) == tsvt.color_default_palette()[200]
+}
+
+test "Terminal: resize less cols with wide char then print" {
+    let t = terminal(3, 3)
+    feed(mut t, "x\u{1f600}")
+    t.resize(2, 3)
+    feed(mut t, "\x1b[1;2H\u{1f600}")
+    assert plain_string(t) == "x\n\u{1f600}"
+}
+
+test "Terminal: resize less cols without reflow cutting wide char tail" {
+    let t = terminal(3, 1)
+    feed(mut t, "a\u{4e00}\x1b[?7l")
+    t.resize(2, 1)
+    assert codepoints(t, active_at(t, 1, 0)).len() == 0
+}
+
+test "Terminal: resize with left and right margin set" {
+    let t = terminal(70, 23)
+    feed(mut t, "\x1b[?69h0\x1b[?40h")
+    t.resize(70, 23)
+    feed(mut t, "\x1b[2;s\x1b[1850b\x1b[?40l")
+    t.resize(70, 23)
+    assert t.cols() == 70 && t.rows() == 23
+}
+
+test "Terminal: resize prompt redraw clears prompts that reflow splits or joins" {
+    let two_line = "out\r\n\x1b]133;A;cl=line\x07LLLLLLLLLLLLLLLLLLLR\r\n\x1b]133;P;k=s\x07> \x1b]133;B\x07ls"
+    let one_line = "out\r\n\x1b]133;A;cl=line\x07user@host ~/d $$ \x1b]133;B\x07echo"
+    let bash = "out\r\n\x1b]133;A;redraw=last;cl=line\x07first\r\n\x1b]133;P;k=s\x07abcdefghij"
+    let bash_wrapped = "out\r\n\x1b]133;A;redraw=last;cl=line\x07first\r\n\x1b]133;P;k=s\x07abcdefghijklmno"
+    let bash_after_cr = "0123456789abcdef\r\x1b[K\x1b]133;A;redraw=last;cl=line\x07$$ ls"
+    let bash_over_output = "0123456789abcdef\x1b[H\x1b]133;A;redraw=last;cl=line\x07$$ ls"
+    let bash_after_full_row = "\x1b]133;A;redraw=last;cl=line\x07$$ \x1b]133;B\x07: xxxxxxxx \r\x1b[A\x1b[C\x1b[C\r\n\r\x1b]133;A;redraw=last;cl=line\x07$$ "
+    check_term3_prompt_case(two_line, 20, 15, "out\nLLLLLLLLLLLLLLL\nLLLLR\n> ls", 4, 3)
+    check_term3_prompt_case(two_line, 20, 25, "out\nLLLLLLLLLLLLLLLLLLLR\n> ls", 4, 2)
+    check_term3_prompt_case(one_line, 30, 8, "out\nuser@hos\nt ~/d $$ \necho", 4, 3)
+    check_term3_prompt_case(one_line, 30, 40, "out\nuser@host ~/d $$ echo", 20, 1)
+    check_term3_prompt_case(bash, 12, 6, "out\nfirst", 5, 2)
+    check_term3_prompt_case(bash_wrapped, 12, 11, "out\nfirst", 3, 3)
+    check_term3_prompt_case(bash_wrapped, 12, 20, "out\nfirst", 3, 3)
+    check_term3_prompt_case(bash_wrapped, 12, 6, "out\nfirst", 3, 3)
+    check_term3_prompt_case(bash_wrapped, 6, 20, "out\nfirst", 3, 4)
+    check_term3_prompt_case(bash_after_cr, 12, 20, "0123456789ab", 4, 1)
+    check_term3_prompt_case(bash_over_output, 12, 20, "\ncdef", 4, 0)
+    check_term3_prompt_case(bash_after_full_row, 12, 20, "$$ : xxxxxxxx", 2, 1)
+}
+
+test "Terminal: resize prompt redraw keeps the previous prompt when reflow joins rows" {
+    let t = terminal(10, 8)
+    feed(mut t, "out\r\n\x1b]133;A;cl=line\x07P1-abcdefghijk$$ \x1b]133;B\x07\r\n\x1b]133;D;0\x07\x1b]133;A;cl=line\x07P2-abcdefghijk$$ \x1b]133;B\x07ls")
+    t.resize(30, 8)
+    assert plain_string(t) == "out\nP1-abcdefghijk$$ \nP2-abcdefghijk$$ ls"
+    assert (t.row_flags(0) & tsvt.ROW_PROMPT_MASK) == 0
+    assert (t.row_flags(1) & tsvt.ROW_PROMPT_MASK) == tsvt.ROW_PROMPT
+    assert (t.row_flags(2) & tsvt.ROW_PROMPT_MASK) == tsvt.ROW_PROMPT
+}
+
+test "Terminal: resize reflow doesn't join a prompt onto the row above" {
+    let t = terminal(12, 5)
+    feed(mut t, "0123456789abcdef\r\x1b[K\x1b]133;A;redraw=0\x07$$ \x1b]133;B\x07ls")
+    t.resize(20, 5)
+    assert plain_string(t) == "0123456789ab\n$$ ls"
+}
+
+test "Terminal: OSC133A at x=0 ends a wide char wrap above it" {
+    let t = terminal(12, 5)
+    feed(mut t, "0123456789a\u{4e2d}\r\x1b]133;A\x07")
+    assert (t.row_flags(0) & tsvt.ROW_WRAP) == 0
+    assert (t.row_flags(1) & tsvt.ROW_CONTINUED) == 0
+    assert width_at(t, active_at(t, 11, 0)) == 0
+}
+
+test "Terminal: OSC133P at x=0 keeps a wrapped prompt's wrap" {
+    let t = terminal(12, 5)
+    feed(mut t, "\x1b]133;A;redraw=0\x070123456789abcdef\r\x1b]133;P;k=i\x07cdef")
+    t.resize(20, 5)
+    assert plain_string(t) == "0123456789abcdef"
+}
+
+test "Terminal: resize prompt redraw doesn't pile up prompts when zsh redraws" {
+    let t = terminal(80, 10)
+    let cols_list = [80u64, 60, 80, 60, 80, 100, 80, 40, 80]
+    let kept = [1u64, 2, 2, 3, 3, 3, 4, 5, 5]
+    let rows = [2u64, 3, 3, 4, 4, 4, 5, 9, 6]
+    for i in 0..9 {
+        let cols = cols_list[i]
+        if i > 0 { t.resize(cols, 10) }
+        if i == 0 { feed(mut t, "out\r\n") } else { feed(mut t, "\r\r\x1b[A\x1b[J") }
+        feed(mut t, "\x1b]133;A;cl=line\x07LEFT")
+        feed(mut t, " ".repeat(cols - 9))
+        feed(mut t, "RIGHT\r\n\x1b]133;P;k=s\x07> \x1b]133;B\x07ls")
+        let str = plain_string(t)
+        assert term3_count(str, "out") == 1
+        assert term3_count(str, "LEFT") == kept[i]
+        assert t.cursor().y == rows[i]
+    }
+}
+
+test "Terminal: resize with wraparound off" {
+    let t = terminal(4, 2)
+    feed(mut t, "\x1b[?7l0123")
+    t.resize(2, 2)
+    assert plain_string(t) == "01"
+}
+
+test "Terminal: resize with wraparound on" {
+    let t = terminal(4, 2)
+    feed(mut t, "\x1b[?7h0123")
+    t.resize(2, 2)
+    assert plain_string(t) == "01\n23"
+}
+
+test "Terminal: resize with high unique style per cell" {
+    let t = terminal(30, 30)
+    for y in 0..30 {
+        for x in 0..30 {
+            feed(mut t, "\x1b[${y + 1};${x + 1}")
+            feed(mut t, "H")
+            feed(mut t, "\x1b[48;2;$x;$y;0m")
+            feed(mut t, "x")
+        }
+    }
+    t.resize(60, 30)
+    assert plain_string(t) == filled_rows(times("x", 30), 30)
+}
+
+test "Terminal: resize with high unique style per cell with wrapping" {
+    let t = terminal(30, 30)
+    for i in 0..900 {
+        let r = i / 256
+        let g = i % 256
+        feed(mut t, "\x1b[48;2;$r;$g;0m")
+        feed(mut t, "x")
+    }
+    t.resize(60, 30)
+    assert plain_string(t) == filled_rows(times("x", 60), 15)
+}
+
+test "Terminal: resize with reflow and saved cursor" {
+    let t = terminal(2, 3)
+    feed(mut t, "1A2B\x1b[2;2H")
+    assert codepoints(t, active_at(t, t.cursor().x, t.cursor().y)) == [66]
+    assert plain_string(t) == "1A\n2B"
+    feed(mut t, "\x1b7")
+    t.resize(5, 3)
+    feed(mut t, "\x1b8")
+    assert plain_string(t) == "1A2B"
+    assert codepoints(t, active_at(t, t.cursor().x, t.cursor().y)) == [66]
+}
+
+test "Terminal: resize with reflow and saved cursor pending wrap" {
+    let t = terminal(2, 3)
+    feed(mut t, "1A2B")
+    assert codepoints(t, active_at(t, t.cursor().x, t.cursor().y)) == [66]
+    assert plain_string(t) == "1A\n2B"
+    feed(mut t, "\x1b7")
+    t.resize(5, 3)
+    feed(mut t, "\x1b8")
+    assert plain_string(t) == "1A2B"
+    feed(mut t, "X")
+    assert plain_string(t) == "1A2BX"
+}
+
+test "Terminal: saved cursor survives repeated widening" {
+    let t = terminal(4, 5)
+    print(mut t, "abc\nAAA|")
+    feed(mut t, "\x1b7")
+    t.resize(5, 5)
+    t.resize(6, 5)
+    feed(mut t, "\x1b8X")
+    assert plain_string(t) == "abc\nAAA|X"
+}
+
+test "Terminal: resize pending wrap live and saved cursors" {
+    for (text, cols, pending, expected) in [("ABCD", 6u64, false, "ABCDX"), ("ABCD", 3u64, false, "ABC\nDX"), ("ABCD", 2u64, true, "AB\nCD\nX"), ("ABCD", 4u64, true, "ABCD\nX"), ("ABCDEFGH", 6u64, false, "ABCDEF\nGHX"), ("AB\u{754c}", 6u64, false, "AB\u{754c}X"), ("ABC", 6u64, false, "ABCX")] {
+        for restore in [false, true] {
+            let t = terminal(4, 5)
+            print(mut t, text)
+            if restore { feed(mut t, "\x1b7") }
+            t.resize(cols, 6)
+            if restore { feed(mut t, "\x1b8") }
+            assert t.cursor().pending_wrap == pending
+            feed(mut t, "X")
+            assert plain_string(t) == expected
+        }
+    }
+}
+
+test "Terminal: DECCOLM without DEC mode 40" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?3h")
+    assert events(mut t).len() == 0
+    assert t.cols() == 5 && t.rows() == 5
+    assert !t.has_mode(tsvt.MODE_132_COLUMNS)
+}
+
+test "Terminal: DECCOLM requests a resize without changing the grid" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?40h\x1b[?3h")
+    let first = events(mut t)
+    assert first.len() == 1 && term3_request(first[0]) == "132 x 0"
+    assert t.has_mode(tsvt.MODE_132_COLUMNS)
+    feed(mut t, "\x1b[?3l")
+    let second = events(mut t)
+    assert second.len() == 1 && term3_request(second[0]) == "80 x 0"
+    assert !t.has_mode(tsvt.MODE_132_COLUMNS)
+    assert t.cols() == 5 && t.rows() == 5
+}
+
+test "Terminal: DECCOLM resets pending wrap" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABCDE")
+    assert t.cursor().pending_wrap
+    feed(mut t, "\x1b[?40h\x1b[?3l")
+    assert !t.cursor().pending_wrap
+}
+
+test "Terminal: DECCOLM erases protected cells" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1bVABC\x1b[?40h\x1b[?3h")
+    assert plain_string(t) == ""
+}
+
+test "Terminal: DECCOLM preserves SGR bg" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[48;2;255;0;0m\x1b[?40h\x1b[?3l")
+    assert term3_bg(t, 0, 0) == (tsvt.COLOR_RGB | 0xFF0000)
+}
+
+test "Terminal: DECCOLM resets scroll region" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?69h\x1b[2;3r\x1b[3;4s\x1b[?6h\x1b[1;1H\x1b[?40h\x1b[?3l")
+    assert t.has_mode(tsvt.MODE_SIDE_MARGINS)
+    assert t.cursor().x == 0 && t.cursor().y == 0
+    feed(mut t, "ABCDE")
+    assert plain_string(t) == "ABCDE"
+    feed(mut t, "\x1b[1;1H\x1b[2K")
+    feed(mut t, "A\x1b[5;1H\n")
+    assert plain_string(t) == ""
+}
+
+test "Terminal: mode 47 alt screen plain" {
+    let t = terminal(5, 5)
+    feed(mut t, "1A\x1b[?47h")
+    assert t.is_alternate()
+    assert plain_string(t) == ""
+    feed(mut t, "2B")
+    assert plain_string(t) == "  2B"
+    feed(mut t, "\x1b[?47l")
+    assert !t.is_alternate()
+    assert plain_string(t) == "1A"
+    feed(mut t, "\x1b[?47h")
+    assert t.is_alternate()
+    assert plain_string(t) == "  2B"
+}
+
+test "Terminal: mode 47 copies cursor both directions" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[38;2;255;0;127m\x1b[?47h")
+    assert t.is_alternate()
+    assert t.cursor().style != tsvt.Style {}
+    feed(mut t, "\x1b[38;2;0;255;0m\x1b[?47l")
+    assert !t.is_alternate()
+    assert t.cursor().style != tsvt.Style {}
+}
+
+test "Terminal: mode 1047 alt screen plain" {
+    let t = terminal(5, 5)
+    feed(mut t, "1A\x1b[?1047h")
+    assert t.is_alternate()
+    assert plain_string(t) == ""
+    feed(mut t, "2B")
+    assert plain_string(t) == "  2B"
+    feed(mut t, "\x1b[?1047l")
+    assert !t.is_alternate()
+    assert plain_string(t) == "1A"
+    feed(mut t, "\x1b[?1047h")
+    assert t.is_alternate()
+    assert plain_string(t) == ""
+}
+
+test "Terminal: mode 1047 copies cursor both directions" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[38;2;255;0;127m\x1b[?1047h")
+    assert t.is_alternate()
+    assert t.cursor().style != tsvt.Style {}
+    feed(mut t, "\x1b[38;2;0;255;0m\x1b[?1047l")
+    assert !t.is_alternate()
+    assert t.cursor().style != tsvt.Style {}
+}
+
+test "Terminal: mode 1049 alt screen plain" {
+    let t = terminal(5, 5)
+    feed(mut t, "1A\x1b[?1049h")
+    assert t.is_alternate()
+    assert plain_string(t) == ""
+    feed(mut t, "2B")
+    assert plain_string(t) == "  2B"
+    feed(mut t, "\x1b[?1049l")
+    assert !t.is_alternate()
+    assert plain_string(t) == "1A"
+    feed(mut t, "C")
+    assert plain_string(t) == "1AC"
+    feed(mut t, "\x1b[?1049h")
+    assert t.is_alternate()
+    assert plain_string(t) == ""
+}
+
+test "Terminal: mode 1049 erases alt screen without stale alt pen" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?1049h\x1b[48;2;0;0;0m\x1b[?1049l\x1b[?1049h")
+    assert t.is_alternate()
+    for y in 0..5 {
+        for x in 0..5 { assert term3_bg(t, x, y) == tsvt.COLOR_NONE }
+    }
+    assert plain_string(t) == ""
+    assert t.cursor().style == tsvt.Style {}
+}
+
+test "Terminal: mode 1049 erases alt screen with primary bg" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?1049h\x1b[48;2;255;0;0m\x1b[?1049l\x1b[48;2;0;0;255m\x1b[?1049h")
+    for y in 0..5 {
+        for x in 0..5 { assert term3_bg(t, x, y) == (tsvt.COLOR_RGB | 0x0000FF) }
+    }
+}
+
+test "Terminal: mode 1049 enter resets pending wrap" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABCDE")
+    assert t.cursor().pending_wrap
+    feed(mut t, "\x1b[?1049h")
+    assert !t.cursor().pending_wrap
+    feed(mut t, "\x1b[?1049l")
+    assert t.cursor().pending_wrap
+}
+
+test "Terminal: mode 1047 and 1049 erase protected cells" {
+    for seq in ["\x1b[?1047", "\x1b[?1049"] {
+        let t = terminal(5, 5)
+        feed(mut t, seq)
+        feed(mut t, "h\x1bVABC")
+        feed(mut t, seq)
+        feed(mut t, "l")
+        feed(mut t, seq)
+        feed(mut t, "h")
+        assert plain_string(t) == ""
+    }
+}
+
+test "Terminal: mode 1049 erases again when already on the alt screen" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?1049hABC\x1b[?1049h")
+    assert plain_string(t) == ""
+}
+
+test "Terminal: deleteLines wide char at right margin with full clear" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[10;39H\u{4e2d}\x1b[?69h\x1b[5;39s\x1b[24S")
+    assert plain_string(t) == ""
+}
+
+test "Terminal: glyph APC stores session glossary entries" {
+    let t = terminal(80, 24)
+    let before = t.glyphs_revision()
+    feed(mut t, "\x1b_25a1;r;cp=e0a0;AAAAAAAAAAAAAA==\x1b\\")
+    assert replies(mut t) == "\x1b_25a1;r;cp=e0a0;status=0\x1b\\"
+    assert t.glyphs_revision() != before
+    assert term3_has_glyph(t, 0xE0A0)
+    feed(mut t, "\x1b_25a1;q;cp=e0a0\x1b\\")
+    assert replies(mut t) == "\x1b_25a1;q;cp=e0a0;status=glossary\x1b\\"
+    feed(mut t, "\x1bc")
+    assert !term3_has_glyph(t, 0xE0A0)
+}
+
+test "Terminal: scroll region linefeed recycled row has default metadata" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b]133;A\x07\x1b]133;B\x07AAAAAAAAAAAA\x1b]133;C\x07")
+    assert (t.row_flags(1) & (tsvt.ROW_WRAP | tsvt.ROW_CONTINUED | tsvt.ROW_PROMPT_MASK)) == (tsvt.ROW_WRAP | tsvt.ROW_CONTINUED | tsvt.ROW_PROMPT_CONT)
+    feed(mut t, "\x1b[2;4r\x1b[4;1H\n")
+    assert (t.row_flags(3) & (tsvt.ROW_WRAP | tsvt.ROW_CONTINUED | tsvt.ROW_PROMPT_MASK)) == 0
+}
+
+test "Terminal: alt screen scroll up recycled row has default metadata" {
+    let t = terminal(5, 3)
+    feed(mut t, "\x1b[?1049hAAAAAAA\x1b[1;1H\x1b]133;A\x07\x1b[1S")
+    assert (t.row_flags(2) & (tsvt.ROW_WRAP | tsvt.ROW_CONTINUED | tsvt.ROW_PROMPT_MASK)) == 0
+}
+
+test "Terminal: insertLines count over region blanks row metadata" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b]133;A\x07\x1b]133;B\x07AAAAAAAAAAAA\x1b[2;1H")
+    assert (t.row_flags(1) & (tsvt.ROW_WRAP | tsvt.ROW_CONTINUED | tsvt.ROW_PROMPT_MASK)) == (tsvt.ROW_WRAP | tsvt.ROW_CONTINUED | tsvt.ROW_PROMPT_CONT)
+    feed(mut t, "\x1b[10L")
+    for y in 1..5 {
+        assert (t.row_flags(y) & (tsvt.ROW_WRAP | tsvt.ROW_CONTINUED | tsvt.ROW_PROMPT_MASK)) == 0
+    }
+}
+
+test "Terminal: deleteLines count over region blanks row metadata" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b]133;A\x07\x1b]133;B\x07AAAAAAAAAAAA\x1b[2;1H")
+    assert (t.row_flags(1) & (tsvt.ROW_WRAP | tsvt.ROW_CONTINUED | tsvt.ROW_PROMPT_MASK)) == (tsvt.ROW_WRAP | tsvt.ROW_CONTINUED | tsvt.ROW_PROMPT_CONT)
+    feed(mut t, "\x1b[10M")
+    for y in 1..5 {
+        assert (t.row_flags(y) & (tsvt.ROW_WRAP | tsvt.ROW_CONTINUED | tsvt.ROW_PROMPT_MASK)) == 0
+    }
+}
+
+test "Terminal: deleteLines blank row does not retain semantic prompt" {
+    let t = terminal(5, 3)
+    feed(mut t, "\x1b]133;A\x07$$\x1b[1;1H")
+    assert (t.row_flags(0) & tsvt.ROW_PROMPT_MASK) == tsvt.ROW_PROMPT
+    feed(mut t, "\x1b[M")
+    assert (t.row_flags(2) & (tsvt.ROW_WRAP | tsvt.ROW_CONTINUED | tsvt.ROW_PROMPT_MASK)) == 0
+}
+
+test "Terminal: insertLines across the screen marks every shifted row and shows the new text" {
+    let t = terminal_with(10, 5, 100)
+    print(mut t, "1AAAA\n2BBBB\n3CCCC\n4DDDD\n5EEEE")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[1;1H\x1b[L")
+    assert plain_string(t) == "\n1AAAA\n2BBBB\n3CCCC\n4DDDD"
+    for y in 0..5 {
+        assert term3_dirty(mut t, mut frame, y)
+    }
+}
+
+test "Terminal: insertLines and deleteLines in margins keep semantic prompt" {
+    let cases = [("\x1b[L", "\x1b[3;10s", 3u64, 3u64), ("\x1b[L", "\x1b[1;8s", 2u64, 3u64), ("\x1b[M", "\x1b[3;10s", 2u64, 2u64), ("\x1b[M", "\x1b[1;8s", 3u64, 2u64)]
+    for (seq, margins, prompt_y, check_y) in cases {
+        let t = terminal(10, 5)
+        let row = prompt_y + 1
+        feed(mut t, "\x1b[$row;1H\x1b]133;A\x07$$ \x1b]133;C\x07")
+        feed(mut t, "\x1b[?69h")
+        feed(mut t, margins)
+        feed(mut t, "\x1b[3;3H")
+        feed(mut t, seq)
+        assert (t.cell(0, check_y) & tsvt.CELL_SEMANTIC) == tsvt.SEMANTIC_PROMPT
+        assert (t.row_flags(check_y) & tsvt.ROW_PROMPT_MASK) == tsvt.ROW_PROMPT
+    }
+}
+
+test "Terminal: insertLines in margins keeps kitty placeholder flag" {
+    let t = terminal(10, 5)
+    feed(mut t, "\x1b[4;1H\x1b[38;5;1m\u{10EEEE}\x1b[m")
+    feed(mut t, "\x1b[?69h\x1b[3;10s\x1b[3;3H\x1b[L")
+    assert codepoints(t, active_at(t, 0, 3)) == [0x10EEEE]
+    assert (t.row_flags(3) & tsvt.ROW_PLACEHOLDER) != 0
+    feed(mut t, "\x1b[1;4s\x1b[4;1H\x1b[L")
+    assert codepoints(t, active_at(t, 0, 4)) == [0x10EEEE]
+    assert (t.row_flags(4) & tsvt.ROW_PLACEHOLDER) != 0
+}
+
+test "Terminal: eraseDisplay complete ignores stale prompt on recycled row" {
+    let t = terminal(10, 3)
+    feed(mut t, "hello\x1b[2;1H\x1b]133;A\x07\x1b[2;3r\x1b[3;1H\x1b[S\x1b[r\x1b[2J")
+    assert t.scrollback_rows() == 0
+}
+
+test "Terminal: eraseDisplay complete at prompt not on last row scrolls" {
+    let t = terminal(10, 15)
+    feed(mut t, "x\r\nx\r\nx\r\nx\r\nx\r\nx\r\nx\r\nx\r\nx\r\nx\r\n")
+    feed(mut t, "\x1b]133;A\x07$$ \x1b]133;B\x07\x1b[1;1H\x1b[2J")
+    assert t.scrollback_rows() > 0
+}
+
+test "Terminal: eraseDisplay complete while a command runs does not scroll" {
+    let t = terminal(10, 15)
+    feed(mut t, "x\r\nx\r\nx\r\nx\r\nx\r\nx\r\nx\r\nx\r\nx\r\nx\r\n")
+    feed(mut t, "\x1b]133;A\x07$$ \x1b]133;B\x07clear\r\n\x1b]133;C\x07")
+    feed(mut t, "\x1b[3J\x1b[1;1H\x1b[2J")
+    assert t.scrollback_rows() == 0
+    assert plain_string(t) == ""
+}
+
+test "Terminal: eraseDisplay complete at input-only prompt scrolls" {
+    let t = terminal(10, 15)
+    feed(mut t, "x\r\nx\r\nx\r\nx\r\nx\r\nx\r\nx\r\nx\r\nx\r\nx\r\n")
+    feed(mut t, "\x1b]133;B\x07echo hi\r\nmore\x1b[1;1H\x1b[2J")
+    assert t.scrollback_rows() > 0
+}
+
+test "Terminal: eraseDisplay complete at input prompt copied from alt screen scrolls" {
+    let t = terminal(10, 15)
+    feed(mut t, "x\r\nx\r\nx\r\nx\r\nx\r\nx\r\nx\r\nx\r\nx\r\nx\r\n")
+    feed(mut t, "\x1b[?1047h\x1b]133;B\x07\x1b[?1047l")
+    feed(mut t, "echo hi\r\nmore\x1b[1;1H\x1b[2J")
+    assert t.scrollback_rows() > 0
+}
+
+test "Terminal: insertLines preserves wrap of rows shifted together" {
+    let t = terminal(3, 4)
+    feed(mut t, "ABCDE\x1b[1;3r\x1b[1;1H\x1b[L")
+    assert plain_string_unwrapped(t) == "\nABCDE"
+}
+
+test "Terminal: deleteLines preserves wrap of rows shifted together" {
+    let t = terminal(3, 4)
+    feed(mut t, "1\r\nABCDE\x1b[1;3r\x1b[1;1H\x1b[M")
+    assert plain_string_unwrapped(t) == "ABCDE"
+}
+
+test "Terminal: insertLines and deleteLines soft wrap state" {
+    let fill = "\x1b[HaaaaaaaaaaAAA\r\nbbbbbbbbbbBBB\r\nccccccccccCCC\r\ndddddddddd DDD"
+    let cases = [
+        ("", "wcwcwcwc"),
+        ("\x1b[3;1H\x1b[L", "wc.wcwc."),
+        ("\x1b[3;1H\x1b[3L", "wc...wc."),
+        ("\x1b[3;1H\x1b[99L", "wc......"),
+        ("\x1b[3;1H\x1b[2M", "wcwcwc.."),
+        ("\x1b[3;1H\x1b[99M", "wc......"),
+        ("\x1b[2;1H\x1b[L", "...wcwc."),
+        ("\x1b[3;6r\x1b[4;1H\x1b[L", "wc....wc"),
+        ("\x1b[3;1H\x1b[M", "wc.wcwc."),
+        ("\x1b[2;1H\x1b[M", ".wcwcwc."),
+        ("\x1b[4;1H\x1b[2M", "wc..wc.."),
+        ("\x1b[3;6r\x1b[4;1H\x1b[M", "wc.wc.wc"),
+        ("\x1b[3;6r\x1b[3;1H\x1b[L", "wc.wc.wc"),
+        ("\x1b[3;6r\x1b[3;1H\x1b[M", "wc.wc.wc"),
+        ("\x1b[2;5r\x1b[2;1H\x1b[L", "...wc.wc"),
+        ("\x1b[2;5r\x1b[2;1H\x1b[M", ".wc...wc"),
+        ("\x1b[2;5r\x1b[S", ".wc...wc"),
+        ("\x1b[2;5r\x1b[T", "...wc.wc"),
+        ("\x1b[2;5r\x1b[2;1H\x1bM", "...wc.wc"),
+        ("\x1b[?69h\x1b[3;8s\x1b[3;3H\x1b[L", "wcwcwcwc"),
+        ("\x1b[?69h\x1b[3;8s\x1b[3;3H\x1b[M", "wcwcwcwc"),
+    ]
+    for (ops, expected) in cases {
+        let t = terminal(10, 8)
+        feed(mut t, fill)
+        feed(mut t, ops)
+        let r0 = term3_wrap_char(t, 0)
+        let r1 = term3_wrap_char(t, 1)
+        let r2 = term3_wrap_char(t, 2)
+        let r3 = term3_wrap_char(t, 3)
+        let r4 = term3_wrap_char(t, 4)
+        let r5 = term3_wrap_char(t, 5)
+        let r6 = term3_wrap_char(t, 6)
+        let r7 = term3_wrap_char(t, 7)
+        let got = "$r0$r1$r2$r3$r4$r5$r6$r7"
+        assert got == expected
+    }
+}
+
+test "Terminal: insertLines and deleteLines clear a spacer head with its wrap" {
+    for op in ["\x1b[L", "\x1b[M"] {
+        let t = terminal(5, 4)
+        feed(mut t, "AAAA\u{1F600}B")
+        assert (t.row_flags(0) & tsvt.ROW_WRAP) != 0
+        assert width_at(t, active_at(t, 4, 0)) == tsvt.WIDTH_HEAD
+        feed(mut t, "\x1b[2;1H")
+        feed(mut t, op)
+        assert (t.row_flags(0) & tsvt.ROW_WRAP) == 0
+        assert width_at(t, active_at(t, 4, 0)) == 0
+    }
+}
+
+test "Terminal: insertLines and deleteLines keep soft wraps when the rows shift" {
+    let t = terminal(5, 7)
+    feed(mut t, "\x1b[2;1HaaaaaAA\r\nbbbbbBB\r\ncccccCC\x1b[2;1H\x1b[L")
+    assert plain_string_unwrapped(t) == "\n\naaaaaAA\nbbbbbBB\nccccc"
+    let got = term3_wrap_seven(t)
+    assert got == "..wcwc."
+    feed(mut t, "\x1b[2;1H\x1b[M")
+    let got2 = term3_wrap_seven(t)
+    assert got2 == ".wcwc.."
+}
+
+test "Terminal: row shift into a page with a full hyperlink set" {
+    for (seq, dst) in [("\x1b[1;1H\x1b[M", 1u64), ("\x1b[2;24r\x1b[24;1H\n", 1u64), ("\x1b[S", 1u64), ("\x1b[1;1H\x1b[L", 3u64), ("\x1b[1;2r\x1b[2;1H\n", 2u64)] {
+        let t = terminal(80, 24)
+        feed(mut t, "\x1b[3;1H")
+        for x in 0..80 { feed(mut t, "\x1b]8;;http://new/$x\x1b\\n") }
+        feed(mut t, "\x1b]8;;\x1b\\\x1b[1m")
+        let links = term3_link_cells(t)
+        assert links == 80
+        feed(mut t, seq)
+        assert t.cursor().style.attrs & tsvt.ATTR_BOLD != 0
+        for x in 0..80 {
+            let at = active_at(t, x, dst)
+            assert codepoints(t, at) == [110]
+            let uri = if t.link(style_at(t, at).link) is .Some(link) { std.text.from_utf8_lossy(link.uri.view_of()) } else { "" }
+            assert uri == "http://new/$x"
+        }
+        assert term3_link_cells(t) == links
+    }
+}
+
+test "Terminal: reflow after a hyperlink capacity step that adds no room" {
+    let t = terminal_with(80, 24, 100000)
+    for i in 0..1663 {
+        feed(mut t, "\x1b]8;;https://e/$i\x07a\x1b]8;;\x07")
+        if i == 50 { for k in 0..80 { feed(mut t, "\r\n") } }
+    }
+    for i in 1663..1763 { feed(mut t, "\x1b]8;;https://e/$i\x07a\x1b]8;;\x07") }
+    t.resize(1, 24)
+    assert term3_link_cells(t) == 1763
+}
+
+/// The click mode that a terminal of 10 by 5 has after `seq`.
+priv fn prompt_click_after(seq: str) -> tsvt.PromptClick {
+    let t = terminal(10, 5)
+    feed(mut t, seq)
+    t.prompt_click()
+}
+
+test "Terminal: OSC133A click_events=1 sets click to click_events" {
+    assert prompt_click_after("\x1b]133;A;click_events=1\x07") == tsvt.PromptClick.Events(tsvt.PromptClickEvents.Absolute)
+}
+
+test "Terminal: OSC133A click_events=2 sets click to click_events (relative)" {
+    assert prompt_click_after("") == tsvt.PromptClick.Off
+    assert prompt_click_after("\x1b]133;A;click_events=2\x07") == tsvt.PromptClick.Events(tsvt.PromptClickEvents.Relative)
+}
+
+test "Terminal: OSC133A click_events=0 does not set click_events" {
+    assert prompt_click_after("\x1b]133;A;click_events=0\x07") == tsvt.PromptClick.Off
+}
+
+test "Terminal: OSC133A cl option sets click to cl value" {
+    assert prompt_click_after("\x1b]133;A;cl=m\x07") == tsvt.PromptClick.Keys(tsvt.PromptClickKeys.Multiple)
+}
+
+test "Terminal: OSC133A cl=line sets click to line" {
+    assert prompt_click_after("\x1b]133;A;cl=line\x07") == tsvt.PromptClick.Keys(tsvt.PromptClickKeys.Line)
+}
+
+test "Terminal: OSC133A click_events=1 takes priority over cl" {
+    assert prompt_click_after("\x1b]133;A;click_events=1;cl=m\x07") == tsvt.PromptClick.Events(tsvt.PromptClickEvents.Absolute)
+}
+
+test "Terminal: OSC133A click_events=0 falls back to cl" {
+    assert prompt_click_after("\x1b]133;A;click_events=0;cl=v\x07") == tsvt.PromptClick.Keys(tsvt.PromptClickKeys.ConservativeVertical)
+}
+
+test "Terminal: OSC133A no click options leaves click as none" {
+    assert prompt_click_after("\x1b]133;A;aid=123\x07") == tsvt.PromptClick.Off
+}
+
+test "Terminal: cursorIsAtPrompt" {
+    let t = terminal(10, 3)
+    assert !t.cursor_at_prompt()
+    feed(mut t, "\x1b]133;A\x07")
+    assert t.cursor_at_prompt()
+    feed(mut t, "$ \x1b]133;B\x07")
+    assert t.cursor_at_prompt()
+    feed(mut t, "ls\x1b]133;C\x07")
+    assert t.cursor_at_prompt()
+    feed(mut t, "\n")
+    assert !t.cursor_at_prompt()
+    feed(mut t, "\n\x1b]133;A\x07")
+    assert t.cursor_at_prompt()
+}
+
+test "Terminal: cursorIsAtPrompt alternate screen" {
+    let t = terminal(3, 2)
+    assert !t.cursor_at_prompt()
+    feed(mut t, "\x1b]133;A\x07")
+    assert t.cursor_at_prompt()
+    feed(mut t, "\x1b[?1049h")
+    assert !t.cursor_at_prompt()
+    feed(mut t, "\x1b]133;A\x07")
+    assert !t.cursor_at_prompt()
+}

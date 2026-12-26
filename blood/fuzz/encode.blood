@@ -1,0 +1,165 @@
+/// Encoders for the streams of the fuzzer: base64, zlib streams of a repeated pattern (fixed Huffman
+/// codes, so the output is a small fraction of the data) and the checksums of the formats.
+namespace tsvt_fuzz
+
+priv const BASE64_ALPHABET: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+/// Standard base64 with padding.
+pub fn base64(data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < data.len() {
+        let n = std.num.min(3, data.len() - i)
+        let v: u64 = 0
+        for k in 0..3 {
+            let byte: u64 = if k < n { data[i + k].to_u64() } else { 0 }
+            v = v * 256 + byte
+        }
+        for k in 0..4 {
+            if k <= n {
+                out.push(BASE64_ALPHABET.byte((v >> (18 - 6 * k)) & 63))
+            } else {
+                out.push('=')
+            }
+        }
+        i += 3
+    }
+    out
+}
+
+/// Bits of a deflate stream, written least significant bit first.
+priv struct Bits {
+    out: Vec<u8>
+    acc: u64
+    n: u64
+}
+
+priv fn bits_put(mut w: Bits, value: u64, count: u64) {
+    for i in 0..count {
+        if (value >> i) & 1 == 1 { w.acc = w.acc | (1 << w.n) }
+        w.n += 1
+        if w.n == 8 {
+            w.out.push(w.acc.to_u8())
+            w.acc = 0
+            w.n = 0
+        }
+    }
+}
+
+/// A Huffman code, which is written most significant bit first.
+priv fn bits_code(mut w: Bits, code: u64, len: u64) {
+    let i = len
+    while i > 0 {
+        i -= 1
+        bits_put(mut w, (code >> i) & 1, 1)
+    }
+}
+
+/// A literal byte with the fixed code of RFC 1951, section 3.2.6.
+priv fn bits_literal(mut w: Bits, byte: u8) {
+    let b = byte.to_u64()
+    if b < 144 { bits_code(mut w, 0x30 + b, 8) } else { bits_code(mut w, 0x190 + b - 144, 9) }
+}
+
+/// Base lengths and extra bits of the length codes 257 to 285.
+priv const LENGTH_BASE: [u64; 29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+priv const LENGTH_EXTRA: [u64; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+/// Base distances and extra bits of the distance codes 0 to 29.
+priv const DIST_BASE: [u64; 30] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+priv const DIST_EXTRA: [u64; 30] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+
+/// A back reference of `len` bytes (3 to 258) at `dist` bytes back.
+priv fn bits_match(mut w: Bits, len: u64, dist: u64) {
+    let k: u64 = 0
+    while k + 1 < LENGTH_BASE.len() && LENGTH_BASE[k + 1] <= len { k += 1 }
+    let sym = 257 + k
+    if sym <= 279 { bits_code(mut w, sym - 256, 7) } else { bits_code(mut w, 0xC0 + sym - 280, 8) }
+    bits_put(mut w, len - LENGTH_BASE[k], LENGTH_EXTRA[k])
+    let d: u64 = 0
+    while d + 1 < DIST_BASE.len() && DIST_BASE[d + 1] <= dist { d += 1 }
+    bits_code(mut w, d, 5)
+    bits_put(mut w, dist - DIST_BASE[d], DIST_EXTRA[d])
+}
+
+/// A zlib stream of `total` bytes that repeat `pattern` (one to four bytes). The data is never
+/// built; the stream is a literal header and back references of the pattern's length.
+pub fn zlib_repeat(pattern: [u8], total: u64) -> Vec<u8> {
+    let w = Bits { out: [], acc: 0, n: 0 }
+    w.out.push(0x78)
+    w.out.push(0x01)
+    bits_put(mut w, 1, 1)
+    bits_put(mut w, 1, 2)
+    let len = pattern.len()
+    let lits = std.num.min(len, total)
+    for i in 0..lits { bits_literal(mut w, pattern[i]) }
+    let rest = total - lits
+    while rest >= 258 {
+        bits_match(mut w, 258, len)
+        rest -= 258
+    }
+    if rest >= 3 {
+        bits_match(mut w, rest, len)
+        rest = 0
+    }
+    while rest > 0 {
+        bits_literal(mut w, pattern[(total - rest) % len])
+        rest -= 1
+    }
+    bits_code(mut w, 0, 7)
+    if w.n != 0 { w.out.push(w.acc.to_u8()) }
+    let a: u64 = 1
+    let b: u64 = 0
+    for i in 0..total {
+        a = (a + pattern[i % len].to_u64()) % 65521
+        b = (b + a) % 65521
+    }
+    let sum = (b << 16) | a
+    for k in 0..4 { w.out.push(((sum >> (24 - 8 * k)) & 255).to_u8()) }
+    w.out
+}
+
+/// Adler-32 of the data, as zlib streams end with it.
+pub fn adler32(data: [u8]) -> u64 {
+    let a: u64 = 1
+    let b: u64 = 0
+    for byte in data {
+        a = (a + byte.to_u64()) % 65521
+        b = (b + a) % 65521
+    }
+    (b << 16) | a
+}
+
+/// A zlib stream of `data` in stored blocks, which is not compressed.
+pub fn zlib_stored(data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push(0x78)
+    out.push(0x01)
+    let at: u64 = 0
+    let done = false
+    while !done {
+        let n = std.num.min(65535, data.len() - at)
+        done = at + n == data.len()
+        out.push(if done { 1 } else { 0 })
+        out.push((n & 255).to_u8())
+        out.push((n >> 8).to_u8())
+        out.push(((65535 - n) & 255).to_u8())
+        out.push(((65535 - n) >> 8).to_u8())
+        for i in at..(at + n) { out.push(data[i]) }
+        at += n
+    }
+    let sum = adler32(data)
+    for k in 0..4 { out.push(((sum >> (24 - 8 * k)) & 255).to_u8()) }
+    out
+}
+
+/// CRC-32 of the IEEE polynomial, as PNG chunks carry it.
+pub fn crc32(data: [u8]) -> u64 {
+    let crc: u64 = 0xFFFF_FFFF
+    for byte in data {
+        crc = crc ^ byte.to_u64()
+        for _ in 0..8 {
+            if crc & 1 == 1 { crc = (crc >> 1) ^ 0xEDB8_8320 } else { crc = crc >> 1 }
+        }
+    }
+    crc ^ 0xFFFF_FFFF
+}

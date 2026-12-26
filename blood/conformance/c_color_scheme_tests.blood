@@ -1,0 +1,16 @@
+/// Translated from Ghostty terminal/c/color_scheme.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "c/color_scheme: encode color scheme report dark" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[?2031h")
+    t.set_color_scheme(.Some(tsvt.ColorScheme.Dark))
+    assert replies(mut t) == "\x1b[?997;1n"
+}
+
+test "c/color_scheme: encode color scheme report light" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[?2031h")
+    t.set_color_scheme(.Some(tsvt.ColorScheme.Light))
+    assert replies(mut t) == "\x1b[?997;2n"
+}

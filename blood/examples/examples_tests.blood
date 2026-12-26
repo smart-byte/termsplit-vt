@@ -1,0 +1,73 @@
+namespace tsvt_examples.hello
+
+test "hello screen shows the two lines and the cursor" {
+    assert hello_screen() == "hello|world|5,1"
+}
+
+namespace tsvt_examples.streaming
+
+test "streaming report shows the changed rows with their styles" {
+    let want = "row 0: [bold fg1] \"red\"\nrow 0: [bold fg1] \"red\" [] \" and plain\"\nrow 1: [] \"été\"\n"
+    assert streaming_report() == want
+}
+
+namespace tsvt_examples.selection
+
+test "selection report finds, selects and copies" {
+    assert selection_report() == "matches: 2\nsecond match: 2,0 to 2,4\nword: alpha\nline: gamma delta\nhighlight: columns 0 to 10\n"
+}
+
+namespace tsvt_examples.snapshot
+
+test "snapshot restores the screen and the parser state" {
+    assert snapshot_report() == "one/twoX/ same=true"
+}
+
+test "the VT form builds the same rows in another terminal" {
+    assert handover_report() == "aps/> / same=true"
+}
+
+namespace tsvt_examples.pty_shell
+
+test "shell report shows the events and the reply" {
+    let want = "title build\ndirectory file:///work\nprompt start\nbell\nreply sent ESC[0n\nscreen: reply read/////\n"
+    provide { pty.PtySys, std.os.Libc } {
+        assert shell_report() == want
+    }
+}
+
+namespace tsvt_examples.damage
+
+test "damage frames draw every row first, then only the row that changed" {
+    assert damage_report() == "all\n0: one\n1: two\nrows\n1: dos\n"
+}
+
+namespace tsvt_examples.colors
+
+test "a program's OSC 11 changes the background and OSC 111 returns it to the embedder's color" {
+    assert color_report() == "set 9,9,9; program 1,2,3; replaced true; reset 9,9,9\n"
+}
+
+namespace tsvt_examples.images
+
+test "a transmitted and placed image has its size, pixels and a new revision" {
+    assert images_report() == "placements 1; size 1x1; pixels 255,0,0; changed true; animated false\n"
+}
+
+namespace tsvt_examples.input
+
+test "each encoder writes the bytes a program expects, with and without the modes that change them" {
+    assert input_report() == "ESC[A|ESCOA|^C|ls|ESC[200~lsESC[201~|ESC[I|ESC[<0;2;2M"
+}
+
+namespace tsvt_examples.first
+
+test "the first program puts the cursor after the second line" {
+    assert first_line() == "cursor at 5,1\n"
+}
+
+namespace tsvt_examples.resize
+
+test "a size request stops the write, and the rest is laid out for the new size" {
+    assert resize_report() == "size 41x2; resizes 2; reply ESC [8;2;40tESC [48;2;40;0;0tESC [48;2;41;0;0t; row 0: ab0123456789abcdefghijklmnopqrstuvwxyz"
+}

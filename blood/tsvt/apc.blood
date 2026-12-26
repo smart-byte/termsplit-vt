@@ -1,0 +1,59 @@
+/// APC payload identification and the most bytes worth collecting for each protocol.
+///
+/// The payload is the raw text between `ESC _` and the string terminator. Identification
+/// looks only at its prefix: a leading `G` selects Kitty graphics, and `25a1;` selects the
+/// Glyph Protocol. Anything else is not a command.
+namespace tsvt
+
+/// Protocol selected by an APC payload prefix.
+@derive(Copy, Eq, Show)
+priv enum ApcKind {
+    Kitty
+    Glyph
+    Unknown
+}
+
+/// Largest Kitty data section the Kitty parser accepts (65 MiB).
+priv const APC_KITTY_DATA_MAX_BYTES: u64 = 65 * 1024 * 1024
+
+/// Identifier that starts a Glyph Protocol payload, including its `;`.
+priv const APC_GLYPH_PREFIX: [u8; 5] = b"25a1;"
+
+/// Protocol and body offset of an APC payload.
+///
+/// The body starts after the Kitty `G` or the Glyph `25a1;`. Unknown payloads report offset
+/// 0. A payload that is a prefix of the Glyph identifier is reported as `Unknown`, because
+/// its protocol is not decided yet.
+priv fn apc_identify(payload: [u8]) -> (ApcKind, u64) {
+    if payload.len() > 0 && payload[0] == 'G' { return (ApcKind.Kitty, 1) }
+    if payload.len() >= APC_GLYPH_PREFIX.len() && payload[0..5].eq(APC_GLYPH_PREFIX) {
+        return (ApcKind.Glyph, 5)
+    }
+    (ApcKind.Unknown, 0)
+}
+
+/// Most payload bytes worth collecting, given the payload's leading bytes.
+///
+/// A Glyph payload may use up to 1 MiB after its identifier. A Kitty payload may use 65 MiB
+/// of data after its `G`. Collection stops at the limit. Commands past it are dropped, as
+/// the protocol parsers drop them.
+///
+/// While `head` is still a proper prefix of the Glyph identifier, the protocol is undecided
+/// and the Kitty limit, the larger of the two, is returned. Call again with more bytes once
+/// the protocol is known. Any other unidentified payload has limit 0.
+///
+/// The Kitty limit is approximate. Kitty control bytes count against it, while the Kitty
+/// parser bounds only the data section.
+priv fn apc_capture_limit(head: [u8]) -> u64 {
+    let (kind, _) = apc_identify(head)
+    match kind {
+        .Kitty => 1 + APC_KITTY_DATA_MAX_BYTES
+        .Glyph => 5 + GLYPH_REQUEST_MAX_BYTES
+        .Unknown => if apc_is_glyph_prefix_start(head) { 1 + APC_KITTY_DATA_MAX_BYTES } else { 0 }
+    }
+}
+
+priv fn apc_is_glyph_prefix_start(head: [u8]) -> bool {
+    if head.len() >= APC_GLYPH_PREFIX.len() { return false }
+    head.eq(APC_GLYPH_PREFIX[0..head.len()])
+}

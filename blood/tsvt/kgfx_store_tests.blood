@@ -1,0 +1,223 @@
+namespace tsvt
+
+priv fn kgfx_store_test_grid() -> KgfxGrid {
+    KgfxGrid { columns: 80u32, rows: 24u32, cell_width: 10u32, cell_height: 20u32, active_top: 0u64 }
+}
+
+priv fn kgfx_margins(top: u64, bottom: u64) -> KgfxGridRegion {
+    KgfxGridRegion { top, bottom, left: 0, right: 79 }
+}
+
+/// One image of 1x4 pixels shown over four rows, anchored at row 3.
+priv fn kgfx_tall_placement() -> KgfxState {
+    let st: KgfxState = KgfxState.new(1048576u64)
+    let ctx: KgfxContext = KgfxContext { cursor_column: 1u32, cursor_row: 3u64, columns: 80u32, rows: 24u32, cell_width: 10u32, cell_height: 20u32 }
+    let _ = kgfx_execute(mut st, b"a=t,i=5,f=24,s=1,v=4;AAAAAAAAAAAAAAAA", ctx)
+    let _ = kgfx_execute(mut st, b"a=p,i=5,c=2,r=4;", ctx)
+    st
+}
+
+test "placements inside the margins move with them and are clipped at the top" {
+    let st = kgfx_tall_placement()
+    kgfx_scroll_margins(mut st, kgfx_store_test_grid(), kgfx_margins(2, 10), -1, 0, true)
+    assert st.placements[0].row == 2
+    assert st.placements[0].rows == 4
+    kgfx_scroll_margins(mut st, kgfx_store_test_grid(), kgfx_margins(2, 10), -1, 0, true)
+    assert st.placements[0].row == 2
+    assert st.placements[0].rows == 3
+    assert st.placements[0].source_y == 1
+    assert st.placements[0].source_height == 3
+    kgfx_scroll_margins(mut st, kgfx_store_test_grid(), kgfx_margins(2, 10), -3, 0, true)
+    assert kgfx_placement_count(st) == 0u64
+}
+
+test "placements are clipped at the bottom margin" {
+    let st = kgfx_tall_placement()
+    kgfx_scroll_margins(mut st, kgfx_store_test_grid(), kgfx_margins(2, 7), 2, 0, true)
+    assert st.placements[0].row == 5
+    assert st.placements[0].rows == 3
+    assert st.placements[0].source_y == 0
+    assert st.placements[0].source_height == 3
+}
+
+test "clipping a placement that is scaled by its columns cuts as much of the image as disappears" {
+    // An image of 40x80 pixels in two columns of ten is 40 pixels high, which is two rows of 20. With an
+    // offset of 5 pixels it is three rows, and only 15 pixels of it are in the first.
+    for (delta, offset, source_y, source_height) in [(-1i64, "0", 40u32, 40u32), (1i64, "0", 0u32, 40u32), (-1i64, "5", 30u32, 50u32), (1i64, "5", 0u32, 70u32)] {
+        let st: KgfxState = KgfxState.new(1048576u64)
+        let zeros = std.bytes.Bytes.new()
+        zeros.push_str("a=t,i=1,f=24,s=40,v=80;")
+        for _ in 0..3200 { zeros.push_str("AAAA") }
+        let _ = kgfx_execute(mut st, zeros.view_of(), kgfx_test_ctx())
+        let _ = kgfx_execute(mut st, std.bytes.of_str("a=p,i=1,c=2,Y=$offset;"), KgfxContext { cursor_row: 2u64, ..kgfx_test_ctx() })
+        let rows = kgfx_grid_size(st.placements[0], 40u32, 80u32, kgfx_store_test_grid()).1
+        kgfx_scroll_margins(mut st, kgfx_store_test_grid(), kgfx_margins(2, 1 + rows.to_u64()), delta, 0, true)
+        let p = st.placements[0]
+        assert "${p.source_y} ${p.source_height}" == "$source_y $source_height"
+        assert p.row == (if delta < 0 { 2u64 } else { 3u64 }) && (delta > 0 || p.y_offset == 0)
+        assert kgfx_grid_size(p, 40u32, 80u32, kgfx_store_test_grid()).1 == rows - 1
+    }
+}
+
+test "clipping a placement with a number of rows keeps the scale of the image" {
+    // Four rows of 20 pixels, 5 of them empty, show 80 pixels. Without the size of a cell the rows count.
+    for (cell, source_y) in [(20u32, 16u32), (0u32, 20u32)] {
+        let st: KgfxState = KgfxState.new(1048576u64)
+        let grid = KgfxGrid { cell_height: cell, ..kgfx_store_test_grid() }
+        let zeros = std.bytes.Bytes.new()
+        zeros.push_str("a=t,i=1,f=24,s=40,v=80;")
+        for _ in 0..3200 { zeros.push_str("AAAA") }
+        let _ = kgfx_execute(mut st, zeros.view_of(), kgfx_test_ctx())
+        let _ = kgfx_execute(mut st, b"a=p,i=1,c=2,r=4,Y=5;", KgfxContext { cursor_row: 2u64, ..kgfx_test_ctx() })
+        kgfx_scroll_margins(mut st, grid, kgfx_margins(2, 5), -1, 0, true)
+        let p = st.placements[0]
+        assert "${p.source_y} ${p.source_height} ${p.rows} ${p.y_offset}" == "$source_y ${80 - source_y} 3 0"
+    }
+}
+
+test "a placement goes when clipping leaves less than a pixel of its image" {
+    for delta in [-1i64, 1i64, 2i64] {
+        let st: KgfxState = KgfxState.new(1048576u64)
+        let _ = kgfx_execute(mut st, b"a=T,i=1,f=24,s=1,v=1,c=6;AAAA", KgfxContext { cursor_row: 2u64, ..kgfx_test_ctx() })
+        assert kgfx_grid_size(st.placements[0], 1u32, 1u32, kgfx_store_test_grid()).1 == 3u32
+        kgfx_scroll_margins(mut st, kgfx_store_test_grid(), kgfx_margins(2, 4), delta, 0, true)
+        assert st.placements.len() == 0
+    }
+}
+
+test "placements that cross a margin stay where they are on the screen" {
+    let st = kgfx_tall_placement()
+    kgfx_scroll_margins(mut st, kgfx_store_test_grid(), kgfx_margins(4, 10), -1, 0, true)
+    assert st.placements[0].row == 3
+    kgfx_scroll_margins(mut st, kgfx_store_test_grid(), kgfx_margins(0, 5), -1, 1, true)
+    assert st.placements[0].row == 4
+}
+
+test "image pixels of an index past the end are empty" {
+    let st: KgfxState = KgfxState.new(1048576u64)
+    assert kgfx_image_pixels(st, 0u64).len() == 0
+}
+
+test "placement rectangle is clamped to the terminal width for a hostile column count" {
+    let st: KgfxState = KgfxState.new(1048576u64)
+    let ctx: KgfxContext = KgfxContext { cursor_column: 3u32, cursor_row: 7u64, columns: 80u32, rows: 24u32, cell_width: 10u32, cell_height: 20u32 }
+    let _ = kgfx_execute(mut st, b"a=t,i=5,f=24,s=1,v=1;AAAA", ctx)
+    let _ = kgfx_execute(mut st, b"a=p,i=5,c=4294967295,r=1;", ctx)
+    assert kgfx_placement_count(st) == 1u64
+    kgfx_delete_column(mut st, kgfx_store_test_grid(), false, 4000000000u32)
+    assert kgfx_placement_count(st) == 1u64
+    kgfx_delete_column(mut st, kgfx_store_test_grid(), false, 79u32)
+    assert kgfx_placement_count(st) == 0u64
+}
+
+test "eviction takes transient unused images before ordinary unused ones" {
+    let st: KgfxState = KgfxState.new(6u64)
+    let ctx: KgfxContext = KgfxContext { columns: 80u32, rows: 24u32, cell_width: 10u32, cell_height: 20u32 }
+    let _ = kgfx_execute(mut st, b"a=t,i=1,f=24,s=1,v=1;AAAA", ctx)
+    let _ = kgfx_execute(mut st, b"a=t,i=2,f=24,s=1,v=1,N=1;AAAA", ctx)
+    let _ = kgfx_execute(mut st, b"a=t,i=3,f=24,s=1,v=1;AAAA", ctx)
+    assert kgfx_image_count(st) == 2u64
+    assert kgfx_image_index(st, 1u32) is .Some(_)
+    assert kgfx_image_index(st, 2u32) is .None
+    assert kgfx_image_index(st, 3u32) is .Some(_)
+}
+
+priv fn kgfx_relative_state() -> KgfxState {
+    let st: KgfxState = KgfxState.new(1048576u64)
+    let ctx: KgfxContext = KgfxContext { cursor_column: 2u32, cursor_row: 5u64, columns: 80u32, rows: 24u32, cell_width: 10u32, cell_height: 20u32 }
+    let _ = kgfx_execute(mut st, b"a=t,i=1,f=24,s=1,v=1;AAAA", ctx)
+    let _ = kgfx_execute(mut st, b"a=p,i=1,p=1,C=1", ctx)
+    st
+}
+
+test "relative placement resolves to its parent plus the offsets" {
+    let st = kgfx_relative_state()
+    let ctx: KgfxContext = KgfxContext { cursor_column: 2u32, cursor_row: 5u64, columns: 80u32, rows: 24u32, cell_width: 10u32, cell_height: 20u32 }
+    let _ = kgfx_execute(mut st, b"a=p,i=1,p=2,P=1,Q=1,H=3,V=-1,C=1", ctx)
+    if kgfx_placement_at(st, kgfx_places(st, 0, kgfx_store_test_grid()), 1u64, kgfx_store_test_grid()) is .Some(info) {
+        assert info.row == 4
+        assert info.column == 5
+        assert info.resolved
+        assert !info.virtual_placement
+    } else {
+        assert false
+    }
+}
+
+test "relative placement does not move the cursor" {
+    let st = kgfx_relative_state()
+    let ctx: KgfxContext = KgfxContext { cursor_column: 2u32, cursor_row: 5u64, columns: 80u32, rows: 24u32, cell_width: 10u32, cell_height: 20u32 }
+    let outcome = kgfx_execute(mut st, b"a=p,i=1,p=2,P=1,Q=1", ctx)
+    assert !outcome.cursor.set_column
+    assert kgfx_placement_count(st) == 2u64
+}
+
+test "relative chain of eight placements is accepted and a ninth link is refused" {
+    let st = kgfx_relative_state()
+    let ctx: KgfxContext = KgfxContext { cursor_column: 2u32, cursor_row: 5u64, columns: 80u32, rows: 24u32, cell_width: 10u32, cell_height: 20u32 }
+    let _ = kgfx_execute(mut st, b"a=p,i=1,p=2,P=1,Q=1", ctx)
+    let _ = kgfx_execute(mut st, b"a=p,i=1,p=3,P=1,Q=2", ctx)
+    let _ = kgfx_execute(mut st, b"a=p,i=1,p=4,P=1,Q=3", ctx)
+    let _ = kgfx_execute(mut st, b"a=p,i=1,p=5,P=1,Q=4", ctx)
+    let _ = kgfx_execute(mut st, b"a=p,i=1,p=6,P=1,Q=5", ctx)
+    let _ = kgfx_execute(mut st, b"a=p,i=1,p=7,P=1,Q=6", ctx)
+    let _ = kgfx_execute(mut st, b"a=p,i=1,p=8,P=1,Q=7", ctx)
+    let _ = kgfx_execute(mut st, b"a=p,i=1,p=9,P=1,Q=8", ctx)
+    assert kgfx_placement_count(st) == 9u64
+    assert kgfx_placement_at(st, kgfx_places(st, 0, kgfx_store_test_grid()), 8, kgfx_store_test_grid()) is .Some(info) && info.resolved && info.row == 5
+    let _ = kgfx_execute(mut st, b"a=p,i=1,p=10,P=1,Q=9", ctx)
+    assert kgfx_placement_count(st) == 9u64
+}
+
+test "re-parenting a placement onto its own descendant is refused" {
+    let st = kgfx_relative_state()
+    let ctx: KgfxContext = KgfxContext { cursor_column: 2u32, cursor_row: 5u64, columns: 80u32, rows: 24u32, cell_width: 10u32, cell_height: 20u32 }
+    let _ = kgfx_execute(mut st, b"a=p,i=1,p=2,P=1,Q=1", ctx)
+    let _ = kgfx_execute(mut st, b"a=p,i=1,p=1,P=1,Q=2", ctx)
+    if kgfx_placement_at(st, kgfx_places(st, 0, kgfx_store_test_grid()), 0u64, kgfx_store_test_grid()) is .Some(info) {
+        assert info.row == 5
+    } else {
+        assert false
+    }
+    let _ = kgfx_execute(mut st, b"a=p,i=1,p=1,P=1,Q=1", ctx)
+    assert kgfx_placement_count(st) == 2u64
+}
+
+test "deleting a parent removes its relative descendants" {
+    let st = kgfx_relative_state()
+    let ctx: KgfxContext = KgfxContext { cursor_column: 2u32, cursor_row: 5u64, columns: 80u32, rows: 24u32, cell_width: 10u32, cell_height: 20u32 }
+    let _ = kgfx_execute(mut st, b"a=p,i=1,p=2,P=1,Q=1", ctx)
+    let _ = kgfx_execute(mut st, b"a=p,i=1,p=3,P=1,Q=2", ctx)
+    let _ = kgfx_execute(mut st, b"a=d,d=i,i=1,p=2", ctx)
+    assert kgfx_placement_count(st) == 1u64
+    let _ = kgfx_execute(mut st, b"a=d,d=I,i=1,p=1", ctx)
+    assert kgfx_placement_count(st) == 0u64
+    assert kgfx_image_count(st) == 0u64
+}
+
+priv fn kgfx_transmit_dot(mut st: KgfxState, keys: str) {
+    let _ = kgfx_execute(mut st, std.bytes.of_str("a=t,f=24,s=1,v=1,${keys};AAAA"), KgfxContext { columns: 80u32, rows: 24u32, cell_width: 10u32, cell_height: 20u32 })
+}
+
+test "one more image than a screen may hold takes the place of the oldest one" {
+    let st: KgfxState = KgfxState.new(1048576u64)
+    for i in 1..KGFX_MAX_IMAGES + 2 { kgfx_transmit_dot(mut st, "i=$i") }
+    assert kgfx_image_count(st) == KGFX_MAX_IMAGES
+    assert kgfx_image_index(st, 1u32) is .None
+    assert kgfx_image_index(st, 2u32) is .Some(_)
+    assert kgfx_image_index(st, KGFX_MAX_IMAGES.to_u32() + 1u32) is .Some(_)
+    // One that takes the place of an image with its own id needs no room.
+    kgfx_transmit_dot(mut st, "i=9")
+    assert kgfx_image_count(st) == KGFX_MAX_IMAGES
+    assert kgfx_image_index(st, 2u32) is .Some(_)
+}
+
+test "an image with a number gets the lowest id that no image has" {
+    let st: KgfxState = KgfxState.new(1048576u64)
+    for id in ["1", "2", "4", "4294967295", "6"] { kgfx_transmit_dot(mut st, "i=$id") }
+    for id in [3u32, 5, 7, 8] {
+        kgfx_transmit_dot(mut st, "I=50")
+        assert kgfx_image_index_by_number(st, 50u32) == kgfx_image_index(st, id)
+        assert kgfx_image_index(st, id) is .Some(_)
+    }
+}

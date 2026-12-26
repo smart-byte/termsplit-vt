@@ -1,0 +1,242 @@
+/// Campaigns: runs seeds in child processes, so that a trap of the engine ends one run only, and
+/// shrinks each failing plan to the calls that still show the same failure.
+namespace tsvt_fuzz
+
+/// Most child runs spent on shrinking one failure.
+priv const SHRINK_RUNS: u64 = 4000
+
+/// The program that runs a plan (this binary) and the directory of a campaign.
+priv struct Runner {
+    program: str
+    dir: str
+}
+
+pub fn campaign(program: str, from: u64, count: u64, steps: u64, dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    std.sys.Fs.make_dir_all(dir) catch {
+        std.sys.IoError { kind, .. } => return refuse("cannot create $dir: ${std.sys.IoKind.message(kind)}"),
+    }
+    let runner = Runner { program: program.clone(), dir: dir.clone() }
+    let ok: u64 = 0
+    let failed: u64 = 0
+    let calls_total: u64 = 0
+    for seed in from..(from + count) {
+        let text = plan_text(gen_plan(seed, steps))
+        let base = "$dir/seed-$seed"
+        let current = "$dir/current.plan"
+        write_text(current, text) ?? return 2
+        let kind = child_outcome(program, current)
+        let calls = std.text.split(text, "\n").len() - 2
+        if kind == "ok" {
+            ok += 1
+            calls_total += calls
+            if !say("seed=$seed ok calls=$calls\n") { return 2 }
+            continue
+        }
+        failed += 1
+        write_text("$base.plan", text) ?? return 2
+        calls_total += calls
+        if !say("seed=$seed failed kind=$kind calls=$calls\n") { return 2 }
+        // A time limit depends on the load of the host, and a plan that does not end runs into the
+        // limit each time it is tried: such a plan is kept for a replay, not shrunk.
+        if is_slow(kind) || kind == "timeout" { continue }
+        let small = shrink(runner, text, kind)
+        write_text("$base.min.plan", small) ?? return 2
+        write_text("$base.test.blood", reproducer(small, seed, kind)) ?? return 2
+        if !say("min seed=$seed min_calls=${std.text.split(small, "\n").len() - 2}\n") { return 2 }
+    }
+    if !say("runs=$count ok=$ok failed=$failed calls=$calls_total\n") { return 2 }
+    0
+}
+
+/// Writes to standard output; false when that fails.
+priv fn say(s: str) -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(std.bytes.of_str(s).view_of()) catch { std.sys.IoError {} => return false }
+    true
+}
+
+/// Writes a file, or says on standard error why it cannot be written and gives none.
+priv fn write_text(path: str, text: str) -> Option<()> needs { std.sys.Fs, std.sys.Stdio } {
+    std.sys.Fs.write(path, std.bytes.of_str(text)) catch {
+        std.sys.IoError { kind, .. } => {
+            let _ = say_err("cannot write $path: ${std.sys.IoKind.message(kind)}")
+            return .None
+        },
+    }
+    .Some(())
+}
+
+/// Whether the plan text still fails with `kind`.
+priv fn still_fails(runner: Runner, text: str, kind: str) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let path = "${runner.dir}/shrink.plan"
+    write_text(path, text) ?? return false
+    child_outcome(runner.program, path) == kind
+}
+
+/// The plan text without the steps that are not needed. Steps go in halves, then in single lines,
+/// and the hex bytes of each write, search and clipboard payload go in halves too. The runs are
+/// capped by `SHRINK_RUNS`, so a long failure stops shrinking with a plan that still fails.
+priv fn shrink(runner: Runner, text: str, kind: str) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let lines = std.text.split(text, "\n")
+    let setup = lines[0]
+    let items: Vec<str> = []
+    for i in 1..lines.len() {
+        if lines[i] != "" { items.push(lines[i].clone()) }
+    }
+    let runs: u64 = 0
+    let gran = items.len() / 2
+    while gran >= 1 && runs < SHRINK_RUNS {
+        let start: u64 = 0
+        while start < items.len() && runs < SHRINK_RUNS {
+            let cand: Vec<str> = []
+            for i in 0..items.len() {
+                if i < start || i >= start + gran { cand.push(items[i].clone()) }
+            }
+            runs += 1
+            if still_fails(runner, join_plan(setup, cand), kind) {
+                items = cand
+            } else {
+                start += gran
+            }
+        }
+        gran = gran / 2
+    }
+    let k: u64 = 0
+    while k < items.len() && runs < SHRINK_RUNS {
+        let words = std.text.split(items[k], " ")
+        if words.len() >= 2 && (words[0] == "write" || words[0] == "search" || words[0] == "clipboard") {
+            let hex_index: u64 = if words[0] == "clipboard" { 2 } else { 1 }
+            if hex_index < words.len() {
+                let cur: str = words[hex_index].clone()
+                let g = (cur.len() / 2) / 2
+                while g >= 1 && runs < SHRINK_RUNS {
+                    let at: u64 = 0
+                    while at < cur.len() / 2 && runs < SHRINK_RUNS {
+                        let cut = splice_hex(cur, at * 2, (at + g) * 2)
+                        let cand = items.clone()
+                        cand[k] = rebuild_item(words, hex_index, cut)
+                        runs += 1
+                        if still_fails(runner, join_plan(setup, cand), kind) {
+                            items = cand
+                            cur = cut
+                        } else {
+                            at += g
+                        }
+                    }
+                    g = g / 2
+                }
+            }
+        }
+        k += 1
+    }
+    join_plan(setup, items)
+}
+
+/// The hex text without the characters from `from` to `to`.
+priv fn splice_hex(hex: str, from: u64, to: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    let cut_from = if from < hex.len() { from } else { hex.len() }
+    let cut_to = if to < hex.len() { to } else { hex.len() }
+    out.push_str(hex[0..cut_from])
+    out.push_str(hex[cut_to..hex.len()])
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn rebuild_item(words: Vec<str>, hex_index: u64, hex: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..words.len() {
+        if i != 0 { out.push_byte(' ') }
+        if i == hex_index { out.push_str(hex) } else { out.push_str(words[i]) }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn join_plan(setup: str, items: Vec<str>) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str(setup)
+    out.push_byte('\n')
+    for it in items {
+        out.push_str(it)
+        out.push_byte('\n')
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// A test for the engine's test files that replays the minimal plan: its writes, resizes, resets and
+/// clears. The test fails on a trap, on a cursor outside the screen and on a row that breaks the
+/// wide character rules. The other checks of the fuzzer (replies, events, snapshots, memory, ...) are
+/// not repeated there: `tsvt-fuzz plan` on the plan file runs them. Calls that the test does not
+/// replay are left as comments. The host is set as in the run, but the test answers no request.
+priv fn reproducer(text: str, seed: u64, kind: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let lines = std.text.split(text, "\n")
+    let setup = std.text.split(lines[0], " ")
+    let events = if setup[5] == "1" { "true" } else { "false" }
+    let host = embedder_of(lines.len() - 2)
+    out.push_str("namespace tsvt\n\n")
+    out.push_str("// Found by the fuzzer (seed $seed): $kind.\n")
+    if kind == "screen_invariant" {
+        out.push_str("// The test checks the cursor and the rows of the screen and the scrollback.\n")
+    } else {
+        out.push_str("// The test checks traps, the cursor and the rows. Check $kind is not repeated here:\n")
+        out.push_str("// `tsvt-fuzz plan` on the plan file of seed $seed reproduces it.\n")
+    }
+    out.push_str("priv fn fuzz_write(mut t: Terminal, bytes: [u8]) {\n")
+    out.push_str("    let at: u64 = 0\n")
+    out.push_str("    let sink = std.bytes.Bytes.new()\n")
+    out.push_str("    while at < bytes.len() {\n")
+    out.push_str("        at += t.write(bytes[at..bytes.len()])\n")
+    out.push_str("        if at < bytes.len() {\n")
+    out.push_str("            t.take_replies(mut sink)\n")
+    out.push_str("            while t.next_event() is .Some(_) {}\n")
+    out.push_str("        }\n")
+    out.push_str("    }\n")
+    out.push_str("}\n\n")
+    out.push_str("priv fn fuzz_rows_ok(t: Terminal) -> bool {\n")
+    out.push_str("    let row = Row.new()\n")
+    out.push_str("    for y in 0..(t.scrollback_rows() + t.rows()) {\n")
+    out.push_str("        if !t.read_row(y, mut row) || row.used > t.cols() { return false }\n")
+    out.push_str("        for x in 0..row.used {\n")
+    out.push_str("            let w = row.cells.get(x) & CELL_WIDTH\n")
+    out.push_str("            if w == WIDTH_WIDE && (x + 1 >= row.used || row.cells.get(x + 1) & CELL_WIDTH != WIDTH_TAIL) { return false }\n")
+    out.push_str("            if w == WIDTH_TAIL && (x == 0 || row.cells.get(x - 1) & CELL_WIDTH != WIDTH_WIDE) { return false }\n")
+    out.push_str("        }\n")
+    out.push_str("    }\n")
+    out.push_str("    true\n")
+    out.push_str("}\n\n")
+    out.push_str("test \"fuzz reproducer $seed\" {\n")
+    out.push_str("    let t = Terminal.new(Config { cols: ${setup[1]}, rows: ${setup[2]}, scrollback_rows: ${setup[3]}, graphics_bytes: ${setup[4]}, events: $events })\n")
+    for name in ["clipboard_read", "clipboard_write", "program_status", "program_resume"] { out.push_str("    t.host.$name = true\n") }
+    out.push_str("    t.host.drag_and_drop = ${host.drag}\n")
+    if host.cells { out.push_str("    t.host.cell_width = 8\n    t.host.cell_height = 16\n") }
+    if host.sizes { out.push_str("    // The run granted each size request at once, which this test does not.\n") }
+    for i in 1..lines.len() {
+        let w = std.text.split(lines[i], " ")
+        if lines[i] == "" { continue }
+        if w[0] == "write" {
+            out.push_str("    fuzz_write(mut t, b\"")
+            push_hex_escapes(mut out, w[1])
+            out.push_str("\")\n")
+        } else if w[0] == "resize" {
+            out.push_str("    t.resize(${w[1]}, ${w[2]})\n")
+        } else if w[0] == "reset" {
+            out.push_str("    t.reset()\n")
+        } else if w[0] == "clear" {
+            out.push_str("    t.clear_scrollback()\n")
+        } else {
+            out.push_str("    // ${lines[i]}\n")
+        }
+    }
+    out.push_str("    assert fuzz_rows_ok(t)\n")
+    out.push_str("    let c = t.cursor()\n")
+    out.push_str("    assert c.x < t.cols() && c.y < t.rows()\n")
+    out.push_str("}\n")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Writes hex digits as `\xNN` escapes.
+priv fn push_hex_escapes(mut out: std.bytes.Bytes, hex: str) {
+    for i in 0..(hex.len() / 2) {
+        out.push_str("\\x")
+        out.push_str(hex[i * 2..i * 2 + 2])
+    }
+}

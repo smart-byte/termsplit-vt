@@ -1,0 +1,509 @@
+namespace tsvt
+
+/// One Kitty graphics command as the bytes a program sends.
+priv fn images_test_apc(body: str) -> str {
+    "\x1b_G${body}\x1b\\"
+}
+
+priv fn images_test_list(t: Terminal) -> Vec<ImagePlacement> {
+    let out: Vec<ImagePlacement> = Vec.new<ImagePlacement>()
+    t.images(mut out)
+    out
+}
+
+priv fn images_test_runs(t: Terminal, y: u64) -> Vec<PlaceholderRun> {
+    let out: Vec<PlaceholderRun> = Vec.new<PlaceholderRun>()
+    t.placeholder_runs(y, mut out)
+    out
+}
+
+test "a placement whose part of the image lies outside of the image is not listed" {
+    for (keys, listed) in [("x=1", 1u64), ("x=2", 0), ("x=3", 0), ("y=1", 1), ("y=2", 0), ("x=2,U=1", 1)] {
+        let t = test_terminal(10, 4, "")
+        t.host.cell_width = 1
+        t.host.cell_height = 2
+        test_feed(mut t, "\x1b_Ga=T,i=1,f=24,s=2,v=2,c=2,r=2,${keys};${test_repeat("A", 16)}\x1b\\")
+        assert images_test_list(t).len() == listed
+    }
+}
+
+test "scrolling the margins by several rows cuts an image once" {
+    let t = test_terminal(10, 5, "")
+    t.host.cell_width = 8
+    t.host.cell_height = 16
+    // 8x16 pixels shown three times as large: one row shows a third of them.
+    test_feed(mut t, "\x1b_Ga=T,i=1,f=24,s=8,v=16,c=3;${test_repeat("A", 512)}\x1b\\\x1b[1;4r\x1b[2S")
+    let shown = images_test_list(t)
+    assert shown.len() == 1
+    assert "${shown[0].row} ${shown[0].rows} ${shown[0].source.y}+${shown[0].source.height} ${shown[0].height}" == "0 1 11+5 15"
+}
+
+test "a placement goes with the parent that it counts from" {
+    let t = Terminal.new(Config { cols: 10, rows: 4, scrollback_rows: 0 })
+    test_feed(mut t, images_test_apc("a=T,i=1,f=24,s=1,v=1,c=1,r=2,C=1;AAAA"))
+    test_feed(mut t, images_test_apc("a=T,i=2,f=24,s=1,v=1,c=1,r=1,P=1,V=3;AAAA"))
+    test_feed(mut t, "\x1b[4;1H\n")
+    assert images_test_list(t).len() == 2
+    test_feed(mut t, "\n")
+    assert images_test_list(t).len() == 0
+}
+
+test "an image covers as many columns and rows as its pixels need" {
+    let t = test_terminal(10, 4, "")
+    t.host.cell_width = 1
+    t.host.cell_height = 2
+    test_feed(mut t, "\x1b_Ga=T,i=1,f=24,s=3,v=2;${test_repeat("A", 24)}\x1b\\")
+    let shown = images_test_list(t)
+    assert shown.len() == 1 && shown[0].columns == 3 && shown[0].rows == 1
+}
+
+test "shown placements are listed lowest z first, then by image and placement id" {
+    let t = test_terminal(10, 5, "")
+    test_feed(mut t, images_test_apc("a=t,i=1,f=24,s=1,v=1;AAAA"))
+    test_feed(mut t, images_test_apc("a=t,i=2,f=24,s=1,v=1;AAAA"))
+    test_feed(mut t, images_test_apc("a=p,i=1,p=7,z=3,c=2,r=1,C=1;"))
+    test_feed(mut t, "\x1b[3;4H")
+    test_feed(mut t, images_test_apc("a=p,i=2,p=1,z=-1,c=1,r=1,C=1;"))
+    test_feed(mut t, "\x1b[5;2H")
+    test_feed(mut t, images_test_apc("a=p,i=1,z=3,c=1,r=1,C=1;"))
+    let out = images_test_list(t)
+    assert out.len() == 3
+    assert out[0].image_id == 2 && out[0].z == -1 && out[0].row == 2 && out[0].column == 3
+    assert out[1].image_id == 1 && out[1].placement_id == 7 && out[1].columns == 2
+    assert out[2].image_id == 1 && out[2].placement_id == 0 && out[2].row == 4 && out[2].column == 1
+}
+
+test "a placement that scrolled partly off the top is listed with a negative row" {
+    let t = test_terminal(10, 5, "")
+    test_feed(mut t, images_test_apc("a=t,i=1,f=24,s=1,v=1;AAAA"))
+    test_feed(mut t, "\x1b[2;1H")
+    test_feed(mut t, images_test_apc("a=p,i=1,p=1,c=1,r=3,C=1;"))
+    test_feed(mut t, "\n\n\n\n\n\n")
+    let out = images_test_list(t)
+    assert out.len() == 1
+    assert out[0].row == -2 && out[0].rows == 3
+}
+
+test "a placement scrolled entirely off the top is not listed" {
+    let t = test_terminal(10, 5, "")
+    test_feed(mut t, images_test_apc("a=t,i=1,f=24,s=1,v=1;AAAA"))
+    test_feed(mut t, images_test_apc("a=p,i=1,p=1,c=1,r=1,C=1;"))
+    test_feed(mut t, "\n\n\n\n\n\n\n")
+    assert images_test_list(t).len() == 0
+}
+
+test "an image that is partly above the alternate screen comes back when the screen scrolls down" {
+    let t = test_terminal(10, 5, "\x1b[?1049h\x1b[H")
+    test_feed(mut t, images_test_apc("a=T,i=1,f=24,s=1,v=1,c=1,r=3,C=1;AAAA"))
+    test_feed(mut t, "\x1b[2S")
+    assert images_test_list(t)[0].row == -2
+    test_feed(mut t, "\x1b[T")
+    assert images_test_list(t)[0].row == -1
+    test_feed(mut t, "\x1b[2;4r\x1b[T\x1b[S\x1b[r")
+    assert images_test_list(t)[0].row == -1
+    test_feed(mut t, "\x1b[H\x1bM\x1bM")
+    assert images_test_list(t)[0].row == 1
+}
+
+test "an image that is partly in the scrollback stays with its row when the screen scrolls down" {
+    let t = test_terminal(10, 5, "")
+    test_feed(mut t, images_test_apc("a=T,i=1,f=24,s=1,v=1,c=1,r=3,C=1;AAAA"))
+    test_feed(mut t, "\x1b[2S\x1b[T")
+    assert images_test_list(t)[0].row == -2
+}
+
+test "an image without a name goes when its rows leave the scrollback" {
+    for (rows, screen) in [(10u64, ""), (0u64, ""), (10u64, "\x1b[?1049h")] {
+        let t = Terminal.new(Config { cols: 10, rows: 5, scrollback_rows: rows })
+        test_feed(mut t, screen)
+        test_feed(mut t, images_test_apc("a=T,f=24,s=1,v=1,c=1,r=2,C=1;AAAA"))
+        assert kgfx_placement_count(t.extras[0].graphics) == 1
+        for _ in 0..2000 { test_feed(mut t, "x\r\n") }
+        assert kgfx_placement_count(t.extras[0].graphics) == 0
+        assert t.extras[0].graphics.images.len() == 0 && t.extras[0].graphics.total_bytes == 0
+    }
+}
+
+test "clearing the scrollback frees the images that are placed nowhere else" {
+    for (screen, left) in [("", 2u32), ("\x1b[?1049h", 2u32)] {
+        let t = test_terminal(10, 3, screen)
+        test_feed(mut t, images_test_apc("a=t,i=1,f=24,s=1,v=1;AAAA"))
+        test_feed(mut t, images_test_apc("a=T,i=3,f=24,s=1,v=1,c=1,r=1,C=1;AAAA"))
+        test_feed(mut t, "\x1b[S")
+        test_feed(mut t, images_test_apc("a=T,i=2,f=24,s=1,v=1,c=1,r=1,C=1;AAAA"))
+        test_feed(mut t, "\x1b[3J")
+        assert t.image(1) is .None && t.image(3) is .None && t.image(left) is .Some(_)
+    }
+}
+
+test "an image in the scrollback stays at its character when the line is rewrapped" {
+    let t = test_terminal(10, 2, "ab\r\nabcdefghijklmno\x1b[3D")
+    test_feed(mut t, images_test_apc("a=t,i=1,f=24,s=1,v=1;AAAA"))
+    test_feed(mut t, images_test_apc("a=p,i=1,c=1,r=1,C=1;"))
+    test_feed(mut t, "\r\n\n\n")
+    assert kgfx_anchor(t.extras[0].graphics, 0) == (2, 2)
+    t.resize(5, 2)
+    assert kgfx_anchor(t.extras[0].graphics, 0) == (3, 2)
+    t.resize(13, 2)
+    assert kgfx_anchor(t.extras[0].graphics, 0) == (1, 12)
+}
+
+test "image info and pixels follow a retransmission and change the revision" {
+    let t = test_terminal(10, 5, "")
+    test_feed(mut t, images_test_apc("a=t,i=1,f=24,s=1,v=1;AAAA"))
+    let .Some(first) = t.image(1) else { assert false }
+    assert first.width == 1 && first.height == 1 && first.format == ImageFormat.Rgb
+    let .Some(px) = t.image_pixels(1) else { assert false }
+    assert px.len() == 3
+    let again = t.images_revision()
+    test_feed(mut t, images_test_apc("a=t,i=1,f=24,s=1,v=1;/w8/"))
+    let .Some(second) = t.image(1) else { assert false }
+    assert second.revision != first.revision
+    assert t.images_revision() != again
+    let .Some(px2) = t.image_pixels(1) else { assert false }
+    assert px2[0] == 255 && px2[1] == 15
+    assert !(t.image(2) is .Some(_))
+}
+
+test "a read changes nothing and a placement changes the images revision" {
+    let t = test_terminal(10, 5, "")
+    test_feed(mut t, images_test_apc("a=t,i=1,f=24,s=1,v=1;AAAA"))
+    let before = t.images_revision()
+    assert images_test_list(t).len() == 0
+    assert t.images_revision() == before
+    test_feed(mut t, images_test_apc("a=p,i=1,p=1,c=1,r=1,C=1;"))
+    assert t.images_revision() != before
+}
+
+test "placeholder runs join cells with consecutive columns and the same ids" {
+    let t = test_terminal(10, 2, "\x1b[38;5;42m\x1b[58;5;21m\u{10EEEE}\u{305}\u{305}\u{10EEEE}\u{305}\u{30D}\u{10EEEE}\u{305}\u{30E}")
+    let runs = images_test_runs(t, 0)
+    assert runs.len() == 1
+    assert runs[0].image_id == 42 && runs[0].placement_id == 21
+    assert runs[0].img_row == 0 && runs[0].img_col == 0 && runs[0].width == 3 && runs[0].screen_col == 0
+}
+
+test "an image under placeholder cells is drawn below the text, whatever its z" {
+    let t = test_terminal(10, 5, "")
+    test_feed(mut t, images_test_apc("a=t,i=1,f=24,s=1,v=1;AAAA"))
+    test_feed(mut t, images_test_apc("a=p,i=1,p=2,U=1,z=5,c=2,r=1;"))
+    test_feed(mut t, images_test_apc("a=p,i=1,p=1,U=1,z=9,c=2,r=1;"))
+    test_feed(mut t, images_test_apc("a=p,i=1,p=3,z=0,c=1,r=1,C=1;"))
+    let shown = images_test_list(t)
+    assert shown.len() == 3
+    assert shown[0].virtual_placement && shown[0].z == -1 && shown[0].placement_id == 1
+    assert shown[1].virtual_placement && shown[1].z == -1 && shown[1].placement_id == 2
+    assert !shown[2].virtual_placement && shown[2].z == 0
+}
+
+test "placeholder cells show their part of the image in its proportions, centered in the cells" {
+    // An image of 500x306 in cells of 36x80. The runs, and what is drawn: the offset in the first cell, the size, the part of the image.
+    let cases = [
+        (4u32, 2u32, 0u32, 0u32, 4u32, "0+36 144x44 0+0 500x153"),
+        (4, 2, 1, 0, 4, "0+0 144x44 0+153 500x153"),
+        (4, 2, 0, 1, 1, "0+36 36x44 125+0 125x153"),
+        // Cells beyond the placement show nothing.
+        (2, 2, 0, 0, 4, "0+58 72x22 0+0 500x153"),
+        (2, 2, 1, 0, 4, "0+0 72x22 0+153 500x153"),
+        (2, 2, 0, 2, 1, "none"),
+        (2, 2, 2, 0, 1, "none"),
+        (1, 1, 0, 0, 4, "0+29 36x22 0+0 500x306"),
+        // Taller than the image: whole rows stay empty.
+        (2, 5, 0, 0, 2, "none"),
+        (2, 5, 2, 0, 2, "0+18 72x44 0+0 500x306"),
+        // Wider than the image: whole columns stay empty.
+        (8, 1, 0, 0, 1, "none"),
+        (8, 1, 0, 0, 8, "79+0 130x80 0+0 500x306"),
+        (8, 1, 0, 2, 1, "7+0 29x80 0+0 112x306"),
+        // A side that the program left out has the size of the image.
+        (0, 0, 0, 0, 14, "0+6 504x74 0+0 500x74"),
+        (0, 1, 0, 0, 14, "187+0 130x80 0+0 500x306"),
+    ]
+    let grid = KgfxGrid { columns: 80, rows: 24, cell_width: 36, cell_height: 80, active_top: 0 }
+    for (columns, rows, img_row, img_col, width, want) in cases {
+        let p = KgfxPlacement {
+            image_id: 1, placement_id: 1, internal: false, row: 0, column: 0, virtual_placement: true, x_offset: 0, y_offset: 0
+            source_x: 0, source_y: 0, source_width: 0, source_height: 0, columns, rows, z: 0, image_width: 500, image_height: 306
+        }
+        let run = PlaceholderRun { image_id: 1, placement_id: 0, img_row, img_col, width, screen_col: 3 }
+        let got = match placeholder_image(p, grid, run, 5) {
+            .Some(i) => {
+                assert i.row == 5 && i.column == 3 && i.columns == width && i.rows == 1 && i.z == -1
+                "${i.x_offset}+${i.y_offset} ${i.width}x${i.height} ${i.source.x}+${i.source.y} ${i.source.width}x${i.source.height}"
+            }
+            .None => "none"
+        }
+        assert got == want
+    }
+}
+
+test "the parts of an image in neighboring placeholder cells meet and stay inside the image" {
+    let grid = KgfxGrid { columns: 80, rows: 24, cell_width: 8, cell_height: 16, active_top: 0 }
+    for (columns, rows, image_width, image_height) in [(3u32, 2u32, 6u32, 19u32), (7, 5, 100, 100), (4, 4, 1, 1), (4, 2, 2, 2), (9, 3, 1000, 7), (2, 4, 3, 100), (5, 7, 41, 43)] {
+        let p = KgfxPlacement {
+            image_id: 1, placement_id: 1, internal: false, row: 0, column: 0, virtual_placement: true, x_offset: 0, y_offset: 0
+            source_x: 0, source_y: 0, source_width: 0, source_height: 0, columns, rows, z: 0, image_width, image_height
+        }
+        let covered: Vec<(u32, u32)> = []
+        for img_row in 0..rows {
+            let run = PlaceholderRun { image_id: 1, placement_id: 0, img_row, img_col: 0, width: columns, screen_col: 0 }
+            let .Some(i) = placeholder_image(p, grid, run, 0) else { continue }
+            assert i.source.width != 0 && i.source.height != 0
+            assert i.source.x + i.source.width <= image_width && i.source.y + i.source.height <= image_height
+            // Enlarged pixels appear in more than one row. Others meet at the edge of the row.
+            if covered.len() != 0 && image_height > rows * 16 { assert covered[covered.len() - 1].1 == i.source.y }
+            if covered.len() != 0 { assert i.y_offset == 0 }
+            covered.push((i.source.y, i.source.y + i.source.height))
+        }
+        assert covered.len() != 0 && covered[0].0 == 0 && covered[covered.len() - 1].1 == image_height
+    }
+}
+
+test "placeholder cells become placements to draw only while the image and the size of a cell are there" {
+    let t = test_terminal(10, 3, "\x1b[?2027h")
+    test_feed(mut t, images_test_apc("a=t,i=1,f=24,s=1,v=1;AAAA"))
+    test_feed(mut t, images_test_apc("a=p,i=1,p=7,U=1,c=2,r=1;"))
+    let cell = "\u{10EEEE}\u{305}"
+    test_feed(mut t, "\x1b[2;1Ha\x1b[38;5;1m${cell}\u{305}${cell}\u{30D} \x1b[58;5;7m${cell}\u{30D}\x1b[38;5;2m${cell}")
+    let out: Vec<ImagePlacement> = []
+    t.placeholder_images(1, mut out)
+    assert out.len() == 0
+    t.host.cell_width = 10
+    t.host.cell_height = 10
+    t.placeholder_images(1, mut out)
+    // The square image stands in the middle of two cells: five pixels in each.
+    assert out.len() == 2
+    assert out[0].column == 1 && out[0].columns == 2 && out[0].row == 1 && out[0].placement_id == 0 && out[0].x_offset == 5 && out[0].width == 10
+    assert out[1].column == 4 && out[1].columns == 1 && out[1].placement_id == 7 && out[1].x_offset == 0 && out[1].width == 5
+    t.placeholder_images(0, mut out)
+    assert out.len() == 0
+    test_feed(mut t, images_test_apc("a=d,d=I,i=1"))
+    t.placeholder_images(1, mut out)
+    assert out.len() == 0
+}
+
+test "a placement tells the size to draw at, which need not fill its cells" {
+    let cases = [
+        ("", "15x25 in 2x2"),
+        ("X=3,Y=4,", "15x25 in 2x2"),
+        ("c=4,", "40x67 in 4x4"),
+        ("r=4,", "48x80 in 5x4"),
+        ("c=4,r=1,", "40x20 in 4x1"),
+        ("c=4,r=1,X=3,Y=4,", "37x16 in 4x1"),
+        ("x=5,y=5,w=5,h=30,", "5x20 in 1x1"),
+    ]
+    for (keys, want) in cases {
+        let t = test_terminal(20, 10, "")
+        t.host.cell_width = 10
+        t.host.cell_height = 20
+        test_feed(mut t, images_test_apc("a=T,i=1,${keys}f=24,s=15,v=25;${test_repeat("A", 1500)}"))
+        let shown = images_test_list(t)
+        assert shown.len() == 1
+        assert "${shown[0].width}x${shown[0].height} in ${shown[0].columns}x${shown[0].rows}" == want
+    }
+}
+
+test "a placement relative to a virtual one counts from the top left of its placeholder cells" {
+    // Two rows have scrolled away.
+    let t = test_terminal(10, 5, "\x1b[?2027h\n\n\n\n\n\n")
+    let cell = "\u{10EEEE}\u{305}\u{305}"
+    test_feed(mut t, images_test_apc("a=t,i=1,f=24,s=1,v=1;AAAA"))
+    for name in ["p=1,", "p=7,", ""] { test_feed(mut t, images_test_apc("a=p,i=1,${name}U=1,c=2,r=2;")) }
+    test_feed(mut t, images_test_apc("a=p,i=1,p=2,P=1,Q=1,H=1,V=2,c=1,r=1,z=3;"))
+    test_feed(mut t, images_test_apc("a=p,i=1,p=3,P=1,Q=2,H=-1,V=1,c=1,r=1;"))
+    // Without a cell of the virtual placement on the screen the children have no place.
+    assert images_test_list(t).len() == 3
+    test_feed(mut t, "\x1b[38;5;1m\x1b[58;5;1m\x1b[2;4H${cell}\x1b[3;2H${cell}")
+    let shown = images_test_list(t)
+    assert shown.len() == 5
+    assert shown[0].virtual_placement && shown[0].row == 0 && shown[0].column == 0
+    assert shown[3].placement_id == 3 && !shown[3].virtual_placement && shown[3].row == 4 && shown[3].column == 1
+    assert shown[4].placement_id == 2 && !shown[4].virtual_placement && shown[4].row == 3 && shown[4].column == 2 && shown[4].z == 3
+    // Cells without a placement id show the first virtual placement that the program gave an id.
+    test_feed(mut t, "\x1b[59m\x1b[1;1H${cell}")
+    let moved = images_test_list(t)
+    assert moved.len() == 5 && moved[4].row == 2 && moved[4].column == 1
+    test_feed(mut t, "\x1b[0m\x1b[2J")
+    assert images_test_list(t).len() == 3
+}
+
+test "placeholder column jumps and text cells split runs" {
+    let t = test_terminal(10, 2, "\x1b[38;5;42m\u{10EEEE}\u{305}\u{305}\u{10EEEE}\u{305}\u{30E}A\u{10EEEE}\u{305}\u{310}")
+    let runs = images_test_runs(t, 0)
+    assert runs.len() == 3
+    assert runs[0].img_col == 0 && runs[0].width == 1 && runs[0].screen_col == 0
+    assert runs[1].img_col == 2 && runs[1].width == 1 && runs[1].screen_col == 1
+    assert runs[2].img_col == 3 && runs[2].width == 1 && runs[2].screen_col == 3
+}
+
+test "missing column diacritics continue the run and a third diacritic sets the high id byte" {
+    let t = test_terminal(10, 2, "\x1b[38;5;42m\u{10EEEE}\u{305}\u{305}\u{10EEEE}\u{305}\u{10EEEE}\u{10EEEE}\u{305}\u{305}\u{30E}")
+    let runs = images_test_runs(t, 0)
+    assert runs.len() == 2
+    assert runs[0].width == 3 && runs[0].img_col == 0 && runs[0].img_row == 0
+    assert runs[1].image_id == 33554474
+}
+
+test "the cursor ends in the last row of an image, right after it" {
+    let t = test_terminal(10, 4, images_test_apc("a=T,i=1,f=24,s=1,v=1,c=3,r=2;AAAA"))
+    assert t.cursor().x == 3 && t.cursor().y == 1
+}
+
+test "the cursor wraps once when an image reaches the right edge" {
+    let t = test_terminal(10, 4, "\x1b[1;8H\x1b_Ga=T,i=1,f=24,s=1,v=1,c=3,r=2;AAAA\x1b\\")
+    assert t.cursor().x == 0 && t.cursor().y == 2
+}
+
+test "an image of one row on the last row does not scroll the screen" {
+    let t = test_terminal(10, 3, "top\x1b[3;1H\x1b_Ga=T,i=1,f=24,s=1,v=1,c=2,r=1;AAAA\x1b\\")
+    assert test_row(t, 0) == "top" && t.scrollback_rows() == 0
+    assert t.cursor().x == 2 && t.cursor().y == 2
+}
+
+test "an image taller than the screen scrolls the margins by one screen at most" {
+    let t = test_terminal(10, 3, images_test_apc("a=T,i=1,f=24,s=1,v=1,c=1,r=60000;AAAA"))
+    assert t.scrollback_rows() == 3
+}
+
+test "ED 2 and ED 22 forget the images on the screen and those that scrolled away without scrollback" {
+    for sequence in ["\x1b[2J", "\x1b[22J"] {
+        for lines in ["", "\n\n\n\n"] {
+            let t = Terminal.new(Config { cols: 10, rows: 3, scrollback_rows: 0 })
+            test_feed(mut t, "\x1b_Ga=T,i=1,f=24,s=1,v=1,c=1,r=1;AAAA\x1b\\$lines$sequence")
+            assert t.image(1) is .None
+        }
+    }
+}
+
+test "an image without an id is freed once it has scrolled away, one with an id is kept" {
+    for (id, kept) in [("", 0u64), (",i=1", 1)] {
+        let t = Terminal.new(Config { cols: 10, rows: 3, scrollback_rows: 0 })
+        test_feed(mut t, "\x1b_Ga=T,f=24,s=1,v=1,c=1,r=1$id;AAAA\x1b\\\n\n\n\n\x1b_Ga=d,d=z,z=99\x1b\\")
+        assert kgfx_image_count(t.extras[0].graphics) == kept
+    }
+}
+
+test "Rows outside the screen are empty" {
+    let t = test_terminal(4, 2, "ab\r\ncd")
+    let runs = Vec.new<PlaceholderRun>()
+    for y in [2u64, 3, 4096, 0xFFFF_FFFF_FFFF_FFFF] {
+        assert t.cell(0, y) == 0
+        assert t.row_flags(y) == 0
+        t.placeholder_runs(y, mut runs)
+        assert runs.len() == 0
+    }
+    assert t.cell(0, 1) != 0
+    assert t.cell(4, 1) == 0
+}
+
+test "a row that lost its last cell holds no placeholder" {
+    for erase in ["\x1b[2K", "\x1b[1;1H\x1b[0K", "\x1b[2J", "\x1b[1;1H\x1b[9P"] {
+        let t = test_terminal(5, 2, "\u{10eeee}a")
+        assert t.row_flags(0) & ROW_PLACEHOLDER != 0
+        test_feed(mut t, erase)
+        assert t.row_flags(0) & ROW_PLACEHOLDER == 0
+    }
+}
+
+/// Shows an image with the number 1. Returns what a renderer keeps its pictures by.
+priv fn images_test_numbers(mut t: Terminal) -> (u64, u64) {
+    test_feed(mut t, images_test_apc("a=T,i=1,f=24,s=1,v=1;AAAA"))
+    let .Some(image) = t.image(1) else { return (0, 0) }
+    (t.images_revision(), image.revision)
+}
+
+test "no image gets the number of an older one after a reset or a restored snapshot" {
+    let t = test_terminal(10, 3, "")
+    let empty = std.bytes.Bytes.new()
+    t.snapshot(mut empty)
+    let seen: Vec<(u64, u64)> = [images_test_numbers(mut t)]
+    for before in ["\x1bc", "\x1b[?1049h", "\x1bc", "\x1b[?1049h"] {
+        test_feed(mut t, before)
+        seen.push(images_test_numbers(mut t))
+    }
+    assert t.restore(empty.view_of()) is .Ok(_)
+    seen.push(images_test_numbers(mut t))
+    for i in 1..seen.len() {
+        for old in seen[0..i] { assert seen[i].0 != old.0 && seen[i].1 != old.1 }
+    }
+}
+
+/// Image 1 with the number 7 and two frames, playing, with ten milliseconds for each.
+priv fn images_test_playing() -> Terminal {
+    let t = test_terminal(10, 5, "")
+    t.host.cell_width = 10
+    t.host.cell_height = 20
+    for body in ["a=T,I=7,f=32,s=1,v=1,c=1,r=1,C=1;AAAA/w==", "a=f,i=1,f=32,s=1,v=1,z=10;/wAA/w==", "a=a,i=1,r=1,z=10,s=3;"] { test_feed(mut t, images_test_apc(body)) }
+    let _ = test_replies(mut t)
+    t
+}
+
+test "an animation that plays does not stop a frame that is arriving" {
+    let t = images_test_playing()
+    let _ = t.tick_images(0)
+    test_feed(mut t, images_test_apc("a=f,i=1,f=32,s=1,v=1,m=1;AP8A"))
+    let before = t.image(1)
+    assert t.tick_images(10).changed
+    assert t.image(1) != before
+    test_feed(mut t, images_test_apc("m=0;/w=="))
+    assert test_replies(mut t) == images_test_apc("i=1,r=3;OK")
+}
+
+test "an image number names the image sent last, also while an older one plays" {
+    let t = images_test_playing()
+    let _ = t.tick_images(0)
+    test_feed(mut t, images_test_apc("a=t,I=7,f=24,s=1,v=1;AAAA"))
+    assert t.tick_images(10).changed
+    let _ = test_replies(mut t)
+    test_feed(mut t, images_test_apc("a=p,I=7,c=1,r=1,C=1;"))
+    assert test_replies(mut t) == images_test_apc("i=2,I=7;OK")
+}
+
+test "deleting by the number zero deletes nothing" {
+    for keys in ["a=d,d=N,I=0;", "a=d,d=N;"] {
+        let t = test_terminal(4, 1, images_test_apc("a=t,i=9,f=24,s=1,v=1;AAAA"))
+        test_feed(mut t, images_test_apc(keys))
+        assert t.image(9) is .Some(_)
+    }
+}
+
+test "a frame that can never fit removes no other image" {
+    for format in ["f=32,s=1,v=1;AAAA/w==", "f=24,s=1,v=1;AAAA"] {
+        let t = Terminal.new(Config { cols: 10, rows: 5, graphics_bytes: 7 })
+        test_feed(mut t, images_test_apc("a=t,i=1,$format"))
+        test_feed(mut t, images_test_apc("a=T,i=2,f=24,s=1,v=1,c=1,r=1,C=1;AAAA"))
+        let _ = test_replies(mut t)
+        test_feed(mut t, images_test_apc("a=f,i=1,f=32,s=1,v=1;/wAA/w=="))
+        assert test_replies(mut t).contains("ENOSPC")
+        assert images_test_list(t).len() == 1
+    }
+}
+
+test "placeholder cells show the whole image, whatever part their placement names" {
+    let t = test_terminal(10, 1, "")
+    t.host.cell_width = 10
+    t.host.cell_height = 10
+    test_feed(mut t, images_test_apc("a=T,i=1,f=24,s=2,v=1,U=1,c=1,r=1,x=1,w=1,h=1;/wAAAP8A"))
+    test_feed(mut t, "\x1b[38;5;1m\u{10EEEE}")
+    let out: Vec<ImagePlacement> = []
+    t.placeholder_images(0, mut out)
+    assert out.len() == 1
+    assert out[0].source == ImageSource { x: 0, y: 0, width: 2, height: 1 }
+    assert out[0].width == 10 && out[0].height == 5
+}
+
+test "an animation keeps its time at the end of the clock" {
+    let t = images_test_playing()
+    for _ in 0..2u64 {
+        let tick = t.tick_images(0xFFFF_FFFF_FFFF_FFFF)
+        assert !tick.changed
+        assert tick.next_delay_ms == .Some(10)
+    }
+}
+
+test "deleting a range frees an image that nothing can name again" {
+    let t = test_terminal(10, 5, images_test_apc("a=T,f=24,s=1,v=1,c=1,r=1,C=1;AAAA"))
+    assert t.image(2147483647) is .Some(_)
+    test_feed(mut t, images_test_apc("a=d,d=r,x=2147483647,y=2147483647;"))
+    assert t.image(2147483647) is .None
+}

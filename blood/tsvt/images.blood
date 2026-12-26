@@ -1,0 +1,429 @@
+/// What a renderer draws from the shown screen: Kitty image placements, the pixels of stored
+/// images, and the placeholder cells that position virtual placements.
+///
+/// A renderer asks `Terminal.images_revision` every frame. When it changed, it asks `Terminal.images`
+/// again and uploads `Terminal.image_pixels` only for images whose `ImageInfo.revision` it has not seen.
+namespace tsvt
+
+/// One placement of the shown screen, lowest `z` first. Positions are relative to the top left of
+/// the shown screen. An image that scrolled partly off the top has a negative `row`.
+@derive(Copy)
+pub struct ImagePlacement {
+    pub image_id: u32
+    /// Client placement id; zero for an engine-assigned one.
+    pub placement_id: u32
+    /// Positioned by placeholder cells, which `Terminal.placeholder_images` turns into placements to
+    /// draw. Its own `row` and `column` are zero. Cells without a placement id show the first listed
+    /// virtual placement of their image.
+    pub virtual_placement: bool
+    pub column: i64
+    pub row: i64
+    /// Size in cells.
+    pub columns: u32
+    pub rows: u32
+    /// Offset of the image's top left corner inside its first cell, in pixels.
+    pub x_offset: u32
+    pub y_offset: u32
+    /// Size to draw `source` at, in pixels. It need not fill the cells. Zero for a virtual placement
+    /// and while the size of a cell is not set.
+    pub width: u32
+    pub height: u32
+    /// Source rectangle inside the image, in pixels.
+    pub source: ImageSource
+    /// Below the text when negative, which a virtual placement always is.
+    pub z: i32
+}
+
+/// A stored image. `revision` changes whenever the pixels `Terminal.image_pixels` returns change,
+/// including a change of the displayed animation frame, and `format` says how they are laid out.
+@derive(Copy, Eq, Show)
+pub struct ImageInfo {
+    pub width: u32
+    pub height: u32
+    pub format: ImageFormat
+    pub revision: u64
+}
+
+/// Sort key of one listed placement: lowest z first, then the image, external placements before
+/// engine-assigned ones, then the placement id.
+@derive(Copy, Eq, Ord)
+priv struct ImageOrder {
+    z: u64
+    image_id: u32
+    external_rank: u8
+    placement_id: u32
+    index: u64
+}
+
+/// Fills `out` with the placements of the shown screen that are at least partly visible, lowest
+/// z first. Virtual placements are listed whether or not their cells are on screen, so that the
+/// renderer can position them from `Terminal.placeholder_runs`. Replaces the contents of `out`.
+pub fn Terminal.images(t: Terminal, mut out: Vec<ImagePlacement>) {
+    out.clear()
+    if t.extras.len() == 0 { return }
+    images_collect(t, t.extras[0].graphics, graphics_grid(t), mut out)
+}
+
+priv fn images_collect(t: Terminal, st: KgfxState, grid: KgfxGrid, mut out: Vec<ImagePlacement>) {
+    let places = kgfx_places(st, t.first_row(), grid)
+    let corners = std.Map.new<u64, Point>()
+    let scanned = false
+    let shown: Vec<KgfxPlacementInfo> = []
+    let order: Vec<ImageOrder> = []
+    for i in 0..kgfx_placement_count(st) {
+        let .Some(info) = kgfx_placement_at(st, places, i, grid) else { continue }
+        if info.root is .Some(root) {
+            if !scanned {
+                placeholder_corners(t, st, mut corners)
+                scanned = true
+            }
+            let corner = corners.lookup(root) ?? continue
+            info.row += corner.row.to_i64()
+            info.column += corner.x.to_i64()
+        }
+        if info.virtual_placement { info.z = -1 }
+        if !images_listed(info, grid) { continue }
+        let z: i64 = info.z.to_i64() + 2147483648i64
+        let rank: u8 = if st.placements[i].internal { 1u8 } else { 0u8 }
+        order.push(ImageOrder { z: z.to_u64(), image_id: info.image_id, external_rank: rank, placement_id: st.placements[i].placement_id, index: shown.len() })
+        shown.push(info)
+    }
+    std.Vec.sort(mut order)
+    for item in order {
+        let info = shown[item.index]
+        out.push(ImagePlacement {
+            image_id: info.image_id,
+            placement_id: info.placement_id,
+            virtual_placement: info.virtual_placement,
+            column: info.column,
+            row: if info.virtual_placement { 0 } else { info.row - grid.active_top.to_i64() },
+            columns: info.columns,
+            rows: info.rows,
+            x_offset: info.x_offset,
+            y_offset: info.y_offset,
+            width: info.width,
+            height: info.height,
+            source: info.source,
+            z: info.z,
+        })
+    }
+}
+
+priv fn images_listed(info: KgfxPlacementInfo, grid: KgfxGrid) -> bool {
+    if info.virtual_placement { return true }
+    if !info.resolved || info.columns == 0u32 || info.rows == 0u32 || info.source.width == 0u32 || info.source.height == 0u32 { return false }
+    if grid.cell_width != 0u32 && (info.width == 0u32 || info.height == 0u32) { return false }
+    let top: i64 = info.row - grid.active_top.to_i64()
+    let left: i64 = info.column
+    top + info.rows.to_i64() > 0 && top < grid.rows.to_i64() && left + info.columns.to_i64() > 0 && left < grid.columns.to_i64()
+}
+
+/// Metadata of image `id` on the shown screen, or `None` when it is not stored.
+pub fn Terminal.image(t: Terminal, id: u32) -> Option<ImageInfo> {
+    if t.extras.len() == 0 { return .None }
+    image_info(t.extras[0].graphics, id, t.alternate)
+}
+
+priv fn image_info(st: KgfxState, id: u32, alternate: bool) -> Option<ImageInfo> {
+    let at: u64 = kgfx_image_index(st, id) ?? return .None
+    .Some(ImageInfo { width: st.images[at].width, height: st.images[at].height, format: st.images[at].format, revision: st.images[at].generation * 2u64 + alt_bit(alternate) })
+}
+
+priv fn alt_bit(alternate: bool) -> u64 {
+    if alternate { 1u64 } else { 0u64 }
+}
+
+/// Pixels of image `id` as they are shown now: the displayed animation frame, or the root image when
+/// no frame is displayed. `None` when the image is not stored. The slice is valid until the terminal
+/// changes.
+pub fn Terminal.image_pixels(t: Terminal, id: u32) -> Option<[u8]> {
+    if t.extras.len() == 0 { return .None }
+    let at: u64 = kgfx_image_index(t.extras[0].graphics, id) ?? return .None
+    .Some(kgfx_shown_pixels(t.extras[0].graphics, at))
+}
+
+/// A number that changes whenever the stored images or placements change, whenever a displayed
+/// animation frame changes, and whenever the shown screen changes to the other one. It does not
+/// change when the screen scrolls or resizes, or when placeholder cells change: the renderer asks
+/// `Terminal.images` again after those, as it does for cells. Cheap to read.
+pub fn Terminal.images_revision(t: Terminal) -> u64 {
+    if t.extras.len() == 0 { return 0 }
+    t.extras[0].graphics.revision * 2u64 + alt_bit(t.alternate)
+}
+
+/// Result of `Terminal.tick_images`.
+///
+/// Renderer use: call `Terminal.tick_images(now)` with a monotonic clock you own, for example once
+/// per frame or when the timer you set for `next_delay_ms` fires. When `changed` is true, the
+/// displayed pixels of some image changed, so upload them again (`Terminal.images_revision` moved too)
+/// and redraw. When `next_delay_ms` is `Some(d)`, call again after `d` milliseconds; `None` means
+/// nothing is animating and no timer is needed. The engine reads no clock: a clock that moves
+/// backwards, or a frame anchored after `now_ms`, re-anchors at `now_ms`.
+@derive(Copy, Eq, Show)
+pub struct ImageTick {
+    pub changed: bool
+    pub next_delay_ms: Option<u64>
+}
+
+/// Advances the animations of the shown screen to `now_ms` (milliseconds on a clock the caller
+/// owns; the engine reads no clock). Each image advances by at most one frame per call. Stopped
+/// images, images without frames and images with no placement are not touched, so a tick over
+/// screens without animation costs one comparison per image. See `ImageTick` for what to do with
+/// the result.
+pub fn Terminal.tick_images(mut t: Terminal, now_ms: u64) -> ImageTick {
+    if t.extras.len() == 0 { return ImageTick { changed: false, next_delay_ms: .None } }
+    kgfx_animation_tick(mut t.extras[0].graphics, now_ms)
+}
+
+/// Placeholder cells of one screen row that name an image (`U+10EEEE`), as runs of consecutive
+/// fragments.
+@derive(Copy, Eq, Show)
+pub struct PlaceholderRun {
+    pub image_id: u32
+    /// Placement id from the underline color; zero when unspecified.
+    pub placement_id: u32
+    /// Fragment row and column of the run's first cell, zero-based inside the image grid.
+    pub img_row: u32
+    pub img_col: u32
+    pub width: u32
+    /// Column of the run's first cell.
+    pub screen_col: u64
+}
+
+/// Replaces the contents of `out` with the placeholder runs of screen row `y`. A run is a
+/// sequence of placeholder cells on this row with the same image and placement ids and consecutive
+/// fragment columns. A missing row or column diacritic follows the run's left neighbor (zero at the
+/// start of a run), as does a missing third diacritic, the high byte of the image id. A diacritic outside
+/// the table counts as missing. Any other cell ends the run.
+pub fn Terminal.placeholder_runs(t: Terminal, y: u64, mut out: Vec<PlaceholderRun>) {
+    out.clear()
+    if t.row_flags(y) & ROW_PLACEHOLDER == 0 { return }
+    let open: bool = false
+    let run: PlaceholderCell = PlaceholderCell { image_low: 0u32, image_high: .None, placement_id: 0u32, row: .None, col: .None, width: 0u32, screen_col: 0u64 }
+    for x in 0..t.cols {
+        let cell: u64 = t.cell(x, y)
+        let base: u32 = 0u32
+        let d0: u32 = 0u32
+        let d1: u32 = 0u32
+        let d2: u32 = 0u32
+        if cell & CELL_TAG == 0 {
+            base = (cell & CELL_PAYLOAD).to_u32()
+        } else if cell & CELL_TAG == TAG_CLUSTER {
+            let scalars: [u32] = t.cluster(cell)
+            if scalars.len() > 0 { base = scalars[0] }
+            if scalars.len() > 1 { d0 = scalars[1] }
+            if scalars.len() > 2 { d1 = scalars[2] }
+            if scalars.len() > 3 { d2 = scalars[3] }
+        }
+        if base != PLACEHOLDER {
+            if open {
+                out.push(placeholder_complete(run))
+                open = false
+            }
+            continue
+        }
+        let style: Style = t.style(cell)
+        let cur: PlaceholderCell = placeholder_init(d0, d1, d2, style.fg & 0xFFFFFFu32, style.underline & 0xFFFFFFu32, x)
+        if open && placeholder_can_append(run, cur) {
+            run.width = run.width + 1u32
+        } else {
+            if open { out.push(placeholder_complete(run)) }
+            run = placeholder_start(cur)
+            open = true
+        }
+    }
+    if open { out.push(placeholder_complete(run)) }
+}
+
+/// Replaces the contents of `out` with what the placeholder cells of screen row `y` show, as placements
+/// to draw like those of `Terminal.images`. The whole image fits into the cells of its virtual placement, keeps
+/// its proportions and stands in their middle. Empty while the size of a cell is not set.
+pub fn Terminal.placeholder_images(t: Terminal, y: u64, mut out: Vec<ImagePlacement>) {
+    out.clear()
+    if t.extras.len() == 0 { return }
+    let runs: Vec<PlaceholderRun> = []
+    t.placeholder_runs(y, mut runs)
+    if runs.len() == 0 { return }
+    let targets = placeholder_targets(t.extras[0].graphics)
+    for run in runs {
+        let at = placeholder_target(targets, run) ?? continue
+        if placeholder_image(t.extras[0].graphics.placements[at], graphics_grid(t), run, y) is .Some(shown) { out.push(shown) }
+    }
+}
+
+/// The virtual placements by the ids that placeholder cells name. Placement id zero stands for the
+/// first one of the image in the order of `Terminal.images`.
+priv fn placeholder_targets(st: KgfxState) -> std.Map<KgfxKey, u64> {
+    let targets = std.Map.new<KgfxKey, u64>()
+    for i in 0..st.placements.len() {
+        let p = st.placements[i]
+        if !p.virtual_placement { continue }
+        if !p.internal { let _ = targets.insert(KgfxKey { image_id: p.image_id, placement_id: p.placement_id }, i) }
+        let unnamed = KgfxKey { image_id: p.image_id }
+        if targets.lookup(unnamed) is .Some(k) && !kgfx_preferred(p, st.placements[k]) { continue }
+        let _ = targets.insert(unnamed, i)
+    }
+    targets
+}
+
+priv fn placeholder_target(targets: std.Map<KgfxKey, u64>, run: PlaceholderRun) -> Option<u64> {
+    targets.lookup(KgfxKey { image_id: run.image_id, placement_id: run.placement_id })
+}
+
+/// The part of the virtual placement `p` that `run` shows, or `None` when the image does not reach
+/// into its cells.
+priv fn placeholder_image(p: KgfxPlacement, grid: KgfxGrid, run: PlaceholderRun, y: u64) -> Option<ImagePlacement> {
+    let (columns, rows): (u32, u32) = kgfx_virtual_grid(p, grid)
+    let cell_w = grid.cell_width.to_f64()
+    let cell_h = grid.cell_height.to_f64()
+    let image_w = p.image_width.to_f64()
+    let image_h = p.image_height.to_f64()
+    let box_w = columns.to_f64() * cell_w
+    let box_h = rows.to_f64() * cell_h
+    if image_w == 0.0 || image_h == 0.0 || box_w == 0.0 || box_h == 0.0 { return .None }
+    let scale = if image_w * box_h > image_h * box_w { box_w / image_w } else { box_h / image_h }
+    // The image and the cells of the run, in pixels of the box. A thin image keeps one pixel.
+    let (shown_w, shown_h): (f64, f64) = (std.f64.max(image_w * scale, 1.0), std.f64.max(image_h * scale, 1.0))
+    let (left, top): (f64, f64) = ((box_w - shown_w) / 2.0, (box_h - shown_h) / 2.0)
+    let (run_x, run_y): (f64, f64) = (run.img_col.to_f64() * cell_w, run.img_row.to_f64() * cell_h)
+    let x0 = std.f64.max(run_x, left)
+    let y0 = std.f64.max(run_y, top)
+    let x1 = std.f64.min(run_x + run.width.to_f64() * cell_w, left + shown_w)
+    let y1 = std.f64.min(run_y + cell_h, top + shown_h)
+    if x1 <= x0 || y1 <= y0 { return .None }
+    // Edges are rounded, not sizes, so that neighboring runs neither overlap nor leave a gap.
+    let (x_offset, y_offset): (u32, u32) = (std.f64.round(x0 - run_x).to_u32(), std.f64.round(y0 - run_y).to_u32())
+    let (width, height): (u32, u32) = (std.f64.round(x1 - run_x).to_u32() - x_offset, std.f64.round(y1 - run_y).to_u32() - y_offset)
+    if width == 0 || height == 0 { return .None }
+    let (source_x, source_width): (u32, u32) = placeholder_source((x0 - left) / shown_w, (x1 - left) / shown_w, p.image_width)
+    let (source_y, source_height): (u32, u32) = placeholder_source((y0 - top) / shown_h, (y1 - top) / shown_h, p.image_height)
+    .Some(ImagePlacement {
+        image_id: p.image_id
+        placement_id: run.placement_id
+        virtual_placement: false
+        column: run.screen_col.to_i64()
+        row: y.to_i64()
+        columns: run.width
+        rows: 1
+        x_offset
+        y_offset
+        width
+        height
+        source: ImageSource { x: source_x, y: source_y, width: source_width, height: source_height }
+        z: -1
+    })
+}
+
+/// First pixel and number of pixels, of `size` in a row or column, that the stretch between two edges
+/// shows: at least one pixel. The edges are parts of the whole.
+priv fn placeholder_source(from: f64, to: f64, size: u32) -> (u32, u32) {
+    let start = std.f64.round(from * size.to_f64()).to_u32()
+    let end = std.num.min(std.f64.round(to * size.to_f64()).to_u32(), size)
+    if start < end { (start, end - start) } else { (std.num.min(((from + to) / 2.0 * size.to_f64()).to_u32(), size - 1), 1) }
+}
+
+/// The top left corner of the placeholder cells that each placement has on the shown screen, as an
+/// absolute row and a column, by the placement's index.
+priv fn placeholder_corners(t: Terminal, st: KgfxState, mut out: std.Map<u64, Point>) {
+    let targets = placeholder_targets(st)
+    let runs: Vec<PlaceholderRun> = []
+    for y in 0..t.rows {
+        t.placeholder_runs(y, mut runs)
+        for run in runs {
+            let at = placeholder_target(targets, run) ?? continue
+            let corner = out.lookup(at) ?? Point { row: t.screen.scrolled + y, x: run.screen_col }
+            let _ = out.insert(at, Point { row: corner.row, x: std.num.min(corner.x, run.screen_col) })
+        }
+    }
+}
+
+/// One placeholder cell, or the run being built from them. Absent diacritics stay `None`
+/// until the run starts.
+@derive(Copy)
+priv struct PlaceholderCell {
+    image_low: u32
+    image_high: Option<u32>
+    placement_id: u32
+    row: Option<u32>
+    col: Option<u32>
+    width: u32
+    screen_col: u64
+}
+
+priv fn placeholder_init(d0: u32, d1: u32, d2: u32, fg: u32, ul: u32, x: u64) -> PlaceholderCell {
+    let high: Option<u32> = .None
+    if placeholder_index(d2) is .Some(v) {
+        if v <= 255u32 { high = .Some(v) }
+    }
+    PlaceholderCell { image_low: fg, image_high: high, placement_id: ul, row: placeholder_index(d0), col: placeholder_index(d1), width: 1u32, screen_col: x }
+}
+
+/// A run starts from its first cell: missing row and column diacritics are zero.
+priv fn placeholder_start(c: PlaceholderCell) -> PlaceholderCell {
+    PlaceholderCell { image_low: c.image_low, image_high: c.image_high, placement_id: c.placement_id, row: .Some(c.row ?? 0u32), col: .Some(c.col ?? 0u32), width: c.width, screen_col: c.screen_col }
+}
+
+/// Whether `other` continues `run` (the cell's own width is the run's width so far).
+priv fn placeholder_can_append(run: PlaceholderCell, other: PlaceholderCell) -> bool {
+    let next_col: u32 = (run.col ?? 0u32) + run.width
+    run.image_low == other.image_low && run.placement_id == other.placement_id && (other.row is .None || other.row == run.row) && (other.col is .None || other.col == .Some(next_col)) && (other.image_high is .None || other.image_high == run.image_high)
+}
+
+priv fn placeholder_complete(run: PlaceholderCell) -> PlaceholderRun {
+    PlaceholderRun { image_id: run.image_low | ((run.image_high ?? 0u32) << 24u32), placement_id: run.placement_id, img_row: run.row ?? 0u32, img_col: run.col ?? 0u32, width: run.width, screen_col: run.screen_col }
+}
+
+/// Row or column value of a diacritic codepoint: its index in the table, or `None` outside it.
+priv fn placeholder_index(cp: u32) -> Option<u32> {
+    let lo: u64 = 0
+    let hi: u64 = 297
+    while lo < hi {
+        let mid: u64 = (lo + hi) / 2
+        let v: u32 = KGFX_DIACRITICS[mid]
+        if v == cp { return .Some(mid.to_u32()) }
+        if v < cp { lo = mid + 1 } else { hi = mid }
+    }
+    .None
+}
+
+/// Kitty row and column diacritics, indexed by the value they encode (Kitty `rowcolumn-diacritics.txt`).
+priv const KGFX_DIACRITICS: [u32; 297] = [
+    0x0305, 0x030D, 0x030E, 0x0310, 0x0312, 0x033D, 0x033E, 0x033F,
+    0x0346, 0x034A, 0x034B, 0x034C, 0x0350, 0x0351, 0x0352, 0x0357,
+    0x035B, 0x0363, 0x0364, 0x0365, 0x0366, 0x0367, 0x0368, 0x0369,
+    0x036A, 0x036B, 0x036C, 0x036D, 0x036E, 0x036F, 0x0483, 0x0484,
+    0x0485, 0x0486, 0x0487, 0x0592, 0x0593, 0x0594, 0x0595, 0x0597,
+    0x0598, 0x0599, 0x059C, 0x059D, 0x059E, 0x059F, 0x05A0, 0x05A1,
+    0x05A8, 0x05A9, 0x05AB, 0x05AC, 0x05AF, 0x05C4, 0x0610, 0x0611,
+    0x0612, 0x0613, 0x0614, 0x0615, 0x0616, 0x0617, 0x0657, 0x0658,
+    0x0659, 0x065A, 0x065B, 0x065D, 0x065E, 0x06D6, 0x06D7, 0x06D8,
+    0x06D9, 0x06DA, 0x06DB, 0x06DC, 0x06DF, 0x06E0, 0x06E1, 0x06E2,
+    0x06E4, 0x06E7, 0x06E8, 0x06EB, 0x06EC, 0x0730, 0x0732, 0x0733,
+    0x0735, 0x0736, 0x073A, 0x073D, 0x073F, 0x0740, 0x0741, 0x0743,
+    0x0745, 0x0747, 0x0749, 0x074A, 0x07EB, 0x07EC, 0x07ED, 0x07EE,
+    0x07EF, 0x07F0, 0x07F1, 0x07F3, 0x0816, 0x0817, 0x0818, 0x0819,
+    0x081B, 0x081C, 0x081D, 0x081E, 0x081F, 0x0820, 0x0821, 0x0822,
+    0x0823, 0x0825, 0x0826, 0x0827, 0x0829, 0x082A, 0x082B, 0x082C,
+    0x082D, 0x0951, 0x0953, 0x0954, 0x0F82, 0x0F83, 0x0F86, 0x0F87,
+    0x135D, 0x135E, 0x135F, 0x17DD, 0x193A, 0x1A17, 0x1A75, 0x1A76,
+    0x1A77, 0x1A78, 0x1A79, 0x1A7A, 0x1A7B, 0x1A7C, 0x1B6B, 0x1B6D,
+    0x1B6E, 0x1B6F, 0x1B70, 0x1B71, 0x1B72, 0x1B73, 0x1CD0, 0x1CD1,
+    0x1CD2, 0x1CDA, 0x1CDB, 0x1CE0, 0x1DC0, 0x1DC1, 0x1DC3, 0x1DC4,
+    0x1DC5, 0x1DC6, 0x1DC7, 0x1DC8, 0x1DC9, 0x1DCB, 0x1DCC, 0x1DD1,
+    0x1DD2, 0x1DD3, 0x1DD4, 0x1DD5, 0x1DD6, 0x1DD7, 0x1DD8, 0x1DD9,
+    0x1DDA, 0x1DDB, 0x1DDC, 0x1DDD, 0x1DDE, 0x1DDF, 0x1DE0, 0x1DE1,
+    0x1DE2, 0x1DE3, 0x1DE4, 0x1DE5, 0x1DE6, 0x1DFE, 0x20D0, 0x20D1,
+    0x20D4, 0x20D5, 0x20D6, 0x20D7, 0x20DB, 0x20DC, 0x20E1, 0x20E7,
+    0x20E9, 0x20F0, 0x2CEF, 0x2CF0, 0x2CF1, 0x2DE0, 0x2DE1, 0x2DE2,
+    0x2DE3, 0x2DE4, 0x2DE5, 0x2DE6, 0x2DE7, 0x2DE8, 0x2DE9, 0x2DEA,
+    0x2DEB, 0x2DEC, 0x2DED, 0x2DEE, 0x2DEF, 0x2DF0, 0x2DF1, 0x2DF2,
+    0x2DF3, 0x2DF4, 0x2DF5, 0x2DF6, 0x2DF7, 0x2DF8, 0x2DF9, 0x2DFA,
+    0x2DFB, 0x2DFC, 0x2DFD, 0x2DFE, 0x2DFF, 0xA66F, 0xA67C, 0xA67D,
+    0xA6F0, 0xA6F1, 0xA8E0, 0xA8E1, 0xA8E2, 0xA8E3, 0xA8E4, 0xA8E5,
+    0xA8E6, 0xA8E7, 0xA8E8, 0xA8E9, 0xA8EA, 0xA8EB, 0xA8EC, 0xA8ED,
+    0xA8EE, 0xA8EF, 0xA8F0, 0xA8F1, 0xAAB0, 0xAAB2, 0xAAB3, 0xAAB7,
+    0xAAB8, 0xAABE, 0xAABF, 0xAAC1, 0xFE20, 0xFE21, 0xFE22, 0xFE23,
+    0xFE24, 0xFE25, 0xFE26, 0x10A0F, 0x10A38, 0x1D185, 0x1D186, 0x1D187,
+    0x1D188, 0x1D189, 0x1D1AA, 0x1D1AB, 0x1D1AC, 0x1D1AD, 0x1D242, 0x1D243,
+    0x1D244,
+]

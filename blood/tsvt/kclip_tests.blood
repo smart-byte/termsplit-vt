@@ -1,0 +1,240 @@
+namespace tsvt
+
+priv fn kt_ctx() -> KclipCtx {
+    KclipCtx { read_supported: true, write_supported: true }
+}
+
+priv fn kt_write_of(n: KclipNext) -> Option<ClipboardWrite> {
+    match n {
+        .Write(w) => .Some(w.clone()),
+        _ => .None,
+    }
+}
+
+priv fn kt_read_of(n: KclipNext) -> Option<ClipboardRead> {
+    match n {
+        .Read(r) => .Some(r.clone()),
+        _ => .None,
+    }
+}
+
+priv fn kt_text(b: std.bytes.Bytes) -> str {
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+test "metadata that is structurally invalid or names no known operation is ignored" {
+    assert kclip_metadata_parse(b"") is .Ignored
+    assert kclip_metadata_parse(b"type=write:loc") is .Ignored
+    assert kclip_metadata_parse(b"type=write:") is .Ignored
+    assert kclip_metadata_parse(b"id=1") is .Ignored
+    assert kclip_metadata_parse(b"type=bogus") is .Ignored
+    assert kclip_metadata_parse(b"type=write:id=7") is .Valid(_)
+}
+
+test "repeated keys keep the last value and an invalid operation value ignores the command" {
+    match kclip_metadata_parse(b"type=read:id=a:id=b.c") {
+        .Valid(m) => {
+            assert m.id == "b.c"
+            assert m.operation == .Read
+        }
+        _ => assert false,
+    }
+    assert kclip_metadata_parse(b"type=write:type=zz") is .Ignored
+}
+
+test "a bad mime, name, or id value is invalid, but an overlong password reads as empty" {
+    assert kclip_metadata_parse(b"type=write:mime=!!") is .Invalid(.Write)
+    assert kclip_metadata_parse(b"type=write:name=!!") is .Invalid(.Write)
+    assert kclip_metadata_parse(b"type=write:pw=!!") is .Invalid(.Write)
+    for (groups, kept) in [(42u64, 126u64), (43, 0), (44, 0), (60, 0)] {
+        let raw = std.bytes.of_str("type=read:pw=${"QUFB".repeat(groups)}")
+        match kclip_metadata_parse(raw.view_of()) {
+            .Valid(m) => assert m.password.len() == kept,
+            _ => assert false,
+        }
+    }
+}
+
+test "the primary location is recognized and the read names one-time requests" {
+    match kclip_metadata_parse(b"type=write:loc=primary:id=9") {
+        .Valid(m) => assert m.location == .Primary,
+        _ => assert false,
+    }
+    match kclip_metadata_parse(b"type=write:loc=other") {
+        .Valid(m) => assert m.location == .Standard,
+        _ => assert false,
+    }
+}
+
+test "a basic write commits its representations and the reply names the opening id" {
+    let st = KclipState.new()
+    let open = kclip_handle(mut st, b"type=write:id=7:name=YXBw:pw=cHc=", .St, kt_ctx())
+    assert kt_text(open.reply) == ""
+    let data = kclip_handle(mut st, b"type=wdata:mime=dGV4dC9wbGFpbg==;aGVsbG8=", .St, kt_ctx())
+    assert kt_text(data.reply) == ""
+    let commit = kclip_handle(mut st, b"type=wdata", .Bel, kt_ctx())
+    let w = kt_write_of(commit.next)
+    assert w is .Some(_)
+    let write = w.unwrap_or(ClipboardWrite { location: .Standard, id: "", password: "", name: "", contents: [], granted: false, can_remember: false, end: .St })
+    assert write.name == "app"
+    assert write.password == "pw"
+    assert write.contents.len() == 1
+    assert write.contents[0].mime == "text/plain"
+    assert kt_text(write.contents[0].data) == "hello"
+    assert write.can_remember
+    assert !write.granted
+    let reply = kclip_write_finish(mut st, write, .Success(false))
+    assert kt_text(reply) == "\x1b]5522;type=write:status=DONE:id=7\x07"
+}
+
+test "data for an unopened write and an unknown MIME-less commit do nothing" {
+    let st = KclipState.new()
+    assert kclip_handle(mut st, b"type=wdata:mime=dGV4dC9wbGFpbg==;aGk=", .St, kt_ctx()).reply.len() == 0
+    assert kclip_handle(mut st, b"type=wdata", .St, kt_ctx()).reply.len() == 0
+}
+
+test "an invalid base64 chunk aborts the transaction with EINVAL naming its id" {
+    let st = KclipState.new()
+    let _ = kclip_handle(mut st, b"type=write:id=3", .St, kt_ctx())
+    let bad = kclip_handle(mut st, b"type=wdata:mime=dGV4dC9wbGFpbg==;a!b=", .St, kt_ctx())
+    assert kt_text(bad.reply) == "\x1b]5522;type=write:status=EINVAL:id=3\x1b\\"
+    assert kclip_handle(mut st, b"type=wdata", .St, kt_ctx()).next is .Idle
+}
+
+test "an unpadded stream split across chunks decodes and a padded quartet must end its chunk" {
+    let st = KclipState.new()
+    let _ = kclip_handle(mut st, b"type=write:id=1", .St, kt_ctx())
+    let _ = kclip_handle(mut st, b"type=wdata:mime=dGV4dC9wbGFpbg==;aGVs", .St, kt_ctx())
+    let _ = kclip_handle(mut st, b"type=wdata:mime=dGV4dC9wbGFpbg==;bG8=", .St, kt_ctx())
+    let w = kt_write_of(kclip_handle(mut st, b"type=wdata", .St, kt_ctx()).next)
+    let write = w.unwrap_or(ClipboardWrite { location: .Standard, id: "", password: "", name: "", contents: [], granted: false, can_remember: false, end: .St })
+    assert write.contents.len() == 1
+    assert kt_text(write.contents[0].data) == "hello"
+    let st2 = KclipState.new()
+    let _ = kclip_handle(mut st2, b"type=write:id=1", .St, kt_ctx())
+    let bad = kclip_handle(mut st2, b"type=wdata:mime=dGV4dC9wbGFpbg==;YQ==YQ==", .St, kt_ctx())
+    assert kt_text(bad.reply) == "\x1b]5522;type=write:status=EINVAL:id=1\x1b\\"
+}
+
+test "a write over its decoded-size limit is refused with EFBIG" {
+    let st = KclipState.with_max_write(4)
+    let _ = kclip_handle(mut st, b"type=write:id=5", .St, kt_ctx())
+    let big = kclip_handle(mut st, b"type=wdata:mime=dGV4dC9wbGFpbg==;aGVsbG8=", .St, kt_ctx())
+    assert kt_text(big.reply) == "\x1b]5522;type=write:status=EFBIG:id=5\x1b\\"
+}
+
+test "aliases name a representation that is copied at commit" {
+    let st = KclipState.new()
+    let _ = kclip_handle(mut st, b"type=write:id=2", .St, kt_ctx())
+    let _ = kclip_handle(mut st, b"type=wdata:mime=dGV4dC9wbGFpbg==;aGk=", .St, kt_ctx())
+    let _ = kclip_handle(mut st, b"type=walias:mime=dGV4dC9wbGFpbg==;dGV4dC9odG1s", .St, kt_ctx())
+    let w = kt_write_of(kclip_handle(mut st, b"type=wdata", .St, kt_ctx()).next)
+    let write = w.unwrap_or(ClipboardWrite { location: .Standard, id: "", password: "", name: "", contents: [], granted: false, can_remember: false, end: .St })
+    assert write.contents.len() == 2
+    assert write.contents[1].mime == "text/html"
+    assert kt_text(write.contents[1].data) == "hi"
+}
+
+test "copies for aliases count against the limit of the write" {
+    let st = KclipState.with_max_write(8)
+    let _ = kclip_handle(mut st, b"type=write:id=2", .St, kt_ctx())
+    let _ = kclip_handle(mut st, b"type=wdata:mime=dGV4dC9wbGFpbg==;YWJjZA==", .St, kt_ctx())
+    let _ = kclip_handle(mut st, b"type=walias:mime=dGV4dC9wbGFpbg==;YS9hIGIvYiBjL2MgdGV4dC9wbGFpbg==", .St, kt_ctx())
+    let w = kt_write_of(kclip_handle(mut st, b"type=wdata", .St, kt_ctx()).next)
+    let write = w.unwrap_or(ClipboardWrite { location: .Standard, id: "", password: "", name: "", contents: [], granted: false, can_remember: false, end: .St })
+    assert write.contents.len() == 2
+    assert write.contents[0].mime == "text/plain" && kt_text(write.contents[0].data) == "abcd"
+    assert write.contents[1].mime == "a/a" && kt_text(write.contents[1].data) == "abcd"
+}
+
+test "every ASCII whitespace character separates the types of a read" {
+    let st = KclipState.new()
+    let .Some(read) = kt_read_of(kclip_handle(mut st, b"type=read;C2EvYgsMYy9kIAkNCi4L", .St, kt_ctx()).next) else { assert false; return }
+    assert read.list && read.mimes == ["a/b", "c/d"]
+}
+
+test "a read asks the host for the requested types and encodes its reply in chunks" {
+    let st = KclipState.new()
+    let outcome = kclip_handle(mut st, b"type=read:id=7;dGV4dC9wbGFpbiAu", .St, kt_ctx())
+    let r = kt_read_of(outcome.next)
+    assert r is .Some(_)
+    let read = r.unwrap_or(ClipboardRead { location: .Standard, id: "", password: "", name: "", mimes: [], list: false, granted: false, can_remember: false, end: .St })
+    assert read.list
+    assert read.mimes.len() == 1
+    let data = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < 4097 {
+        data.push_byte('a')
+        i += 1
+    }
+    let reply = kclip_read_finish(mut st, read, .Success(ClipboardReadReply {
+        remember: false,
+        available: ["text/plain"],
+        contents: [ClipboardContent { mime: "text/plain", data: data }],
+    }))
+    let text = kt_text(reply)
+    assert text.starts_with("\x1b]5522;type=read:status=OK")
+    assert text.ends_with("\x1b]5522;type=read:status=DONE:id=7\x1b\\")
+    assert text.contains(":status=DATA:id=7:mime=dGV4dC9wbGFpbg==;")
+}
+
+test "a read without the read capability is refused with EPERM" {
+    let st = KclipState.new()
+    let ctx = KclipCtx { read_supported: false, write_supported: true }
+    let reply = kclip_handle(mut st, b"type=read:id=4;Lg==", .St, ctx)
+    assert kt_text(reply.reply) == "\x1b]5522;type=read:status=EPERM:id=4\x1b\\"
+}
+
+test "a write without the write capability is refused with ENOSYS" {
+    let st = KclipState.new()
+    let ctx = KclipCtx { read_supported: true, write_supported: false }
+    let reply = kclip_handle(mut st, b"type=write:id=8", .St, ctx)
+    assert kt_text(reply.reply) == "\x1b]5522;type=write:status=ENOSYS:id=8\x1b\\"
+}
+
+test "a one-time grant is consumed by the first write that asks for it" {
+    let st = KclipState.new()
+    let open = kclip_handle(mut st, b"type=write:id=1:name=YXBw:pw=c2VjcmV0", .St, kt_ctx())
+    let _ = open
+    let first = kt_write_of(kclip_handle(mut st, b"type=wdata", .St, kt_ctx()).next)
+    let w1 = first.unwrap_or(ClipboardWrite { location: .Standard, id: "", password: "", name: "", contents: [], granted: false, can_remember: false, end: .St })
+    assert !w1.granted
+    let done = kclip_write_finish(mut st, w1, .Success(true))
+    assert kt_text(done) == "\x1b]5522;type=write:status=DONE:id=1\x1b\\"
+    let _ = kclip_handle(mut st, b"type=write:id=2:name=YXBw:pw=c2VjcmV0", .St, kt_ctx())
+    let second = kt_write_of(kclip_handle(mut st, b"type=wdata", .St, kt_ctx()).next)
+    let w2 = second.unwrap_or(ClipboardWrite { location: .Standard, id: "", password: "", name: "", contents: [], granted: false, can_remember: false, end: .St })
+    assert w2.granted
+}
+
+test "types of a clipboard read that are too long to be one are left out" {
+    let t = Terminal.new(Config { cols: 4, rows: 1 })
+    t.host.clipboard_read = true
+    let types = std.bytes.of_str("${test_repeat("a", 257)} text/plain")
+    let encoded = std.bytes.Bytes.new()
+    b64_encode(types.view_of(), mut encoded)
+    test_feed(mut t, "\x1b]5522;type=read;${std.text.from_utf8_lossy(encoded.view_of())}\x1b\\")
+    let .Some(.ClipboardRead(read)) = t.next_event() else { assert false; return }
+    assert read.mimes.len() == 1
+    assert read.mimes[0] == "text/plain"
+}
+
+test "a copy that does not fit leaves room for a later one that does" {
+    let st = KclipState.with_max_write(6)
+    for body in ["type=write:id=7", "type=wdata:mime=YS9h;YWJjZA==", "type=wdata:mime=Yi9i;eA==", "type=walias:mime=YS9h;Yy9j", "type=walias:mime=Yi9i;ZC9k"] {
+        let _ = kclip_handle(mut st, std.bytes.of_str(body), .St, kt_ctx())
+    }
+    let .Some(write) = kt_write_of(kclip_handle(mut st, b"type=wdata", .St, kt_ctx()).next) else { assert false; return }
+    assert write.contents.len() == 3
+    assert write.contents[2].mime == "d/d" && kt_text(write.contents[2].data) == "x"
+}
+
+test "a clipboard request is refused when nobody takes the events" {
+    let t = Terminal.new(Config { cols: 10, rows: 1, events: false })
+    t.host.clipboard_read = true
+    t.host.clipboard_write = true
+    test_feed(mut t, "\x1b]5522;type=read:id=7;dGV4dC9wbGFpbg==\x07")
+    assert test_replies(mut t).contains("EPERM")
+    test_feed(mut t, "\x1b]5522;type=write:id=7\x07\x1b]5522;type=wdata\x07")
+    assert test_replies(mut t).contains("ENOSYS")
+}

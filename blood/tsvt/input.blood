@@ -1,0 +1,1914 @@
+/// Keyboard, mouse, focus and paste input encoders. Each encoder appends the
+/// PTY bytes for one normalized event to `out`; nothing is written on error.
+namespace tsvt
+
+/// Largest UTF-8 associated text accepted by `key_encode`.
+priv const INPUT_KEY_MAX_UTF8_BYTES: u64 = 4096
+/// Output ceiling of the legacy encoder.
+priv const INPUT_LEGACY_KEY_MAX_ENCODED_BYTES: u64 = 4096
+/// Output ceiling of the Kitty encoder.
+priv const INPUT_KITTY_KEY_MAX_ENCODED_BYTES: u64 = 16417
+/// Largest Unicode scalar value that fits the `u21` unshifted-codepoint field.
+priv const INPUT_MAX_UNSHIFTED_CODEPOINT: u32 = 0x1f_ffff
+
+/// Physical key identity; the ordinal is the wire code used by JavaScript callers.
+@derive(Copy, Eq, Show)
+pub enum Key {
+    Unidentified
+    Backquote
+    Backslash
+    BracketLeft
+    BracketRight
+    Comma
+    Digit0
+    Digit1
+    Digit2
+    Digit3
+    Digit4
+    Digit5
+    Digit6
+    Digit7
+    Digit8
+    Digit9
+    Equal
+    IntlBackslash
+    IntlRo
+    IntlYen
+    KeyA
+    KeyB
+    KeyC
+    KeyD
+    KeyE
+    KeyF
+    KeyG
+    KeyH
+    KeyI
+    KeyJ
+    KeyK
+    KeyL
+    KeyM
+    KeyN
+    KeyO
+    KeyP
+    KeyQ
+    KeyR
+    KeyS
+    KeyT
+    KeyU
+    KeyV
+    KeyW
+    KeyX
+    KeyY
+    KeyZ
+    Minus
+    Period
+    Quote
+    Semicolon
+    Slash
+    AltLeft
+    AltRight
+    Backspace
+    CapsLock
+    ContextMenu
+    ControlLeft
+    ControlRight
+    Enter
+    MetaLeft
+    MetaRight
+    ShiftLeft
+    ShiftRight
+    Space
+    Tab
+    Convert
+    KanaMode
+    NonConvert
+    Delete
+    End
+    Help
+    Home
+    Insert
+    PageDown
+    PageUp
+    ArrowDown
+    ArrowLeft
+    ArrowRight
+    ArrowUp
+    NumLock
+    Numpad0
+    Numpad1
+    Numpad2
+    Numpad3
+    Numpad4
+    Numpad5
+    Numpad6
+    Numpad7
+    Numpad8
+    Numpad9
+    NumpadAdd
+    NumpadBackspace
+    NumpadClear
+    NumpadClearEntry
+    NumpadComma
+    NumpadDecimal
+    NumpadDivide
+    NumpadEnter
+    NumpadEqual
+    NumpadMemoryAdd
+    NumpadMemoryClear
+    NumpadMemoryRecall
+    NumpadMemoryStore
+    NumpadMemorySubtract
+    NumpadMultiply
+    NumpadParenLeft
+    NumpadParenRight
+    NumpadSubtract
+    NumpadSeparator
+    NumpadUp
+    NumpadDown
+    NumpadRight
+    NumpadLeft
+    NumpadBegin
+    NumpadHome
+    NumpadEnd
+    NumpadInsert
+    NumpadDelete
+    NumpadPageUp
+    NumpadPageDown
+    Escape
+    F1
+    F2
+    F3
+    F4
+    F5
+    F6
+    F7
+    F8
+    F9
+    F10
+    F11
+    F12
+    F13
+    F14
+    F15
+    F16
+    F17
+    F18
+    F19
+    F20
+    F21
+    F22
+    F23
+    F24
+    F25
+    Fn
+    FnLock
+    PrintScreen
+    ScrollLock
+    Pause
+    BrowserBack
+    BrowserFavorites
+    BrowserForward
+    BrowserHome
+    BrowserRefresh
+    BrowserSearch
+    BrowserStop
+    Eject
+    LaunchApp1
+    LaunchApp2
+    LaunchMail
+    MediaPlayPause
+    MediaSelect
+    MediaStop
+    MediaTrackNext
+    MediaTrackPrevious
+    Power
+    Sleep
+    AudioVolumeDown
+    AudioVolumeMute
+    AudioVolumeUp
+    WakeUp
+    Copy
+    Cut
+    Paste
+}
+
+/// Decodes a wire ordinal; `None` for values outside `0..176`.
+pub fn Key.from_u16(v: u16) -> Option<Key> {
+    match v {
+        0 => .Some(Key.Unidentified)
+        1 => .Some(Key.Backquote)
+        2 => .Some(Key.Backslash)
+        3 => .Some(Key.BracketLeft)
+        4 => .Some(Key.BracketRight)
+        5 => .Some(Key.Comma)
+        6 => .Some(Key.Digit0)
+        7 => .Some(Key.Digit1)
+        8 => .Some(Key.Digit2)
+        9 => .Some(Key.Digit3)
+        10 => .Some(Key.Digit4)
+        11 => .Some(Key.Digit5)
+        12 => .Some(Key.Digit6)
+        13 => .Some(Key.Digit7)
+        14 => .Some(Key.Digit8)
+        15 => .Some(Key.Digit9)
+        16 => .Some(Key.Equal)
+        17 => .Some(Key.IntlBackslash)
+        18 => .Some(Key.IntlRo)
+        19 => .Some(Key.IntlYen)
+        20 => .Some(Key.KeyA)
+        21 => .Some(Key.KeyB)
+        22 => .Some(Key.KeyC)
+        23 => .Some(Key.KeyD)
+        24 => .Some(Key.KeyE)
+        25 => .Some(Key.KeyF)
+        26 => .Some(Key.KeyG)
+        27 => .Some(Key.KeyH)
+        28 => .Some(Key.KeyI)
+        29 => .Some(Key.KeyJ)
+        30 => .Some(Key.KeyK)
+        31 => .Some(Key.KeyL)
+        32 => .Some(Key.KeyM)
+        33 => .Some(Key.KeyN)
+        34 => .Some(Key.KeyO)
+        35 => .Some(Key.KeyP)
+        36 => .Some(Key.KeyQ)
+        37 => .Some(Key.KeyR)
+        38 => .Some(Key.KeyS)
+        39 => .Some(Key.KeyT)
+        40 => .Some(Key.KeyU)
+        41 => .Some(Key.KeyV)
+        42 => .Some(Key.KeyW)
+        43 => .Some(Key.KeyX)
+        44 => .Some(Key.KeyY)
+        45 => .Some(Key.KeyZ)
+        46 => .Some(Key.Minus)
+        47 => .Some(Key.Period)
+        48 => .Some(Key.Quote)
+        49 => .Some(Key.Semicolon)
+        50 => .Some(Key.Slash)
+        51 => .Some(Key.AltLeft)
+        52 => .Some(Key.AltRight)
+        53 => .Some(Key.Backspace)
+        54 => .Some(Key.CapsLock)
+        55 => .Some(Key.ContextMenu)
+        56 => .Some(Key.ControlLeft)
+        57 => .Some(Key.ControlRight)
+        58 => .Some(Key.Enter)
+        59 => .Some(Key.MetaLeft)
+        60 => .Some(Key.MetaRight)
+        61 => .Some(Key.ShiftLeft)
+        62 => .Some(Key.ShiftRight)
+        63 => .Some(Key.Space)
+        64 => .Some(Key.Tab)
+        65 => .Some(Key.Convert)
+        66 => .Some(Key.KanaMode)
+        67 => .Some(Key.NonConvert)
+        68 => .Some(Key.Delete)
+        69 => .Some(Key.End)
+        70 => .Some(Key.Help)
+        71 => .Some(Key.Home)
+        72 => .Some(Key.Insert)
+        73 => .Some(Key.PageDown)
+        74 => .Some(Key.PageUp)
+        75 => .Some(Key.ArrowDown)
+        76 => .Some(Key.ArrowLeft)
+        77 => .Some(Key.ArrowRight)
+        78 => .Some(Key.ArrowUp)
+        79 => .Some(Key.NumLock)
+        80 => .Some(Key.Numpad0)
+        81 => .Some(Key.Numpad1)
+        82 => .Some(Key.Numpad2)
+        83 => .Some(Key.Numpad3)
+        84 => .Some(Key.Numpad4)
+        85 => .Some(Key.Numpad5)
+        86 => .Some(Key.Numpad6)
+        87 => .Some(Key.Numpad7)
+        88 => .Some(Key.Numpad8)
+        89 => .Some(Key.Numpad9)
+        90 => .Some(Key.NumpadAdd)
+        91 => .Some(Key.NumpadBackspace)
+        92 => .Some(Key.NumpadClear)
+        93 => .Some(Key.NumpadClearEntry)
+        94 => .Some(Key.NumpadComma)
+        95 => .Some(Key.NumpadDecimal)
+        96 => .Some(Key.NumpadDivide)
+        97 => .Some(Key.NumpadEnter)
+        98 => .Some(Key.NumpadEqual)
+        99 => .Some(Key.NumpadMemoryAdd)
+        100 => .Some(Key.NumpadMemoryClear)
+        101 => .Some(Key.NumpadMemoryRecall)
+        102 => .Some(Key.NumpadMemoryStore)
+        103 => .Some(Key.NumpadMemorySubtract)
+        104 => .Some(Key.NumpadMultiply)
+        105 => .Some(Key.NumpadParenLeft)
+        106 => .Some(Key.NumpadParenRight)
+        107 => .Some(Key.NumpadSubtract)
+        108 => .Some(Key.NumpadSeparator)
+        109 => .Some(Key.NumpadUp)
+        110 => .Some(Key.NumpadDown)
+        111 => .Some(Key.NumpadRight)
+        112 => .Some(Key.NumpadLeft)
+        113 => .Some(Key.NumpadBegin)
+        114 => .Some(Key.NumpadHome)
+        115 => .Some(Key.NumpadEnd)
+        116 => .Some(Key.NumpadInsert)
+        117 => .Some(Key.NumpadDelete)
+        118 => .Some(Key.NumpadPageUp)
+        119 => .Some(Key.NumpadPageDown)
+        120 => .Some(Key.Escape)
+        121 => .Some(Key.F1)
+        122 => .Some(Key.F2)
+        123 => .Some(Key.F3)
+        124 => .Some(Key.F4)
+        125 => .Some(Key.F5)
+        126 => .Some(Key.F6)
+        127 => .Some(Key.F7)
+        128 => .Some(Key.F8)
+        129 => .Some(Key.F9)
+        130 => .Some(Key.F10)
+        131 => .Some(Key.F11)
+        132 => .Some(Key.F12)
+        133 => .Some(Key.F13)
+        134 => .Some(Key.F14)
+        135 => .Some(Key.F15)
+        136 => .Some(Key.F16)
+        137 => .Some(Key.F17)
+        138 => .Some(Key.F18)
+        139 => .Some(Key.F19)
+        140 => .Some(Key.F20)
+        141 => .Some(Key.F21)
+        142 => .Some(Key.F22)
+        143 => .Some(Key.F23)
+        144 => .Some(Key.F24)
+        145 => .Some(Key.F25)
+        146 => .Some(Key.Fn)
+        147 => .Some(Key.FnLock)
+        148 => .Some(Key.PrintScreen)
+        149 => .Some(Key.ScrollLock)
+        150 => .Some(Key.Pause)
+        151 => .Some(Key.BrowserBack)
+        152 => .Some(Key.BrowserFavorites)
+        153 => .Some(Key.BrowserForward)
+        154 => .Some(Key.BrowserHome)
+        155 => .Some(Key.BrowserRefresh)
+        156 => .Some(Key.BrowserSearch)
+        157 => .Some(Key.BrowserStop)
+        158 => .Some(Key.Eject)
+        159 => .Some(Key.LaunchApp1)
+        160 => .Some(Key.LaunchApp2)
+        161 => .Some(Key.LaunchMail)
+        162 => .Some(Key.MediaPlayPause)
+        163 => .Some(Key.MediaSelect)
+        164 => .Some(Key.MediaStop)
+        165 => .Some(Key.MediaTrackNext)
+        166 => .Some(Key.MediaTrackPrevious)
+        167 => .Some(Key.Power)
+        168 => .Some(Key.Sleep)
+        169 => .Some(Key.AudioVolumeDown)
+        170 => .Some(Key.AudioVolumeMute)
+        171 => .Some(Key.AudioVolumeUp)
+        172 => .Some(Key.WakeUp)
+        173 => .Some(Key.Copy)
+        174 => .Some(Key.Cut)
+        175 => .Some(Key.Paste)
+        _ => .None
+    }
+}
+
+/// Returns the wire ordinal of `key`.
+pub fn Key.as_u16(key: Key) -> u16 {
+    match key {
+        .Unidentified => 0
+        .Backquote => 1
+        .Backslash => 2
+        .BracketLeft => 3
+        .BracketRight => 4
+        .Comma => 5
+        .Digit0 => 6
+        .Digit1 => 7
+        .Digit2 => 8
+        .Digit3 => 9
+        .Digit4 => 10
+        .Digit5 => 11
+        .Digit6 => 12
+        .Digit7 => 13
+        .Digit8 => 14
+        .Digit9 => 15
+        .Equal => 16
+        .IntlBackslash => 17
+        .IntlRo => 18
+        .IntlYen => 19
+        .KeyA => 20
+        .KeyB => 21
+        .KeyC => 22
+        .KeyD => 23
+        .KeyE => 24
+        .KeyF => 25
+        .KeyG => 26
+        .KeyH => 27
+        .KeyI => 28
+        .KeyJ => 29
+        .KeyK => 30
+        .KeyL => 31
+        .KeyM => 32
+        .KeyN => 33
+        .KeyO => 34
+        .KeyP => 35
+        .KeyQ => 36
+        .KeyR => 37
+        .KeyS => 38
+        .KeyT => 39
+        .KeyU => 40
+        .KeyV => 41
+        .KeyW => 42
+        .KeyX => 43
+        .KeyY => 44
+        .KeyZ => 45
+        .Minus => 46
+        .Period => 47
+        .Quote => 48
+        .Semicolon => 49
+        .Slash => 50
+        .AltLeft => 51
+        .AltRight => 52
+        .Backspace => 53
+        .CapsLock => 54
+        .ContextMenu => 55
+        .ControlLeft => 56
+        .ControlRight => 57
+        .Enter => 58
+        .MetaLeft => 59
+        .MetaRight => 60
+        .ShiftLeft => 61
+        .ShiftRight => 62
+        .Space => 63
+        .Tab => 64
+        .Convert => 65
+        .KanaMode => 66
+        .NonConvert => 67
+        .Delete => 68
+        .End => 69
+        .Help => 70
+        .Home => 71
+        .Insert => 72
+        .PageDown => 73
+        .PageUp => 74
+        .ArrowDown => 75
+        .ArrowLeft => 76
+        .ArrowRight => 77
+        .ArrowUp => 78
+        .NumLock => 79
+        .Numpad0 => 80
+        .Numpad1 => 81
+        .Numpad2 => 82
+        .Numpad3 => 83
+        .Numpad4 => 84
+        .Numpad5 => 85
+        .Numpad6 => 86
+        .Numpad7 => 87
+        .Numpad8 => 88
+        .Numpad9 => 89
+        .NumpadAdd => 90
+        .NumpadBackspace => 91
+        .NumpadClear => 92
+        .NumpadClearEntry => 93
+        .NumpadComma => 94
+        .NumpadDecimal => 95
+        .NumpadDivide => 96
+        .NumpadEnter => 97
+        .NumpadEqual => 98
+        .NumpadMemoryAdd => 99
+        .NumpadMemoryClear => 100
+        .NumpadMemoryRecall => 101
+        .NumpadMemoryStore => 102
+        .NumpadMemorySubtract => 103
+        .NumpadMultiply => 104
+        .NumpadParenLeft => 105
+        .NumpadParenRight => 106
+        .NumpadSubtract => 107
+        .NumpadSeparator => 108
+        .NumpadUp => 109
+        .NumpadDown => 110
+        .NumpadRight => 111
+        .NumpadLeft => 112
+        .NumpadBegin => 113
+        .NumpadHome => 114
+        .NumpadEnd => 115
+        .NumpadInsert => 116
+        .NumpadDelete => 117
+        .NumpadPageUp => 118
+        .NumpadPageDown => 119
+        .Escape => 120
+        .F1 => 121
+        .F2 => 122
+        .F3 => 123
+        .F4 => 124
+        .F5 => 125
+        .F6 => 126
+        .F7 => 127
+        .F8 => 128
+        .F9 => 129
+        .F10 => 130
+        .F11 => 131
+        .F12 => 132
+        .F13 => 133
+        .F14 => 134
+        .F15 => 135
+        .F16 => 136
+        .F17 => 137
+        .F18 => 138
+        .F19 => 139
+        .F20 => 140
+        .F21 => 141
+        .F22 => 142
+        .F23 => 143
+        .F24 => 144
+        .F25 => 145
+        .Fn => 146
+        .FnLock => 147
+        .PrintScreen => 148
+        .ScrollLock => 149
+        .Pause => 150
+        .BrowserBack => 151
+        .BrowserFavorites => 152
+        .BrowserForward => 153
+        .BrowserHome => 154
+        .BrowserRefresh => 155
+        .BrowserSearch => 156
+        .BrowserStop => 157
+        .Eject => 158
+        .LaunchApp1 => 159
+        .LaunchApp2 => 160
+        .LaunchMail => 161
+        .MediaPlayPause => 162
+        .MediaSelect => 163
+        .MediaStop => 164
+        .MediaTrackNext => 165
+        .MediaTrackPrevious => 166
+        .Power => 167
+        .Sleep => 168
+        .AudioVolumeDown => 169
+        .AudioVolumeMute => 170
+        .AudioVolumeUp => 171
+        .WakeUp => 172
+        .Copy => 173
+        .Cut => 174
+        .Paste => 175
+    }
+}
+
+/// Action of a key event. Wire codes are 0 release, 1 press, 2 repeat.
+@derive(Copy, Eq, Show)
+pub enum KeyAction {
+    Release
+    Press
+    Repeat
+}
+
+/// Decodes a wire action code; `None` for values outside `0..3`.
+pub fn KeyAction.from_u8(v: u8) -> Option<KeyAction> {
+    match v {
+        0 => .Some(.Release)
+        1 => .Some(.Press)
+        2 => .Some(.Repeat)
+        _ => .None
+    }
+}
+
+/// Held modifiers, including lock keys and left/right side information.
+/// The packed form is bit 0 shift, 1 ctrl, 2 alt, 3 super, 4 caps lock,
+/// 5 num lock, 6 right shift, 7 right ctrl, 8 right alt, 9 right super.
+@derive(Copy, Eq, Show, Default)
+pub struct KeyMods {
+    pub shift: bool = false
+    pub ctrl: bool = false
+    pub alt: bool = false
+    pub super_key: bool = false
+    pub caps_lock: bool = false
+    pub num_lock: bool = false
+    pub right_shift: bool = false
+    pub right_ctrl: bool = false
+    pub right_alt: bool = false
+    pub right_super: bool = false
+}
+
+/// Decodes the ten-bit packed modifier value; `None` when a higher bit is set.
+pub fn KeyMods.from_bits(bits: u16) -> Option<KeyMods> {
+    if bits > 0x03ff {
+        return .None
+    }
+    .Some(KeyMods {
+        shift: (bits & 1) != 0
+        ctrl: (bits & 2) != 0
+        alt: (bits & 4) != 0
+        super_key: (bits & 8) != 0
+        caps_lock: (bits & 16) != 0
+        num_lock: (bits & 32) != 0
+        right_shift: (bits & 64) != 0
+        right_ctrl: (bits & 128) != 0
+        right_alt: (bits & 256) != 0
+        right_super: (bits & 512) != 0
+    })
+}
+
+/// Returns the ten-bit packed modifier value.
+pub fn KeyMods.bits(m: KeyMods) -> u16 {
+    input_bit(m.shift, 1).to_u16()
+        | input_bit(m.ctrl, 2).to_u16()
+        | input_bit(m.alt, 4).to_u16()
+        | input_bit(m.super_key, 8).to_u16()
+        | input_bit(m.caps_lock, 16).to_u16()
+        | input_bit(m.num_lock, 32).to_u16()
+        | input_bit(m.right_shift, 64).to_u16()
+        | input_bit(m.right_ctrl, 128).to_u16()
+        | input_bit(m.right_alt, 256).to_u16()
+        | input_bit(m.right_super, 512).to_u16()
+}
+
+/// The five Kitty keyboard-protocol flags in their wire order: bit 0
+/// disambiguate, 1 report events, 2 report alternates, 3 report all keys,
+/// 4 report associated text.
+@derive(Copy, Eq, Show, Default)
+pub struct KeyFlags {
+    pub disambiguate: bool = false
+    pub report_events: bool = false
+    pub report_alternates: bool = false
+    pub report_all: bool = false
+    pub report_associated: bool = false
+}
+
+/// Decodes the five-bit flag value; `None` when a higher bit is set.
+pub fn KeyFlags.from_bits(bits: u8) -> Option<KeyFlags> {
+    if bits > 0x1f {
+        return .None
+    }
+    .Some(KeyFlags {
+        disambiguate: (bits & 1) != 0
+        report_events: (bits & 2) != 0
+        report_alternates: (bits & 4) != 0
+        report_all: (bits & 8) != 0
+        report_associated: (bits & 16) != 0
+    })
+}
+
+/// Returns the five-bit flag value.
+pub fn KeyFlags.bits(f: KeyFlags) -> u8 {
+    input_bit(f.disambiguate, 1).to_u8()
+        | input_bit(f.report_events, 2).to_u8()
+        | input_bit(f.report_alternates, 4).to_u8()
+        | input_bit(f.report_all, 8).to_u8()
+        | input_bit(f.report_associated, 16).to_u8()
+}
+
+/// Whether macOS Option acts as Alt for text and Escape-prefix decisions.
+@derive(Copy, Eq, Show)
+pub enum KeyOptionAsAlt {
+    False
+    True
+    Left
+    Right
+}
+
+/// A normalized key event. The text produced by the platform travels beside it.
+@derive(Copy, Eq, Show)
+pub struct KeyEvent {
+    pub action: KeyAction
+    /// Physical key identity.
+    pub key: Key
+    /// Every held modifier, including locks and side information.
+    pub modifiers: KeyMods
+    /// Modifiers consumed while producing the text.
+    pub consumed: KeyMods
+    /// Whether a dead-key composition is in progress.
+    pub composing: bool
+    /// Layout-derived unshifted codepoint, or zero when unavailable.
+    pub unshifted_codepoint: u32
+}
+
+/// Encoder configuration. Any non-empty `flags` selects the Kitty encoder;
+/// otherwise the legacy encoder runs with the DEC and xterm settings below.
+@derive(Copy, Eq, Show)
+pub struct KeyOptions {
+    pub flags: KeyFlags = KeyFlags {}
+    pub option_as_alt: KeyOptionAsAlt = .False
+    /// Applies the Darwin rules for Option and Command.
+    pub macos: bool = false
+    /// DECBKM: Backspace sends BS rather than DEL.
+    pub backarrow_key_mode: bool = false
+    /// DECCKM: cursor keys use SS3 introducers.
+    pub cursor_key_application: bool = false
+    /// DECKPAM: keypad keys use SS3 introducers.
+    pub keypad_key_application: bool = false
+    /// Mode 1035: keypad behaves numerically when NumLock is on.
+    pub ignore_keypad_with_numlock: bool = false
+    /// Mode 1036: Alt text is prefixed with Escape.
+    pub alt_esc_prefix: bool = false
+    /// xterm modifyOtherKeys level 2.
+    pub modify_other_keys_state_2: bool = false
+}
+
+/// Failure of `key_encode`. Output is left unchanged.
+@derive(Copy, Eq, Show)
+pub enum KeyEncodeError {
+    /// The associated text exceeds `INPUT_KEY_MAX_UTF8_BYTES`.
+    InputTooLong
+    /// The unshifted codepoint does not fit in 21 bits.
+    InvalidUnshiftedCodepoint
+    /// The encoded sequence exceeds the output ceiling of its encoder.
+    OutputTooLong
+}
+
+/// Encodes one key event as PTY bytes, choosing the Kitty encoder when any
+/// Kitty flag is set and the legacy encoder otherwise. `text` is what the key
+/// types without Ctrl or Alt; leave out a control character, such as U+0003 for
+/// Ctrl+C, because the bytes follow from the key. Nothing is appended on
+/// error. Returns `Ok` with no bytes for suppressed events such as releases
+/// the active mode does not report.
+pub fn key_encode(e: KeyEvent, text: [u8], o: KeyOptions, mut out: std.bytes.Bytes) -> Result<(), KeyEncodeError> {
+    if text.len() > INPUT_KEY_MAX_UTF8_BYTES {
+        return .Err(.InputTooLong)
+    }
+    if e.unshifted_codepoint > INPUT_MAX_UNSHIFTED_CODEPOINT {
+        return .Err(.InvalidUnshiftedCodepoint)
+    }
+    let start = out.len()
+    let kitty = KeyFlags.bits(o.flags) != 0
+    if kitty {
+        input_kitty_encode(e, text, o, mut out)
+    } else {
+        input_legacy_encode(e, text, o, mut out)
+    }
+    let ceiling = if kitty { INPUT_KITTY_KEY_MAX_ENCODED_BYTES } else { INPUT_LEGACY_KEY_MAX_ENCODED_BYTES }
+    if out.len() - start > ceiling {
+        out.truncate(start)
+        return .Err(.OutputTooLong)
+    }
+    .Ok(())
+}
+
+/// Focus transition report. Appends `CSI I` for gained and `CSI O` for lost.
+pub fn focus_encode(gained: bool, mut out: std.bytes.Bytes) {
+    if gained {
+        out.push_bytes(b"\x1b[I")
+    } else {
+        out.push_bytes(b"\x1b[O")
+    }
+}
+
+/// Appends paste bytes. ESC and the other control bytes that a line editor
+/// or a terminal driver acts on become spaces: NUL, DEL and those of Ctrl
+/// with C, D, E, H, O, Q, R, S, U, V, W, Z and backslash. Without brackets,
+/// newline becomes carriage return. Bracketed mode frames the payload with
+/// `ESC [200~` and `ESC [201~`.
+pub fn paste_encode(data: [u8], bracketed: bool, mut out: std.bytes.Bytes) {
+    if bracketed {
+        out.push_bytes(b"\x1b[200~")
+    }
+    for b in data {
+        if input_paste_stripped(b) {
+            out.push_byte(' ')
+        } else if !bracketed && b == '\n' {
+            out.push_byte('\r')
+        } else {
+            out.push_byte(b)
+        }
+    }
+    if bracketed {
+        out.push_bytes(b"\x1b[201~")
+    }
+}
+
+/// Mouse button identity. `Unknown`, `Ten` and `Eleven` have no wire encoding.
+@derive(Copy, Eq, Show)
+pub enum MouseButton {
+    Unknown
+    Left
+    Right
+    Middle
+    /// Button four, wheel up.
+    Four
+    /// Button five, wheel down.
+    Five
+    Six
+    Seven
+    Eight
+    Nine
+    Ten
+    Eleven
+}
+
+/// What the pointer did.
+@derive(Copy, Eq, Show)
+pub enum MouseAction {
+    Press
+    Release
+    Motion
+    /// The pointer left the surface (Kitty extension, reported in SGR-pixel format only).
+    Leave
+}
+
+/// Which mouse events the application requested (DECSET 9, 1000, 1002, 1003).
+@derive(Copy, Eq, Show)
+pub enum MouseEventMode {
+    None
+    /// Press reporting for the three primary buttons.
+    X10
+    /// Press and release, without motion.
+    Normal
+    /// Motion only while a button is held.
+    Button
+    /// Every motion.
+    Any
+}
+
+/// Wire encoding of mouse reports.
+@derive(Copy, Eq, Show)
+pub enum MouseFormat {
+    X10
+    Utf8
+    Sgr
+    Urxvt
+    SgrPixels
+}
+
+/// Keyboard modifiers held during a mouse event.
+@derive(Copy, Eq, Show, Default)
+pub struct MouseModifiers {
+    pub shift: bool = false
+    pub alt: bool = false
+    pub ctrl: bool = false
+}
+
+/// Surface-space pointer position in pixels.
+@derive(Copy, Show, Default)
+pub struct MousePosition {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+}
+
+/// A normalized mouse event.
+@derive(Copy, Show)
+pub struct MouseEvent {
+    pub action: MouseAction
+    /// Button identity, or `None` for buttonless motion.
+    pub button: Option<MouseButton>
+    pub modifiers: MouseModifiers
+    pub position: MousePosition
+}
+
+/// Renderer geometry needed to turn pixels into grid cells.
+@derive(Copy, Eq, Show)
+pub struct MouseSize {
+    pub screen_width: u32
+    pub screen_height: u32
+    /// Must be nonzero.
+    pub cell_width: u32
+    /// Must be nonzero.
+    pub cell_height: u32
+    pub padding_top: u32
+    pub padding_bottom: u32
+    pub padding_right: u32
+    pub padding_left: u32
+}
+
+/// A zero-based grid cell.
+@derive(Copy, Eq, Show)
+pub struct MouseCell {
+    pub x: u16
+    pub y: u32
+}
+
+/// Last reported cell, used to suppress duplicate motion reports. `Untracked`
+/// disables suppression and leaves the state unchanged.
+@derive(Copy, Eq, Show)
+pub enum MouseLastCell {
+    Untracked
+    Tracked(Option<MouseCell>)
+}
+
+/// Mouse encoder configuration.
+@derive(Copy, Eq, Show)
+pub struct MouseOptions {
+    pub event_mode: MouseEventMode
+    pub format: MouseFormat
+    pub size: MouseSize
+    pub any_button_pressed: bool = false
+}
+
+/// Mutable encoder state owned by the caller. `mouse_encode` replaces
+/// `last_cell` only when it succeeds.
+@derive(Copy, Eq, Show)
+pub struct MouseState {
+    pub last_cell: MouseLastCell
+    /// What `last_cell` was reported with.
+    seen: Option<MouseOptions> = .None
+}
+
+/// Failure of `mouse_encode`. State and output are left unchanged.
+@derive(Copy, Eq, Show)
+pub enum MouseEncodeError {
+    /// Cell size is zero, the padding overflows, or the grid cannot be represented.
+    InvalidSize
+    /// A position is non-finite or outside the representable range.
+    InvalidPosition
+}
+
+/// Encodes one mouse event. Appends nothing for suppressed events. On success
+/// `state.last_cell` takes the cell that the event committed.
+pub fn mouse_encode(e: MouseEvent, o: MouseOptions, mut state: MouseState, mut out: std.bytes.Bytes) -> Result<(), MouseEncodeError> {
+    input_mouse_grid_size(o.size)?
+    if !e.position.x.is_finite() || !e.position.y.is_finite() {
+        return .Err(.InvalidPosition)
+    }
+    if !input_mouse_should_report(e, o.event_mode) {
+        return .Ok(())
+    }
+    if e.action is .Leave {
+        if o.format is .SgrPixels {
+            out.push_bytes(b"\x1b[<288;0;0M")
+        }
+        return .Ok(())
+    }
+    let outside = e.position.x < 0.0
+        || e.position.y < 0.0
+        || e.position.x > o.size.screen_width.to_f32()
+        || e.position.y > o.size.screen_height.to_f32()
+    let motion_allowed = input_mouse_sends_motion(o.event_mode) && o.any_button_pressed
+    if e.action != .Release && outside && !motion_allowed {
+        return .Ok(())
+    }
+    let cell = input_mouse_position_to_cell(e.position, o.size)?
+    // With another mode, format or size the cell counts as not reported yet.
+    let same = state.seen is .Some(s) && s.event_mode == o.event_mode && s.format == o.format && s.size == o.size
+    if same && e.action is .Motion && o.format != .SgrPixels && state.last_cell is .Tracked(.Some(last)) && last == cell {
+        return .Ok(())
+    }
+    let next = match state.last_cell {
+        .Untracked => MouseLastCell.Untracked
+        .Tracked(_) => MouseLastCell.Tracked(.Some(cell))
+    }
+    let done = MouseState { last_cell: next, seen: .Some(o) }
+    let .Some(code) = input_mouse_button_code(e, o) else {
+        state = done
+        return .Ok(())
+    }
+    if o.format is .X10 && (cell.x > 222 || cell.y > 222) {
+        state = done
+        return .Ok(())
+    }
+    let pixel_x: i64 = 0
+    let pixel_y: i64 = 0
+    if o.format is .SgrPixels {
+        pixel_x = input_rounded_pixel(e.position.x, o.size.padding_left)?
+        pixel_y = input_rounded_pixel(e.position.y, o.size.padding_top)?
+    }
+    let coordinate_x: u32 = 0
+    let coordinate_y: u32 = 0
+    if o.format is .Utf8 {
+        coordinate_x = cell.x.to_u32() + 33
+        coordinate_y = cell.y + 33
+        if !input_is_scalar(coordinate_x) || !input_is_scalar(coordinate_y) {
+            return .Err(.InvalidPosition)
+        }
+    }
+    state = done
+    let released = e.action is .Release
+    match o.format {
+        .X10 => {
+            out.push_bytes(b"\x1b[M")
+            out.push_byte((32 + code).to_u8())
+            out.push_byte((33 + cell.x.to_u64()).to_u8())
+            out.push_byte((33 + cell.y.to_u64()).to_u8())
+        }
+        .Utf8 => {
+            out.push_bytes(b"\x1b[M")
+            input_push_utf8(mut out, (32 + code).to_u32())
+            input_push_utf8(mut out, coordinate_x)
+            input_push_utf8(mut out, coordinate_y)
+        }
+        .Sgr => {
+            out.push_bytes(b"\x1b[<")
+            out.push_u64(code)
+            out.push_byte(';')
+            out.push_u64(cell.x.to_u64() + 1)
+            out.push_byte(';')
+            out.push_u64(cell.y.to_u64() + 1)
+            out.push_byte(if released { 'm' } else { 'M' })
+        }
+        .Urxvt => {
+            out.push_bytes(b"\x1b[")
+            out.push_u64(32 + code)
+            out.push_byte(';')
+            out.push_u64(cell.x.to_u64() + 1)
+            out.push_byte(';')
+            out.push_u64(cell.y.to_u64() + 1)
+            out.push_byte('M')
+        }
+        .SgrPixels => {
+            out.push_bytes(b"\x1b[<")
+            out.push_u64(code)
+            out.push_byte(';')
+            out.push_i64(pixel_x)
+            out.push_byte(';')
+            out.push_i64(pixel_y)
+            out.push_byte(if released { 'm' } else { 'M' })
+        }
+    }
+    .Ok(())
+}
+
+/// Shifts a bool to bit position `bit`, or yields zero.
+priv fn input_bit(flag: bool, bit: u64) -> u64 {
+    if flag { bit } else { 0 }
+}
+
+/// Sets `(shift, ctrl, alt, super)` of the binding in the classic order.
+priv fn input_binding_bits(m: KeyMods) -> u64 {
+    input_bit(m.shift, 1) + input_bit(m.ctrl, 2) + input_bit(m.alt, 4) + input_bit(m.super_key, 8)
+}
+
+priv fn input_binding_empty(m: KeyMods) -> bool {
+    !m.shift && !m.ctrl && !m.alt && !m.super_key
+}
+
+/// xterm `CSI 1 ; m` modifier parameter: 1 plus shift, alt, ctrl, super.
+priv fn input_csi_modifier(m: KeyMods) -> u64 {
+    1 + input_bit(m.shift, 1) + input_bit(m.alt, 2) + input_bit(m.ctrl, 4) + input_bit(m.super_key, 8)
+}
+
+/// Kitty `CSI u` modifier parameter: 1 plus shift, alt, ctrl.
+priv fn input_csi_u_modifier(m: KeyMods) -> u64 {
+    1 + input_bit(m.shift, 1) + input_bit(m.alt, 2) + input_bit(m.ctrl, 4)
+}
+
+/// Kitty modifier field: shift, alt, ctrl, super, then the lock bits.
+priv fn input_kitty_modifier_bits(m: KeyMods) -> u64 {
+    input_bit(m.shift, 1)
+        + input_bit(m.alt, 2)
+        + input_bit(m.ctrl, 4)
+        + input_bit(m.super_key, 8)
+        + input_bit(m.caps_lock, 64)
+        + input_bit(m.num_lock, 128)
+}
+
+/// Modifiers after removing the ones consumed by the produced text.
+priv fn input_effective_modifiers(m: KeyMods, consumed: KeyMods, text: [u8]) -> KeyMods {
+    if text.len() == 0 {
+        return m
+    }
+    KeyMods {
+        shift: m.shift && !consumed.shift
+        ctrl: m.ctrl && !consumed.ctrl
+        alt: m.alt && !consumed.alt
+        super_key: m.super_key && !consumed.super_key
+        caps_lock: m.caps_lock && !consumed.caps_lock
+        num_lock: m.num_lock && !consumed.num_lock
+        right_shift: m.right_shift && !consumed.right_shift
+        right_ctrl: m.right_ctrl && !consumed.right_ctrl
+        right_alt: m.right_alt && !consumed.right_alt
+        right_super: m.right_super && !consumed.right_super
+    }
+}
+
+priv fn input_is_control(cp: u32) -> bool {
+    cp < 0x20 || cp == 0x7f
+}
+
+/// Whether `cp` is a Unicode scalar value (not a surrogate, not above U+10FFFF).
+priv fn input_is_scalar(cp: u32) -> bool {
+    cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff)
+}
+
+/// Byte width of the UTF-8 sequence that starts with `lead`, for validated text.
+priv fn input_utf8_width(lead: u8) -> u64 {
+    if lead < 0x80 {
+        1
+    } else if lead < 0xe0 {
+        2
+    } else if lead < 0xf0 {
+        3
+    } else {
+        4
+    }
+}
+
+/// Decodes the scalar at byte `at` of text that already passed `std.bytes.is_valid_utf8`.
+/// Returns the scalar and its byte width.
+priv fn input_utf8_at(text: [u8], at: u64) -> (u32, u64) {
+    let lead = text[at]
+    let width = input_utf8_width(lead)
+    if width == 1 {
+        return (lead.to_u32(), 1)
+    }
+    let mask: u8 = if width == 2 { 0x1f } else if width == 3 { 0x0f } else { 0x07 }
+    let value: u32 = (lead & mask).to_u32()
+    for i in 1..width {
+        value = (value << 6) | (text[at + i] & 0x3f).to_u32()
+    }
+    (value, width)
+}
+
+/// The single scalar of `text`, or `None` if the text is empty, invalid, or longer.
+priv fn input_single_codepoint(text: [u8]) -> Option<u32> {
+    if text.len() == 0 || !std.bytes.is_valid_utf8(text) {
+        return .None
+    }
+    let (cp, width) = input_utf8_at(text, 0)
+    if width == text.len() {
+        return .Some(cp)
+    }
+    .None
+}
+
+/// Valid UTF-8 whose scalars are all printable. Byte-level control checks are
+/// exact here because multi-byte sequences never contain ASCII bytes.
+priv fn input_printable_text(text: [u8]) -> bool {
+    if !std.bytes.is_valid_utf8(text) {
+        return false
+    }
+    for b in text {
+        if b < 0x20 || b == 0x7f {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether the Kitty protocol can report `cp` as text.
+priv fn input_reportable(cp: u32) -> bool {
+    cp >= 0x20 && !(cp >= 0x7f && cp < 0xa0)
+}
+
+/// Whether `text` is valid and has something that the Kitty protocol can report.
+priv fn input_reportable_text(text: [u8]) -> bool {
+    if !std.bytes.is_valid_utf8(text) {
+        return false
+    }
+    let at: u64 = 0
+    while at < text.len() {
+        let (cp, width) = input_utf8_at(text, at)
+        if input_reportable(cp) {
+            return true
+        }
+        at += width
+    }
+    false
+}
+
+/// Appends the UTF-8 encoding of a scalar already checked by `input_is_scalar`.
+priv fn input_push_utf8(mut out: std.bytes.Bytes, cp: u32) {
+    if cp < 0x80 {
+        out.push_byte(cp.to_u8())
+    } else if cp < 0x800 {
+        out.push_byte((0xc0 | (cp >> 6)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3f)).to_u8())
+    } else if cp < 0x10000 {
+        out.push_byte((0xe0 | (cp >> 12)).to_u8())
+        out.push_byte((0x80 | ((cp >> 6) & 0x3f)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3f)).to_u8())
+    } else {
+        out.push_byte((0xf0 | (cp >> 18)).to_u8())
+        out.push_byte((0x80 | ((cp >> 12) & 0x3f)).to_u8())
+        out.push_byte((0x80 | ((cp >> 6) & 0x3f)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3f)).to_u8())
+    }
+}
+
+/// Whether a paste byte is replaced by a space.
+priv fn input_paste_stripped(b: u8) -> bool {
+    b is 0x00 | 0x08 | 0x05 | 0x04 | 0x1b | 0x7f | 0x03 | 0x1c | 0x15 | 0x1a | 0x11 | 0x13 | 0x17 | 0x16 | 0x12 | 0x0f
+}
+
+/// Whether the macOS Option key acts as Alt for this event. Non-Darwin builds always do.
+priv fn input_option_is_alt(m: KeyMods, o: KeyOptions) -> bool {
+    if !o.macos {
+        return true
+    }
+    match o.option_as_alt {
+        .False => false
+        .True => true
+        .Left => !m.right_alt
+        .Right => m.right_alt
+    }
+}
+
+// ---------------------------------------------------------------- key codes
+
+/// Ordinal of a key, for codepoint arithmetic.
+priv fn input_ordinal(k: Key) -> u32 {
+    Key.as_u16(k).to_u32()
+}
+
+/// Codepoint a key produces without modifiers, when it has a fixed one.
+priv fn input_key_codepoint(key: Key) -> Option<u32> {
+    if key is .KeyA | .KeyB | .KeyC | .KeyD | .KeyE | .KeyF | .KeyG | .KeyH | .KeyI | .KeyJ | .KeyK | .KeyL | .KeyM | .KeyN | .KeyO | .KeyP | .KeyQ | .KeyR | .KeyS | .KeyT | .KeyU | .KeyV | .KeyW | .KeyX | .KeyY | .KeyZ {
+        return .Some(97 + input_ordinal(key) - input_ordinal(.KeyA))
+    }
+    if key is .Digit0 | .Digit1 | .Digit2 | .Digit3 | .Digit4 | .Digit5 | .Digit6 | .Digit7 | .Digit8 | .Digit9 {
+        return .Some(48 + input_ordinal(key) - input_ordinal(.Digit0))
+    }
+    if key is .Numpad0 | .Numpad1 | .Numpad2 | .Numpad3 | .Numpad4 | .Numpad5 | .Numpad6 | .Numpad7 | .Numpad8 | .Numpad9 {
+        return .Some(48 + input_ordinal(key) - input_ordinal(.Numpad0))
+    }
+    match key {
+        .Semicolon => .Some(59)
+        .Space => .Some(32)
+        .Quote => .Some(39)
+        .Comma => .Some(44)
+        .Backquote => .Some(96)
+        .Period => .Some(46)
+        .Slash => .Some(47)
+        .Minus => .Some(45)
+        .Equal => .Some(61)
+        .BracketLeft => .Some(91)
+        .BracketRight => .Some(93)
+        .Backslash => .Some(92)
+        .Tab => .Some(9)
+        .NumpadDecimal => .Some(46)
+        .NumpadDivide => .Some(47)
+        .NumpadMultiply => .Some(42)
+        .NumpadSubtract => .Some(45)
+        .NumpadAdd => .Some(43)
+        .NumpadEqual => .Some(61)
+        _ => .None
+    }
+}
+
+/// Kitty protocol identity of a key: the code, the final byte and whether
+/// the key is a modifier (which Kitty reports only with report-all).
+@derive(Copy, Eq, Show)
+priv struct InputKittyEntry {
+    code: u32
+    final_byte: u8
+    modifier: bool
+}
+
+priv fn input_entry(code: u32, final_byte: u8, modifier: bool) -> Option<InputKittyEntry> {
+    .Some(InputKittyEntry { code, final_byte, modifier })
+}
+
+priv fn input_kitty_entry(key: Key) -> Option<InputKittyEntry> {
+    match key {
+        .Escape => input_entry(27, 'u', false)
+        .Enter => input_entry(13, 'u', false)
+        .Tab => input_entry(9, 'u', false)
+        .Backspace => input_entry(127, 'u', false)
+        .Insert => input_entry(2, '~', false)
+        .Delete => input_entry(3, '~', false)
+        .ArrowLeft => input_entry(1, 'D', false)
+        .ArrowRight => input_entry(1, 'C', false)
+        .ArrowUp => input_entry(1, 'A', false)
+        .ArrowDown => input_entry(1, 'B', false)
+        .PageUp => input_entry(5, '~', false)
+        .PageDown => input_entry(6, '~', false)
+        .Home => input_entry(1, 'H', false)
+        .End => input_entry(1, 'F', false)
+        .CapsLock => input_entry(57358, 'u', true)
+        .ScrollLock => input_entry(57359, 'u', false)
+        .NumLock => input_entry(57360, 'u', true)
+        .PrintScreen => input_entry(57361, 'u', false)
+        .Pause => input_entry(57362, 'u', false)
+        .F1 => input_entry(1, 'P', false)
+        .F2 => input_entry(1, 'Q', false)
+        .F3 => input_entry(13, '~', false)
+        .F4 => input_entry(1, 'S', false)
+        .F5 => input_entry(15, '~', false)
+        .F6 => input_entry(17, '~', false)
+        .F7 => input_entry(18, '~', false)
+        .F8 => input_entry(19, '~', false)
+        .F9 => input_entry(20, '~', false)
+        .F10 => input_entry(21, '~', false)
+        .F11 => input_entry(23, '~', false)
+        .F12 => input_entry(24, '~', false)
+        .F13 | .F14 | .F15 | .F16 | .F17 | .F18 | .F19 | .F20 | .F21 | .F22 | .F23 | .F24 | .F25 => input_entry(57376 + input_ordinal(key) - input_ordinal(.F13), 'u', false)
+        .Numpad0 | .Numpad1 | .Numpad2 | .Numpad3 | .Numpad4 | .Numpad5 | .Numpad6 | .Numpad7 | .Numpad8 | .Numpad9 => input_entry(57399 + input_ordinal(key) - input_ordinal(.Numpad0), 'u', false)
+        .NumpadDecimal => input_entry(57409, 'u', false)
+        .NumpadDivide => input_entry(57410, 'u', false)
+        .NumpadMultiply => input_entry(57411, 'u', false)
+        .NumpadSubtract => input_entry(57412, 'u', false)
+        .NumpadAdd => input_entry(57413, 'u', false)
+        .NumpadEnter => input_entry(57414, 'u', false)
+        .NumpadEqual => input_entry(57415, 'u', false)
+        .NumpadSeparator => input_entry(57416, 'u', false)
+        .NumpadLeft => input_entry(57417, 'u', false)
+        .NumpadRight => input_entry(57418, 'u', false)
+        .NumpadUp => input_entry(57419, 'u', false)
+        .NumpadDown => input_entry(57420, 'u', false)
+        .NumpadPageUp => input_entry(57421, 'u', false)
+        .NumpadPageDown => input_entry(57422, 'u', false)
+        .NumpadHome => input_entry(57423, 'u', false)
+        .NumpadEnd => input_entry(57424, 'u', false)
+        .NumpadInsert => input_entry(57425, 'u', false)
+        .NumpadDelete => input_entry(57426, 'u', false)
+        .NumpadBegin => input_entry(57427, 'u', false)
+        .ShiftLeft => input_entry(57441, 'u', true)
+        .ControlLeft => input_entry(57442, 'u', true)
+        .AltLeft => input_entry(57443, 'u', true)
+        .MetaLeft => input_entry(57444, 'u', true)
+        .ShiftRight => input_entry(57447, 'u', true)
+        .ControlRight => input_entry(57448, 'u', true)
+        .AltRight => input_entry(57449, 'u', true)
+        .MetaRight => input_entry(57450, 'u', true)
+        _ => .None
+    }
+}
+
+/// Kitty entry of a key, or its unshifted codepoint. Without that, the text names the key when no
+/// modifier can have changed it, and otherwise the place of the key on a US keyboard.
+priv fn input_kitty_entry_or_unshifted(e: KeyEvent, text: [u8]) -> Option<InputKittyEntry> {
+    let entry = input_kitty_entry(e.key)
+    if entry is .Some(_) {
+        return entry
+    }
+    if e.unshifted_codepoint > 0 {
+        return input_entry(e.unshifted_codepoint, 'u', false)
+    }
+    if e.key is .Unidentified { return .None }
+    let plain = !e.modifiers.shift && !e.modifiers.alt && !e.modifiers.caps_lock
+    if plain && text.len() != 0 && input_printable_text(text) && std.bytes.is_valid_utf8(text) {
+        let (first, width) = input_utf8_at(text, 0)
+        if width == text.len() { return input_entry(first, 'u', false) }
+    }
+    if input_key_codepoint(e.key) is .Some(code) { return input_entry(code, 'u', false) }
+    .None
+}
+
+// ---------------------------------------------------------------- Kitty
+
+/// Kitty event type reported with `:n` in the modifier field.
+@derive(Copy, Eq, Show)
+priv enum InputKittyEvent {
+    Absent
+    Press
+    Repeat
+    Release
+}
+
+priv fn input_kitty_event_code(event: InputKittyEvent) -> u64 {
+    match event {
+        .Absent => 0
+        .Press => 1
+        .Repeat => 2
+        .Release => 3
+    }
+}
+
+/// Kitty branch of `key_encode`. The caller has checked the input bounds and the flags.
+priv fn input_kitty_encode(e: KeyEvent, text: [u8], o: KeyOptions, mut out: std.bytes.Bytes) {
+    if e.action is .Release {
+        if !o.flags.report_events {
+            return
+        }
+        if !o.flags.report_all && (e.key is .Enter | .Backspace | .Tab) {
+            return
+        }
+    }
+    let entry = input_kitty_entry_or_unshifted(e, text)
+    let effective = input_effective_modifiers(e.modifiers, e.consumed, text)
+    let binding_empty = input_binding_empty(effective)
+    let entry_modifier = if entry is .Some(x) { x.modifier } else { false }
+    if e.composing && !entry_modifier {
+        return
+    }
+    if text.len() > 0 && e.action != .Release && (e.key is .Enter | .Backspace) {
+        let single_control = text.len() == 1 && input_is_control(text[0].to_u32())
+        if !single_control {
+            if e.key is .Backspace {
+                return
+            }
+            out.push_bytes(text)
+            return
+        }
+    }
+    if !e.composing && !o.flags.report_all {
+        if binding_empty {
+            if e.key is .Enter {
+                out.push_byte('\r')
+                return
+            }
+            if e.key is .Tab {
+                out.push_byte('\t')
+                return
+            }
+            if e.key is .Backspace {
+                out.push_byte(0x7f)
+                return
+            }
+        }
+        if text.len() > 0 && binding_empty && e.action != .Release && input_printable_text(text) {
+            out.push_bytes(text)
+            return
+        }
+    }
+    // Text without a key, such as a composed character, is reported as a press of key 0.
+    if e.key is .Unidentified && entry is .None && e.action is .Press && o.flags.report_all && o.flags.report_associated && text.len() > 0 {
+        entry = input_entry(0, 'u', false)
+    }
+    let .Some(entry) = entry else {
+        if e.action is .Release {
+            return
+        }
+        out.push_bytes(text)
+        return
+    }
+    if entry.modifier && !o.flags.report_all {
+        return
+    }
+    let event = if o.flags.report_events {
+        match e.action {
+            .Press => InputKittyEvent.Press
+            .Repeat => InputKittyEvent.Repeat
+            .Release => InputKittyEvent.Release
+        }
+    } else {
+        InputKittyEvent.Absent
+    }
+    let alt0: Option<u32> = .None
+    let alt1: Option<u32> = .None
+    if o.flags.report_alternates && !input_is_control(entry.code) && std.bytes.is_valid_utf8(text) {
+        if text.len() > 0 {
+            let (first, width) = input_utf8_at(text, 0)
+            if first != entry.code && e.modifiers.shift {
+                alt0 = .Some(first)
+            }
+            if input_key_codepoint(e.key) is .Some(base) && base != entry.code && first != base && width == text.len() {
+                alt1 = .Some(base)
+            }
+        } else if input_key_codepoint(e.key) is .Some(base) && base != entry.code {
+            alt1 = .Some(base)
+        }
+    }
+    let emit_text = false
+    if o.flags.report_associated && event != .Release {
+        let prevents = (e.modifiers.alt && input_option_is_alt(e.modifiers, o)) || e.modifiers.ctrl || e.modifiers.super_key
+        emit_text = !prevents
+    }
+    if entry.code == 0 && !(emit_text && input_reportable_text(text)) {
+        return
+    }
+    input_kitty_sequence(entry.code, entry.final_byte, input_kitty_modifier_bits(e.modifiers), event, alt0, alt1, emit_text, text, mut out)
+}
+
+/// Serializes one Kitty sequence. `final_byte` selects the CSI form: `u` and
+/// `~` take the key-code form, anything else the cursor form with `1;` prefix.
+priv fn input_kitty_sequence(key: u32, final_byte: u8, modifier_bits: u64, event: InputKittyEvent, alt0: Option<u32>, alt1: Option<u32>, emit_text: bool, text: [u8], mut out: std.bytes.Bytes) {
+    let modifier_value: u64 = modifier_bits + 1
+    if final_byte != 'u' && final_byte != '~' {
+        out.push_bytes(b"\x1b[")
+        if event != .Absent {
+            out.push_bytes(b"1;")
+            out.push_u64(modifier_value)
+            out.push_byte(':')
+            out.push_u64(input_kitty_event_code(event))
+        } else if modifier_value > 1 {
+            out.push_bytes(b"1;")
+            out.push_u64(modifier_value)
+        }
+        out.push_byte(final_byte)
+        return
+    }
+    out.push_bytes(b"\x1b[")
+    out.push_u64(key.to_u64())
+    if alt0 is .Some(shifted) {
+        out.push_byte(':')
+        out.push_u64(shifted.to_u64())
+    }
+    if alt1 is .Some(base) {
+        out.push_byte(':')
+        if alt0 is .None {
+            out.push_byte(':')
+        }
+        out.push_u64(base.to_u64())
+    }
+    let emitted_prior = false
+    if event is .Repeat | .Release {
+        out.push_byte(';')
+        out.push_u64(modifier_value)
+        out.push_byte(':')
+        out.push_u64(input_kitty_event_code(event))
+        emitted_prior = true
+    } else if modifier_value > 1 {
+        out.push_byte(';')
+        out.push_u64(modifier_value)
+        emitted_prior = true
+    }
+    if emit_text && std.bytes.is_valid_utf8(text) {
+        let count: u64 = 0
+        let at: u64 = 0
+        while at < text.len() {
+            let (cp, width) = input_utf8_at(text, at)
+            at += width
+            if input_reportable(cp) {
+                if count == 0 {
+                    if !emitted_prior {
+                        out.push_byte(';')
+                    }
+                    out.push_byte(';')
+                } else {
+                    out.push_byte(':')
+                }
+                out.push_u64(cp.to_u64())
+                count += 1
+            }
+        }
+    }
+    out.push_byte(final_byte)
+}
+
+// ---------------------------------------------------------------- legacy
+
+/// Legacy branch of `key_encode`, covering the DEC, xterm and fixterms encodings.
+priv fn input_legacy_encode(e: KeyEvent, text: [u8], o: KeyOptions, mut out: std.bytes.Bytes) {
+    if !(e.action is .Press | .Repeat) || e.composing {
+        return
+    }
+    let effective = input_effective_modifiers(e.modifiers, e.consumed, text)
+    // Committed text wins over Enter and Escape. With Backspace it only edited what was being composed.
+    let typed = input_is_typed(text)
+    if typed && e.key is .Backspace {
+        return
+    }
+    if !(typed && (e.key is .Enter | .Escape)) && input_pc_style(e.key, e.modifiers, text, o, mut out) {
+        return
+    }
+    let single = input_single_codepoint(text)
+    if o.modify_other_keys_state_2 && single is .Some(cp) {
+        let mods = KeyMods { shift: e.modifiers.shift, ctrl: e.modifiers.ctrl, super_key: e.modifiers.super_key }
+        mods.alt = e.modifiers.alt && input_option_is_alt(e.modifiers, o)
+        let only_shift = input_binding_empty(KeyMods { shift: false, ..mods })
+        if !input_binding_empty(mods) && (!only_shift || cp == ' ' || (cp >= 0x40 && cp <= 0x7f)) {
+            input_push_modify_other(mut out, mods, cp)
+            return
+        }
+    }
+    if input_control_sequence(e.key, text, e.unshifted_codepoint, e.modifiers) is .Some(byte) {
+        if effective.alt {
+            out.push_byte(0x1b)
+        }
+        out.push_byte(byte)
+        return
+    }
+    if e.modifiers.ctrl && single is .Some(cp0) {
+        let mods = e.modifiers
+        let cp = cp0
+        if cp >= 65 && cp <= 90 && mods.shift {
+            cp += 32
+        }
+        if e.unshifted_codepoint != cp {
+            mods.shift = false
+        }
+        out.push_bytes(b"\x1b[")
+        out.push_u64(cp.to_u64())
+        out.push_byte(';')
+        out.push_u64(input_csi_u_modifier(mods))
+        out.push_byte('u')
+        return
+    }
+    if input_legacy_alt_prefix(e, text, effective, o, mut out) {
+        return
+    }
+    if o.macos && e.modifiers.super_key {
+        return
+    }
+    out.push_bytes(text)
+}
+
+/// Sends ESC and the character of an Alt chord (mode 1036). False when Alt does not work that way here.
+priv fn input_legacy_alt_prefix(e: KeyEvent, text: [u8], effective: KeyMods, o: KeyOptions, mut out: std.bytes.Bytes) -> bool {
+    if !effective.alt || !o.alt_esc_prefix || !input_option_is_alt(e.modifiers, o) {
+        return false
+    }
+    let base = e.unshifted_codepoint
+    // macOS lets Option change the character, so there the key's own one is sent.
+    if text.len() == 1 || (text.len() > 0 && !(o.macos && base != 0)) {
+        out.push_byte(0x1b)
+        out.push_bytes(text)
+        return true
+    }
+    if base == 0 || !input_is_scalar(base) {
+        return false
+    }
+    out.push_byte(0x1b)
+    input_push_utf8(mut out, base)
+    true
+}
+
+/// Whether the text of a key is more than the control character that some systems give for it.
+priv fn input_is_typed(text: [u8]) -> bool { text.len() > 1 || (text.len() == 1 && !input_is_control(text[0].to_u32())) }
+
+/// Writes the sequence of a function, cursor or keypad key. False when the key is none of them.
+priv fn input_pc_style(key: Key, m: KeyMods, text: [u8], o: KeyOptions, mut out: std.bytes.Bytes) -> bool {
+    let application = o.keypad_key_application && !o.ignore_keypad_with_numlock
+    match key {
+        .ArrowUp | .NumpadUp => input_pc_cursor(m, o.cursor_key_application, 'A', mut out)
+        .ArrowDown | .NumpadDown => input_pc_cursor(m, o.cursor_key_application, 'B', mut out)
+        .ArrowRight | .NumpadRight => input_pc_cursor(m, o.cursor_key_application, 'C', mut out)
+        .ArrowLeft | .NumpadLeft => input_pc_cursor(m, o.cursor_key_application, 'D', mut out)
+        .Home | .NumpadHome => input_pc_cursor(m, o.cursor_key_application, 'H', mut out)
+        .End | .NumpadEnd => input_pc_cursor(m, o.cursor_key_application, 'F', mut out)
+        .NumpadBegin => input_pc_cursor(m, o.cursor_key_application, 'E', mut out)
+        .Insert | .NumpadInsert => input_pc_fixed(m, 2, mut out)
+        .Delete | .NumpadDelete => input_pc_fixed(m, 3, mut out)
+        .PageUp | .NumpadPageUp => input_pc_fixed(m, 5, mut out)
+        .PageDown | .NumpadPageDown => input_pc_fixed(m, 6, mut out)
+        .F1 => input_pc_function(m, 'P', mut out)
+        .F2 => input_pc_function(m, 'Q', mut out)
+        .F3 => if input_binding_empty(m) { out.push_bytes(b"\x1bOR") } else { input_pc_fixed(m, 13, mut out) }
+        .F4 => input_pc_function(m, 'S', mut out)
+        .F5 => input_pc_fixed(m, 15, mut out)
+        .F6 => input_pc_fixed(m, 17, mut out)
+        .F7 => input_pc_fixed(m, 18, mut out)
+        .F8 => input_pc_fixed(m, 19, mut out)
+        .F9 => input_pc_fixed(m, 20, mut out)
+        .F10 => input_pc_fixed(m, 21, mut out)
+        .F11 => input_pc_fixed(m, 23, mut out)
+        .F12 => input_pc_fixed(m, 24, mut out)
+        .F13 => input_pc_fixed(m, 25, mut out)
+        .F14 => input_pc_fixed(m, 26, mut out)
+        .F15 | .Help => input_pc_fixed(m, 28, mut out)
+        .F16 | .ContextMenu => input_pc_fixed(m, 29, mut out)
+        .F17 => input_pc_fixed(m, 31, mut out)
+        .F18 => input_pc_fixed(m, 32, mut out)
+        .F19 => input_pc_fixed(m, 33, mut out)
+        .F20 => input_pc_fixed(m, 34, mut out)
+        .F21 => input_pc_fixed(m, 42, mut out)
+        .F22 => input_pc_fixed(m, 43, mut out)
+        .F23 => input_pc_fixed(m, 44, mut out)
+        .F24 => input_pc_fixed(m, 45, mut out)
+        .F25 => input_pc_fixed(m, 46, mut out)
+        .Numpad0 => input_pc_keypad(m, text, application, 'p', '0', mut out)
+        .Numpad1 => input_pc_keypad(m, text, application, 'q', '1', mut out)
+        .Numpad2 => input_pc_keypad(m, text, application, 'r', '2', mut out)
+        .Numpad3 => input_pc_keypad(m, text, application, 's', '3', mut out)
+        .Numpad4 => input_pc_keypad(m, text, application, 't', '4', mut out)
+        .Numpad5 => input_pc_keypad(m, text, application, 'u', '5', mut out)
+        .Numpad6 => input_pc_keypad(m, text, application, 'v', '6', mut out)
+        .Numpad7 => input_pc_keypad(m, text, application, 'w', '7', mut out)
+        .Numpad8 => input_pc_keypad(m, text, application, 'x', '8', mut out)
+        .Numpad9 => input_pc_keypad(m, text, application, 'y', '9', mut out)
+        .NumpadDecimal => input_pc_keypad(m, text, application, 'n', '.', mut out)
+        .NumpadDivide => input_pc_keypad(m, text, application, 'o', '/', mut out)
+        .NumpadMultiply => input_pc_keypad(m, text, application, 'j', '*', mut out)
+        .NumpadSubtract => input_pc_keypad(m, text, application, 'm', '-', mut out)
+        .NumpadAdd => input_pc_keypad(m, text, application, 'k', '+', mut out)
+        .NumpadEnter => input_pc_keypad(m, text, application, 'M', '\r', mut out)
+        .Backspace => input_pc_backspace(m, o, mut out)
+        .Tab => input_pc_tab(m, o.modify_other_keys_state_2, mut out)
+        .Enter => input_pc_byte(m, o.modify_other_keys_state_2, '\r', mut out)
+        .Escape => input_pc_byte(m, o.modify_other_keys_state_2, 0x1b, mut out)
+        _ => return false
+    }
+    true
+}
+
+priv fn input_pc_cursor(m: KeyMods, application: bool, final_byte: u8, mut out: std.bytes.Bytes) {
+    if input_binding_empty(m) {
+        if application {
+            out.push_bytes(b"\x1bO")
+        } else {
+            out.push_bytes(b"\x1b[")
+        }
+        out.push_byte(final_byte)
+    } else {
+        out.push_bytes(b"\x1b[1;")
+        out.push_u64(input_csi_modifier(m))
+        out.push_byte(final_byte)
+    }
+}
+
+priv fn input_pc_fixed(m: KeyMods, parameter: u64, mut out: std.bytes.Bytes) {
+    out.push_bytes(b"\x1b[")
+    out.push_u64(parameter)
+    if !input_binding_empty(m) {
+        out.push_byte(';')
+        out.push_u64(input_csi_modifier(m))
+    }
+    out.push_byte('~')
+}
+
+/// F1, F2 and F4: `ESC O final` alone, `CSI 1 ; m final` with modifiers.
+priv fn input_pc_function(m: KeyMods, final_byte: u8, mut out: std.bytes.Bytes) {
+    if input_binding_empty(m) {
+        out.push_bytes([0x1b, 'O', final_byte])
+    } else {
+        input_pc_cursor(m, false, final_byte, mut out)
+    }
+}
+
+/// A keypad key: `ESC O m final` in application mode, else what it types. That depends on the layout:
+/// German keyboards have a comma in place of the period.
+priv fn input_pc_keypad(m: KeyMods, text: [u8], application: bool, final_byte: u8, plain: u8, mut out: std.bytes.Bytes) {
+    if !application {
+        if input_is_typed(text) { out.push_bytes(text) } else { out.push_byte(plain) }
+        return
+    }
+    out.push_bytes(b"\x1bO")
+    if !input_binding_empty(m) {
+        out.push_u64(input_csi_modifier(m))
+    }
+    out.push_byte(final_byte)
+}
+
+/// `CSI 27 ; m ; code ~` form used by modifyOtherKeys for keys without a plain encoding.
+priv fn input_push_modify_other(mut out: std.bytes.Bytes, m: KeyMods, cp: u32) {
+    out.push_bytes(b"\x1b[27;")
+    out.push_u64(input_csi_modifier(m))
+    out.push_byte(';')
+    out.push_u64(cp.to_u64())
+    out.push_byte('~')
+}
+
+priv fn input_pc_backspace(m: KeyMods, o: KeyOptions, mut out: std.bytes.Bytes) {
+    let bits = input_binding_bits(m)
+    let plain = bits == 0 || bits == 2
+    if o.modify_other_keys_state_2 && !plain {
+        input_push_modify_other(mut out, m, 127)
+        return
+    }
+    if m.alt {
+        out.push_byte(0x1b)
+    }
+    // The backarrow mode swaps the two bytes, but only without modifiers or with Ctrl alone.
+    let delete = m.ctrl == (plain && o.backarrow_key_mode)
+    out.push_byte(if delete { 0x7f } else { 0x08 })
+}
+
+priv fn input_pc_tab(m: KeyMods, state_2: bool, mut out: std.bytes.Bytes) {
+    if !state_2 && input_binding_bits(m) == 1 {
+        out.push_bytes(b"\x1b[Z")
+    } else {
+        input_pc_byte(m, state_2, '\t', mut out)
+    }
+}
+
+/// Tab, Enter or Escape: its byte alone, after ESC with Alt, else in the modifyOtherKeys form.
+priv fn input_pc_byte(m: KeyMods, state_2: bool, byte: u8, mut out: std.bytes.Bytes) {
+    let bits = input_binding_bits(m)
+    if bits == 0 {
+        out.push_byte(byte)
+    } else if bits == 4 && !state_2 {
+        out.push_bytes([0x1b, byte])
+    } else {
+        input_push_modify_other(mut out, m, byte.to_u32())
+    }
+}
+
+/// Control byte for a Ctrl chord, or `None` when the chord has no legacy byte.
+priv fn input_control_sequence(key: Key, text: [u8], unshifted: u32, m: KeyMods) -> Option<u8> {
+    if !m.ctrl {
+        return .None
+    }
+    let binding = KeyMods { shift: m.shift, ctrl: true, super_key: m.super_key }
+    let byte: u8 = 0
+    if text.len() == 1 {
+        byte = text[0]
+    } else {
+        let .Some(cp) = input_key_codepoint(key) else {
+            return .None
+        }
+        if cp > 255 {
+            return .None
+        }
+        if input_binding_bits(binding) != 2 {
+            return .None
+        }
+        byte = cp.to_u8()
+    }
+    if binding.shift && !(byte >= 'A' && byte <= 'Z') && byte != '@' {
+        binding.shift = false
+    }
+    if byte >= 'A' && byte <= 'Z' && unshifted > 0 && unshifted <= 255 {
+        byte = unshifted.to_u8()
+    }
+    if input_binding_bits(binding) != 2 {
+        return .None
+    }
+    match byte {
+        ' ' | '2' | '@' => .Some(0)
+        '/' | '_' => .Some(31)
+        '0' => .Some(48)
+        '1' => .Some(49)
+        '3' => .Some(27)
+        '4' | '\\' => .Some(28)
+        '5' | ']' => .Some(29)
+        '6' | '^' | '~' => .Some(30)
+        '7' => .Some(31)
+        '?' => .Some(127)
+        '8' => .Some(127)
+        '9' => .Some(57)
+        _ => {
+            if byte >= 'a' && byte <= 'z' && byte != 'i' && byte != 'm' {
+                .Some(byte - 'a' + 1)
+            } else {
+                .None
+            }
+        }
+    }
+}
+
+/// Input mode gate of the mouse encoder: the mode decides whether this event is reported at all.
+priv fn input_mouse_should_report(e: MouseEvent, mode: MouseEventMode) -> bool {
+    match mode {
+        .None => false
+        .X10 => (e.action is .Press) && (e.button is .Some(.Left) | .Some(.Middle) | .Some(.Right))
+        .Normal => !(e.action is .Motion | .Leave)
+        .Button => e.button is .Some(_)
+        .Any => true
+    }
+}
+
+priv fn input_mouse_sends_motion(mode: MouseEventMode) -> bool {
+    mode is .Button | .Any
+}
+
+/// SGR button code of a mouse event, or `None` for buttons without a wire code.
+priv fn input_mouse_button_code(e: MouseEvent, o: MouseOptions) -> Option<u64> {
+    if e.button is .Some(.Unknown | .Ten | .Eleven) { return .None }
+    let sgr = o.format is .Sgr | .SgrPixels
+    let code: u64 = 0
+    if e.button is .None || (e.action is .Release && !sgr) {
+        code = 3
+    } else {
+        let .Some(button) = e.button else {
+            return .None
+        }
+        match button {
+            .Left => { code = 0 }
+            .Middle => { code = 1 }
+            .Right => { code = 2 }
+            .Four => { code = 64 }
+            .Five => { code = 65 }
+            .Six => { code = 66 }
+            .Seven => { code = 67 }
+            .Eight => { code = 128 }
+            .Nine => { code = 129 }
+            .Unknown | .Ten | .Eleven => return .None
+        }
+    }
+    if o.event_mode != .X10 {
+        code += input_bit(e.modifiers.shift, 4)
+        code += input_bit(e.modifiers.alt, 8)
+        code += input_bit(e.modifiers.ctrl, 16)
+    }
+    if e.action is .Motion {
+        code += 32
+    }
+    .Some(code)
+}
+
+/// Validates the geometry and returns the grid size in cells, each at least 1.
+priv fn input_mouse_grid_size(size: MouseSize) -> Result<(u16, u16), MouseEncodeError> {
+    if size.padding_left > std.u32.MAX - size.padding_right || size.padding_top > std.u32.MAX - size.padding_bottom {
+        return .Err(.InvalidSize)
+    }
+    let horizontal = size.padding_left + size.padding_right
+    let vertical = size.padding_top + size.padding_bottom
+    let columns = input_mouse_grid_axis(input_saturating_sub(size.screen_width, horizontal), size.cell_width)?
+    let rows = input_mouse_grid_axis(input_saturating_sub(size.screen_height, vertical), size.cell_height)?
+    .Ok((columns, rows))
+}
+
+priv fn input_saturating_sub(a: u32, b: u32) -> u32 {
+    if a > b { a - b } else { 0 }
+}
+
+priv fn input_mouse_grid_axis(screen: u32, cell: u32) -> Result<u16, MouseEncodeError> {
+    if cell == 0 {
+        return .Err(.InvalidSize)
+    }
+    if screen / cell > 65535 {
+        return .Err(.InvalidSize)
+    }
+    let cells = (screen / cell).to_u16()
+    .Ok(if cells < 1 { 1 } else { cells })
+}
+
+priv fn input_mouse_position_to_cell(position: MousePosition, size: MouseSize) -> Result<MouseCell, MouseEncodeError> {
+    let (columns, rows) = input_mouse_grid_size(size)?
+    let terminal_x = position.x.to_f64() - size.padding_left.to_f64()
+    let terminal_y = position.y.to_f64() - size.padding_top.to_f64()
+    let x = input_mouse_cell_axis(terminal_x, size.cell_width)?
+    let y = input_mouse_cell_axis(terminal_y, size.cell_height)?
+    .Ok(MouseCell {
+        x: if x < columns - 1 { x } else { columns - 1 }
+        y: (if y < rows - 1 { y } else { rows - 1 }).to_u32()
+    })
+}
+
+priv fn input_mouse_cell_axis(value: f64, cell: u32) -> Result<u16, MouseEncodeError> {
+    let non_negative = if value < 0.0 { 0.0 } else { value }
+    let converted = (non_negative / cell.to_f64()).trunc()
+    if converted > 65535.0 {
+        return .Err(.InvalidPosition)
+    }
+    .Ok(converted.to_u16())
+}
+
+/// Surface pixel coordinate relative to the padded origin, rounded half away from zero.
+priv fn input_rounded_pixel(value: f32, padding: u32) -> Result<i64, MouseEncodeError> {
+    let rounded = (value.to_f64() - padding.to_f64()).round()
+    if rounded < -2147483648.0 || rounded > 2147483647.0 {
+        return .Err(.InvalidPosition)
+    }
+    .Ok(rounded.to_i64())
+}

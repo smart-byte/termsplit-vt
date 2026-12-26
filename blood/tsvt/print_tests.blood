@@ -1,0 +1,383 @@
+/// Tests of printing: wrapping, wide characters, combining marks, insert mode, wraparound,
+/// charsets and REP.
+namespace tsvt
+
+test "text that reaches the last column waits for the next character before it wraps" {
+    let t = test_terminal(3, 2, "abc")
+    assert test_screen(t) == "abc"
+    let c = t.cursor()
+    assert c.x == 2 && c.pending_wrap
+    test_feed(mut t, "d")
+    assert test_screen(t) == "abc\nd"
+    let c2 = t.cursor()
+    assert c2.x == 1 && c2.y == 1 && !c2.pending_wrap
+}
+
+test "a row that wraps is flagged as continuing into the next row" {
+    let t = test_terminal(3, 2, "abcd")
+    assert t.row_flags(0) & ROW_WRAP != 0
+    assert t.row_flags(1) & ROW_CONTINUED != 0
+}
+
+test "a long line wraps onto as many rows as it needs" {
+    let t = test_terminal(3, 3, "abcdefgh")
+    assert test_screen(t) == "abc\ndef\ngh"
+    let c = t.cursor()
+    assert c.x == 2 && c.y == 2 && !c.pending_wrap
+}
+
+test "printing below the last row scrolls the screen and keeps the scrolled row in scrollback" {
+    let t = test_terminal(3, 2, "a\r\nb\r\nc")
+    assert test_screen(t) == "b\nc"
+    assert t.scrollback_rows() == 1
+    assert test_row(t, 0) == "a"
+}
+
+test "a space printed after the last column starts the next row" {
+    let t = test_terminal(3, 2, "abc ")
+    let c = t.cursor()
+    assert c.x == 1 && c.y == 1
+    assert test_screen(t) == "abc"
+}
+
+test "a wide character takes two cells and marks the second as its tail" {
+    let t = test_terminal(5, 1, "界")
+    assert (t.cell(0, 0) & CELL_WIDTH) == WIDTH_WIDE
+    assert (t.cell(1, 0) & CELL_WIDTH) == WIDTH_TAIL
+    assert t.cursor().x == 2
+    assert test_screen(t) == "界"
+}
+
+test "a wide character that does not fit in the last column wraps and leaves a spacer head" {
+    let t = test_terminal(3, 2, "ab界")
+    assert (t.cell(2, 0) & CELL_WIDTH) == WIDTH_HEAD
+    assert test_screen(t) == "ab\n界"
+    let c = t.cursor()
+    assert c.x == 2 && c.y == 1
+}
+
+test "printing over the tail of a wide character blanks its head" {
+    let t = test_terminal(5, 1, "界")
+    test_feed(mut t, "\x1b[1;2Ha")
+    assert test_screen(t) == " a"
+    assert (t.cell(0, 0) & CELL_WIDTH) == 0
+}
+
+test "printing over the head of a wide character clears its tail" {
+    let t = test_terminal(5, 1, "界")
+    test_feed(mut t, "\x1b[1;1Ha")
+    assert test_screen(t) == "a"
+    assert (t.cell(1, 0) & CELL_WIDTH) == 0
+}
+
+test "a combining mark joins the previous character and takes no column" {
+    let t = test_terminal(5, 1, "éx")
+    assert test_screen(t) == "éx"
+    assert t.cursor().x == 2
+}
+
+test "a printed character takes the current pen colors and attributes" {
+    let t = test_terminal(5, 1, "\x1b[1;31mA")
+    let s = t.style(t.cell(0, 0))
+    assert (s.attrs & ATTR_BOLD) != 0
+    assert s.fg == COLOR_PALETTE | 1
+}
+
+test "NUL is not printed" {
+    let t = test_terminal(5, 1, "a\x00bc")
+    assert test_screen(t) == "abc"
+}
+
+test "backspace moves the cursor left without erasing the cell" {
+    let t = test_terminal(5, 1, "a\x08b")
+    assert test_screen(t) == "b"
+    assert t.cursor().x == 1
+}
+
+test "backspace in the first column stays in the first column" {
+    let t = test_terminal(5, 1, "\x08a")
+    assert test_screen(t) == "a"
+    assert t.cursor().x == 1
+}
+
+test "a linefeed keeps the column unless LNM is set" {
+    let t = test_terminal(5, 2, "ab\nc")
+    assert test_screen(t) == "ab\n  c"
+    assert t.cursor().x == 3 && t.cursor().y == 1
+}
+
+test "a linefeed with LNM set also returns the cursor to the first column" {
+    let t = test_terminal(5, 2, "\x1b[20hab\nc")
+    assert test_screen(t) == "ab\nc"
+}
+
+test "insert mode moves the rest of the line right and drops what leaves the last column" {
+    let t = test_terminal(5, 1, "abcde\x1b[1;1H\x1b[4hX")
+    assert test_screen(t) == "Xabcd"
+    assert t.cursor().x == 1
+}
+
+test "replacement mode overwrites the character under the cursor" {
+    let t = test_terminal(5, 1, "abc\x1b[1;1HX")
+    assert test_screen(t) == "Xbc"
+}
+
+test "with wraparound off the last column is overwritten and the cursor stays there" {
+    let t = test_terminal(3, 2, "\x1b[?7labcdef")
+    assert test_screen(t) == "abf"
+    let c = t.cursor()
+    assert c.x == 2 && c.y == 0
+}
+
+test "REP repeats the last printed character" {
+    let t = test_terminal(10, 1, "a\x1b[3b")
+    assert test_screen(t) == "aaaa"
+    assert t.cursor().x == 4
+}
+
+test "REP with no parameter or a parameter of 0 repeats the character once" {
+    let t = test_terminal(10, 1, "a\x1b[0bb\x1b[b")
+    assert test_screen(t) == "aabb"
+}
+
+test "REP does nothing before any character has been printed" {
+    let t = test_terminal(5, 2, "\x1b[3b")
+    assert test_screen(t) == ""
+    assert t.cursor().x == 0 && t.cursor().y == 0
+}
+
+test "REP with a large count fills the scrollback and ends in the right column" {
+    for c in ["x", "é", "漢", "ｶ"] {
+        let t = test_terminal(5, 3, "$c\x1b[1000b")
+        let same = test_terminal(5, 3, test_repeat(c, 1001))
+        assert test_screen(t) == test_screen(same)
+        assert t.cursor() == same.cursor()
+        assert t.scrollback_rows() == same.scrollback_rows()
+    }
+}
+
+test "REP inside side margins and without wraparound ends as if it had printed everything" {
+    for setup in ["\x1b[?69h\x1b[3;4s\x1b[H", "\x1b[?69h\x1b[2;4s\x1b[2;3r\x1b[2;2H", "\x1b[?7l", "\x1b[?7l\x1b[4h", "\x1b[?1049h\x1b[4h", "\x1b[?69h\x1b[2;6s\x1b[H"] {
+        for c in ["x", "漢"] {
+            let t = test_terminal(6, 3, "abcdef\r\nghijkl\r\nmno$setup$c\x1b[1000b")
+            let same = test_terminal(6, 3, "abcdef\r\nghijkl\r\nmno$setup${test_repeat(c, 1001)}")
+            assert test_screen(t) == test_screen(same)
+            assert t.cursor() == same.cursor()
+        }
+    }
+}
+
+test "a REP that is printed one by one stops after a screen, in the right column" {
+    let t = test_terminal(4, 3, "\x1b(0x\x1b[65535b")
+    assert test_screen(t) == "││││\n││││\n││││"
+    assert t.scrollback_rows() < 4
+}
+
+test "REP wraps at the right margin the way printed text does" {
+    let t = test_terminal(3, 2, "a\x1b[3b")
+    assert test_screen(t) == "aaa\na"
+    let c = t.cursor()
+    assert c.x == 1 && c.y == 1 && !c.pending_wrap
+}
+
+test "VS16 after a character in a terminal without mode 2027 keeps the character narrow" {
+    let t = test_terminal(5, 1, "❤️")
+    assert test_screen(t) == "❤️"
+    assert (t.cell(0, 0) & CELL_WIDTH) == 0
+    assert t.cursor().x == 1
+}
+
+test "VS16 after a character without emoji presentation is dropped" {
+    let t = test_terminal(5, 1, "x️")
+    assert test_screen(t) == "x"
+    assert t.cursor().x == 1
+}
+
+test "with mode 2027 on, VS16 widens the preceding character to two cells" {
+    let t = test_terminal(5, 1, "\x1b[?2027h❤️")
+    assert (t.cell(0, 0) & CELL_WIDTH) == WIDTH_WIDE
+    assert t.cursor().x == 2
+}
+
+test "with mode 2027 on, a skin tone makes a narrow character wide, as VS16 does" {
+    // Every emoji that takes a skin tone but is drawn as text without one.
+    for base in ["\u{261d}", "\u{26f9}", "\u{270c}", "\u{270d}", "\u{1f3cb}", "\u{1f3cc}", "\u{1f574}", "\u{1f575}", "\u{1f590}"] {
+        for second in ["\u{fe0f}", "\u{1f3fb}", "\u{1f3fc}", "\u{1f3fd}", "\u{1f3fe}", "\u{1f3ff}"] {
+            for wrap in ["\x1b[?7h", "\x1b[?7l"] {
+                // The second half takes the next column, also when that is the last one.
+                for x in 0..2 {
+                    let t = test_terminal(3, 5, "\x1b[?2027h$wrap\x1b[1;${x + 1}H$base$second")
+                    assert t.cell(x, 0) & CELL_WIDTH == WIDTH_WIDE && t.cell(x + 1, 0) & CELL_WIDTH == WIDTH_TAIL
+                    assert test_row(t, 0).trim_start() == "$base$second"
+                    assert t.cursor().x == 2 && t.cursor().pending_wrap == (x == 1)
+                }
+            }
+            // In the last column the character moves to the next row, or stays narrow without autowrap.
+            let moved = test_terminal(3, 5, "\x1b[?2027h\x1b[1;3H$base$second")
+            assert moved.cell(2, 0) & CELL_WIDTH == WIDTH_HEAD && moved.cell(0, 1) & CELL_WIDTH == WIDTH_WIDE
+            assert test_row(moved, 1) == "$base$second" && moved.cursor().x == 2 && !moved.cursor().pending_wrap
+            let kept = test_terminal(3, 5, "\x1b[?2027h\x1b[?7l\x1b[1;3H$base$second")
+            assert kept.cell(2, 0) & CELL_WIDTH == 0 && test_row(kept, 0) == "  $base" && kept.cursor().pending_wrap
+        }
+    }
+}
+
+test "with mode 2027 on, a ZWJ sequence stays in one wide cell" {
+    let t = test_terminal(6, 1, "\x1b[?2027h🏴‍☠️")
+    assert test_screen(t) == "🏴‍☠️"
+    assert (t.cell(1, 0) & CELL_WIDTH) == WIDTH_TAIL
+    assert t.cursor().x == 2
+}
+
+test "the DEC special graphics set maps q to a horizontal line" {
+    let t = test_terminal(5, 1, "\x1b(0q")
+    assert test_screen(t) == "─"
+    assert t.cursor().x == 1
+}
+
+test "SO and SI shift between G0 and G1" {
+    let t = test_terminal(5, 1, "\x1b)0\x0eq\x0fq")
+    assert test_screen(t) == "─q"
+}
+
+test "the UK set maps # to the pound sign" {
+    let t = test_terminal(5, 1, "\x1b(A#")
+    assert test_screen(t) == "£"
+}
+
+test "SS2 prints the next character from G2" {
+    let t = test_terminal(5, 1, "\x1b*0\x1bNq")
+    assert test_screen(t) == "─"
+}
+
+test "text of many scripts is the same whether it arrives at once or byte by byte" {
+    let latin = "Größe „Übung“ – naïve café… ÿ ¿Señor? Съешь ещё этих мягких французских булок, е\u{308} да! "
+    let others = "Ελληνικά ┌──┬──┐ │ ⠿⣿ ⇒ ᏣᎳᎩ \u{483}в ﬁn 日本語テキスト한국어 👍 a\u{301}\u{302} \u{85}\u{ad}\u{7f}\u{200b}\u{2060}x "
+    let plain = "The quick brown fox jumps over the lazy dog, y después vuelve.\r\nпривет"
+    let text = "$latin$others$plain"
+    for cols in 1..90u64 {
+        let whole = test_terminal(cols, 40, text)
+        let cut = test_terminal(cols, 40, "")
+        for b in std.bytes.of_str(text) { assert cut.write([b]) == 1 }
+        assert test_screen(whole) == test_screen(cut)
+        assert whole.cursor() == cut.cursor()
+    }
+}
+
+test "an unfinished character becomes one replacement character wherever it stands in a longer text" {
+    let pieces: [[u8; 4]; 6] = [
+        [0xC7, 0x20, 0x20, 0x20], [0xE3, 0x20, 0x20, 0x20], [0xE3, 0x81, 0x20, 0x20],
+        [0xF0, 0x20, 0x20, 0x20], [0xF0, 0x9F, 0x20, 0x20], [0xF0, 0x9F, 0x98, 0x20],
+    ]
+    let before = std.bytes.of_str(test_repeat("éa", 50))
+    let after = std.bytes.of_str(test_repeat("ßb", 50))
+    for piece in pieces {
+        for count in 0..50u64 {
+            let bytes = std.bytes.Bytes.new()
+            bytes.push_bytes(before[0..count * 3])
+            bytes.push_bytes(piece)
+            bytes.push_bytes(after)
+            let whole = test_terminal(300, 1, "")
+            test_write(mut whole, bytes.view_of())
+            let single = test_terminal(300, 1, "")
+            for b in bytes.view_of() { assert single.write([b]) == 1 }
+            assert test_screen(whole) == test_screen(single)
+            assert whole.cursor() == single.cursor()
+        }
+    }
+}
+
+test "a wide character that wraps onto another wide character keeps its spacer head" {
+    for start in ["界", " 界"] {
+        let t = test_terminal(4, 3, "\x1b[2;1H$start\x1b[1;1Habc界")
+        assert cell_at(t.screen, 3, 0) & CELL_WIDTH == WIDTH_HEAD
+        t.resize(8, 3)
+        assert test_row(t, 0) == "abc界"
+    }
+}
+
+test "the spacer head above a wide character goes with it" {
+    for (last, joined) in [("x", "abc x d"), ("é", "abc é d"), ("\x1b[1Cé", "abc  éd")] {
+        let t = test_terminal(4, 3, "abc界d\r\nz\x1b[2;1H$last")
+        t.resize(8, 3)
+        assert test_row(t, 0) == joined
+    }
+}
+
+test "a spacer head that is in the history already stays when its wide character goes" {
+    // Only an erased row above the cursor ends the line, and the spacer head with it.
+    for (last, stays) in [("x", true), ("é", true), ("\x1b[1Cé", true), ("\x1b[2H\x1b[42m\x1b[1J", false)] {
+        let t = test_terminal(4, 2, "abc界d\r\nz\x1b[1;1H$last")
+        let row = Row.new()
+        assert t.read_row(0, mut row)
+        assert (row.cells.get(3) & CELL_WIDTH == WIDTH_HEAD) == stays
+    }
+}
+
+test "erasing a wrapped wide character blanks the spacer head above in the background of the pen" {
+    for rows in [1u64, 2u64] {
+        for erase in ["\x1b[1K", "\x1b[2K", "\x1b[P", "\x1b[J", "\x1b[X"] {
+            for (color, blank) in [("", 0u64), ("\x1b[42m", blank_cell(COLOR_PALETTE | 2)), ("\x1b[48;2;1;2;3m", blank_cell(COLOR_RGB | 0x01_0203))] {
+                let t = test_terminal(4, rows, "\x1b[1;4mabc界\r\x1b[m$color$erase")
+                let row = Row.new()
+                assert t.read_row(0, mut row)
+                let last: u64 = if row.used > 3 { row.cells.get(3) } else { 0 }
+                assert last == blank
+            }
+        }
+    }
+}
+
+test "a protected wide character that is not erased keeps the spacer head above it" {
+    let t = test_terminal(3, 2, "ab\x1bV中\x1b[1K")
+    assert t.cell(2, 0) & CELL_WIDTH == WIDTH_HEAD
+    assert t.cell(0, 1) & CELL_WIDTH == WIDTH_WIDE
+}
+
+test "text without wraparound ends a pending wrap" {
+    for (text, screen) in [("g", "abgh"), ("é", "abéh"), ("界", "ab界h")] {
+        // The wrap is pending at the right margin, which then moves away from the cursor.
+        let t = test_terminal(6, 2, "\x1b[?69h\x1b[1;3s\x1b[?7labc\x1b[?69l")
+        // A mark still joins the character before the wrap.
+        test_feed(mut t, "\u{301}")
+        assert t.cursor().pending_wrap
+        assert test_row(t, 0) == "abc\u{301}"
+        test_feed(mut t, text)
+        assert !t.cursor().pending_wrap
+        test_feed(mut t, "\x1b[?7hh")
+        assert test_screen(t) == screen
+    }
+}
+
+test "a cluster that grows at the right edge keeps its text when the row above fills a page of history" {
+    for first in ["", "\r\n"] {
+        let t = Terminal.new(Config { cols: 3, rows: 2, scrollback_rows: 100 })
+        test_feed(mut t, "\x1b[?2027h$first")
+        for _ in 0..3000 {
+            test_feed(mut t, "\r\nabe\u{301}\u{1b82}")
+            assert test_row(t, t.scrollback_rows() + 1) == "e\u{301}\u{1b82}"
+        }
+    }
+}
+
+test "a character that becomes wide later keeps its colors and marks in both halves" {
+    // U+FE0F makes the character wide after the pen has changed. After "abcd" that moves it to the next row.
+    // In insert mode every character is printed alone.
+    for (before, y) in [("", 0u64), ("abcd", 1u64), ("\x1b[4h", 0u64), ("\x1b[4habcd", 1u64)] {
+        let t = test_terminal(5, 2, "\x1b[?2027h$before\x1bV\x1b[41m\x1b]133;B\x07\u{2601}\x1b]133;C\x07\x1bW\x1b[42m\u{fe0f}x")
+        let look = CELL_STYLE | CELL_PROTECTED | CELL_SEMANTIC
+        let first = t.cell(0, y)
+        let second = t.cell(1, y)
+        assert first & CELL_WIDTH == WIDTH_WIDE && second & CELL_WIDTH == WIDTH_TAIL
+        assert first & CELL_PROTECTED != 0 && first & CELL_SEMANTIC != 0 && t.style(first).bg == COLOR_PALETTE | 1
+        assert second & look == first & look
+        let next = t.cell(2, y)
+        assert next & (CELL_PROTECTED | CELL_SEMANTIC) == 0 && t.style(next).bg == COLOR_PALETTE | 2
+    }
+}
+
+test "codepoint_width gives control characters no column" {
+    for c in [0u32, 0x1f, 0x7f, 0x80, 0x85, 0x9f, 0x301, 0x200d] { assert codepoint_width(c) == 0 }
+    for c in [0x20u32, 0x7e, 0xa0, 0xad, 0xff, 0x100] { assert codepoint_width(c) == 1 }
+    for c in [0x1100u32, 0x4e2d, 0x1f600] { assert codepoint_width(c) == 2 }
+}

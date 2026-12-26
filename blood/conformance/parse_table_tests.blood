@@ -1,0 +1,20 @@
+/// Translated from Ghostty terminal/parse_table.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "parse_table: dcs_passthrough: high bytes are payload data" {
+    let t = terminal(80, 24)
+    feed_bytes(mut t, b"\x1bPq\xC3\xA9\x1b\\A")
+    assert parser_str(t) == "A"
+}
+
+test "parse_table: dcs_ignore: high bytes are ignored payload data" {
+    let t = terminal(80, 24)
+    feed_bytes(mut t, b"\x1bP:\xC3\xA9\x1b\\A")
+    assert parser_str(t) == "A"
+}
+
+test "parse_table: dcs_passthrough: ESC, CAN, and SUB still exit" {
+    let t = terminal(80, 24)
+    feed_bytes(mut t, b"\x1bPqX\x18A\x1bPqX\x1aB\x1bPqX\x1b\\C")
+    assert parser_str(t) == "ABC"
+}

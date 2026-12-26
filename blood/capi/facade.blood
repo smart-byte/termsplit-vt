@@ -1,0 +1,732 @@
+/// The C entry points of the terminal engine, part one: terminals, drawing, events, modes, colors
+/// and the device settings. `tsvt.h` is the C side; `c/shim.c` checks the arguments and maps the
+/// names to these functions.
+///
+/// Each handle is a `std.hot` box that holds one terminal. Every call claims the box for its own
+/// duration and gives it back, so a handle that is zero, freed or in use by another thread answers
+/// the fallback value of its function instead of trapping. Calls bind the claim with `let` and give
+/// it back explicitly, because a `defer` does not run when a trap skips it, and the claim would stay.
+namespace tsvt_c
+
+/// Creates a terminal from `[cols, rows, scrollback_rows, scrollback_bytes, graphics_bytes,
+/// cursor_shape, cursor_blink, events]`, and returns its handle or zero when memory ran out. The
+/// sizes must be checked by the caller.
+@export("tsvtb_new")
+pub fn tsvtb_new(config: [u64]) -> u64 {
+    match std.hot.try_box_new_shared<CBox>(cbox_new(cterm_new(config))) {
+        .Ok(handle) => handle
+        .Err(_) => 0
+    }
+}
+
+/// Frees a terminal. False for a handle that is not live.
+@export("tsvtb_free")
+pub fn tsvtb_free(handle: u64) -> bool { std.hot.try_box_drop<CBox>(handle) }
+
+/// Feeds program output to the terminal and returns how many bytes it used. `INVALID` for an invalid
+/// handle.
+@export("tsvtb_write")
+pub fn tsvtb_write(handle: u64, input: [u8]) -> u64 {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let used = s[0].t.write(input)
+            cterm_give(move lease, move b)
+            used
+        }
+        .None => INVALID
+    }
+}
+
+/// Resets the terminal as RIS does and ends the gesture and the search. Open clipboard requests are
+/// answered as failed, so that the program is not left waiting.
+@export("tsvtb_reset")
+pub fn tsvtb_reset(handle: u64) -> bool {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            s[0].t.reset()
+            cterm_end_requests(mut s[0])
+            cterm_give(move lease, move b)
+            true
+        }
+        .None => false
+    }
+}
+
+/// Ends the gesture, the search and a drag, and answers every open clipboard request as failed.
+pub fn cterm_end_requests(mut c: CTerm) {
+    c.drag_items.clear()
+    c.mouse = tsvt.MouseState { last_cell: .Untracked }
+    c.gesture = .Some(tsvt.SelectionGesture.new())
+    c.search = .None
+    while write_answer_oldest(mut c, .Io) {}
+    while read_answer_oldest(mut c, .Io) {}
+}
+
+/// Drops the rows above the primary screen.
+@export("tsvtb_clear_scrollback")
+pub fn tsvtb_clear_scrollback(handle: u64) -> bool {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            s[0].t.clear_scrollback()
+            cterm_give(move lease, move b)
+            true
+        }
+        .None => false
+    }
+}
+
+/// Changes the size. The caller checks that both dimensions are in range (`c/shim.c` does).
+/// False for an invalid handle.
+@export("tsvtb_resize")
+pub fn tsvtb_resize(handle: u64, cols: u64, rows: u64) -> bool {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            s[0].t.resize(cols, rows)
+            cterm_give(move lease, move b)
+            true
+        }
+        .None => false
+    }
+}
+
+/// Sets the size of one cell in pixels, which size reports need; zero means unknown.
+@export("tsvtb_set_cell_size")
+pub fn tsvtb_set_cell_size(handle: u64, width: u32, height: u32) -> bool {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            s[0].t.host.cell_width = width.to_u64()
+            s[0].t.host.cell_height = height.to_u64()
+            cterm_give(move lease, move b)
+            true
+        }
+        .None => false
+    }
+}
+
+/// Columns in the low 32 bits and rows in the high 32 bits, or `INVALID`.
+@export("tsvtb_size")
+pub fn tsvtb_size(handle: u64) -> u64 {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let packed = (s[0].t.rows() << 32) | s[0].t.cols()
+            cterm_give(move lease, move b)
+            packed
+        }
+        .None => INVALID
+    }
+}
+
+/// How often a resize has rewrapped the text so far; `INVALID` for an invalid handle.
+@export("tsvtb_resizes")
+pub fn tsvtb_resizes(handle: u64) -> u64 {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let n = s[0].t.resizes()
+            cterm_give(move lease, move b)
+            n
+        }
+        .None => INVALID
+    }
+}
+
+/// Whether the cursor is at a prompt of the shell or in the command that is typed there.
+@export("tsvtb_cursor_at_prompt")
+pub fn tsvtb_cursor_at_prompt(handle: u64) -> bool {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let prompt = s[0].t.cursor_at_prompt()
+            cterm_give(move lease, move b)
+            prompt
+        }
+        .None => false
+    }
+}
+
+/// Whether the alternate screen is shown.
+@export("tsvtb_is_alternate")
+pub fn tsvtb_is_alternate(handle: u64) -> bool {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let alternate = s[0].t.is_alternate()
+            cterm_give(move lease, move b)
+            alternate
+        }
+        .None => false
+    }
+}
+
+/// Sets a text that programs can ask for: 0 answerback, 1 version, 2 terminal name.
+@export("tsvtb_set_text")
+pub fn tsvtb_set_text(handle: u64, which: u32, text: [u8]) -> bool {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let ok = match which {
+                0 => set_bytes(mut s[0].t.host.answerback, text)
+                1 => set_bytes(mut s[0].t.host.version, text)
+                2 => set_bytes(mut s[0].t.host.terminal_name, text)
+                _ => false
+            }
+            cterm_give(move lease, move b)
+            ok
+        }
+        .None => false
+    }
+}
+
+priv fn set_bytes(mut dst: std.bytes.Bytes, text: [u8]) -> bool {
+    dst.clear()
+    dst.push_bytes(text)
+    true
+}
+
+/// Sets the color scheme: 1 dark, 2 light, 0 unknown.
+@export("tsvtb_set_color_scheme")
+pub fn tsvtb_set_color_scheme(handle: u64, scheme: u32) -> bool {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let value: Option<tsvt.ColorScheme> = match scheme {
+                1 => .Some(.Dark)
+                2 => .Some(.Light)
+                _ => .None
+            }
+            s[0].t.set_color_scheme(value)
+            cterm_give(move lease, move b)
+            true
+        }
+        .None => false
+    }
+}
+
+/// Says whether the terminal can be seen.
+@export("tsvtb_set_visible")
+pub fn tsvtb_set_visible(handle: u64, visible: bool) -> bool {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            s[0].t.set_visible(visible)
+            cterm_give(move lease, move b)
+            true
+        }
+        .None => false
+    }
+}
+
+/// Sets what the embedder takes part in: bit 0 clipboard read, bit 1 clipboard write, bit 2 program
+/// status, bit 3 drag and drop.
+@export("tsvtb_set_capabilities")
+pub fn tsvtb_set_capabilities(handle: u64, bits: u32) -> bool {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            s[0].t.host.clipboard_read = bits & 1 != 0
+            s[0].t.host.clipboard_write = bits & 2 != 0
+            s[0].t.host.program_status = bits & 4 != 0
+            s[0].t.host.drag_and_drop = bits & 8 != 0
+            cterm_give(move lease, move b)
+            true
+        }
+        .None => false
+    }
+}
+
+/// Sets the answers to the device attributes requests. `head` is `[conformance, type, firmware,
+/// unit_id]`; `features` lists the feature numbers of DA1.
+@export("tsvtb_set_device")
+pub fn tsvtb_set_device(handle: u64, head: [u64], features: [u16]) -> bool {
+    if head[0] > 0xFFFF || head[1] > 0xFFFF || head[2] > 0xFFFF || head[3] > 0xFFFF_FFFF { return false }
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            s[0].t.host.conformance_level = head[0].to_u16()
+            s[0].t.host.device_type = head[1].to_u16()
+            s[0].t.host.firmware_version = head[2].to_u16()
+            s[0].t.host.unit_id = head[3].to_u32()
+            s[0].t.host.features.clear()
+            for f in features { s[0].t.host.features.push(f) }
+            cterm_give(move lease, move b)
+            true
+        }
+        .None => false
+    }
+}
+
+/// Brings the frame up to date and returns 0 for `TSVT_DAMAGE_NONE`, 1 for `TSVT_DAMAGE_ROWS` and 2
+/// for `TSVT_DAMAGE_ALL`. Zero for an invalid handle.
+@export("tsvtb_update")
+pub fn tsvtb_update(handle: u64) -> u32 {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let state = cterm_update(mut s[0])
+            cterm_give(move lease, move b)
+            state
+        }
+        .None => 0
+    }
+}
+
+/// Call after everything that `tsvtb_update` reported was drawn.
+@export("tsvtb_mark_drawn")
+pub fn tsvtb_mark_drawn(handle: u64) -> bool {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            s[0].frame.drawn()
+            cterm_give(move lease, move b)
+            true
+        }
+        .None => false
+    }
+}
+
+/// Whether screen row `y` has to be drawn again, as of the last `tsvtb_update`.
+@export("tsvtb_row_changed")
+pub fn tsvtb_row_changed(handle: u64, y: u64) -> bool {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let changed = y < s[0].frame.rows() && s[0].frame.row_changed(y)
+            cterm_give(move lease, move b)
+            changed
+        }
+        .None => false
+    }
+}
+
+/// Whether a changed row shows what another row showed before.
+@export("tsvtb_rows_moved")
+pub fn tsvtb_rows_moved(handle: u64) -> bool {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let moved = s[0].frame.rows_moved()
+            cterm_give(move lease, move b)
+            moved
+        }
+        .None => false
+    }
+}
+
+/// Identifies the content and styles of screen row `y` as of the last `tsvtb_update`; `INVALID` for
+/// an invalid handle or row.
+@export("tsvtb_row_revision")
+pub fn tsvtb_row_revision(handle: u64, y: u64) -> u64 {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let revision = if y < s[0].frame.rows() { s[0].frame.row_revision(y) } else { INVALID }
+            cterm_give(move lease, move b)
+            revision
+        }
+        .None => INVALID
+    }
+}
+
+/// Writes row `index` as `CELL_WORDS` words per cell into `out` and returns the number of cells.
+/// Writes nothing when `out` is too small. `INVALID` when the handle or the index is not valid.
+@export("tsvtb_read_row")
+pub fn tsvtb_read_row(handle: u64, index: u64, mut out: [u32]) -> u64 {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let loaded = cterm_load(mut s[0], index)
+            let cols = s[0].t.cols()
+            if loaded && out.len() >= cols * CELL_WORDS { cterm_pack(mut s[0], mut out) }
+            cterm_give(move lease, move b)
+            if loaded { cols } else { INVALID }
+        }
+        .None => INVALID
+    }
+}
+
+/// The row flags as bits (TSVT_ROW_*). `INVALID` for an invalid handle or index.
+@export("tsvtb_row_flags")
+pub fn tsvtb_row_flags(handle: u64, index: u64) -> u64 {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let loaded = cterm_load(mut s[0], index)
+            let flags = (s[0].row.flags >> 48) & 0xF
+            cterm_give(move lease, move b)
+            if loaded { flags } else { INVALID }
+        }
+        .None => INVALID
+    }
+}
+
+/// Writes the scalars of one cell of row `index` and returns how many there are. Writes nothing
+/// when `out` is too small. `INVALID` for an invalid handle or index.
+@export("tsvtb_row_grapheme")
+pub fn tsvtb_row_grapheme(handle: u64, index: u64, column: u64, mut out: [u32]) -> u64 {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let loaded = cterm_load(mut s[0], index)
+            let present = loaded && column < s[0].t.cols()
+            let count = if present { cterm_scalars(mut s[0], column, mut out) } else { 0 }
+            cterm_give(move lease, move b)
+            if present { count } else { INVALID }
+        }
+        .None => INVALID
+    }
+}
+
+/// Rows kept after they scrolled off the top of the primary screen; `INVALID` for an invalid handle.
+@export("tsvtb_scrollback_rows")
+pub fn tsvtb_scrollback_rows(handle: u64) -> u64 {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let n = s[0].t.scrollback_rows()
+            cterm_give(move lease, move b)
+            n
+        }
+        .None => INVALID
+    }
+}
+
+/// Absolute number of row index zero; `INVALID` for an invalid handle.
+@export("tsvtb_first_row")
+pub fn tsvtb_first_row(handle: u64) -> u64 {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let first = s[0].t.first_row()
+            cterm_give(move lease, move b)
+            first
+        }
+        .None => INVALID
+    }
+}
+
+/// Writes the cursor column, row and flags as three words. False for an invalid handle.
+@export("tsvtb_cursor")
+pub fn tsvtb_cursor(handle: u64, mut out: [u32]) -> bool {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let cursor = s[0].t.cursor()
+            let flags = cterm_cursor_flags(s[0])
+            if out.len() >= 3 {
+                out[0] = cursor.x.to_u32()
+                out[1] = cursor.y.to_u32()
+                out[2] = flags
+            }
+            cterm_give(move lease, move b)
+            out.len() >= 3
+        }
+        .None => false
+    }
+}
+
+/// Writes the extra cursors as three words each (column, row, shape) and returns how many there are.
+/// Writes nothing when `out` holds fewer. `INVALID` for an invalid handle.
+@export("tsvtb_extra_cursors")
+pub fn tsvtb_extra_cursors(handle: u64, mut out: [u32]) -> u64 {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let count = extra_count(s[0].t)
+            if count * 3 <= out.len() {
+                for i in 0..count {
+                    if s[0].t.extra_cursor(i) is .Some(c) {
+                        out[i * 3] = c.x.to_u32()
+                        out[i * 3 + 1] = c.y.to_u32()
+                        out[i * 3 + 2] = match c.shape {
+                            .Block => 0
+                            .Underline => 1
+                            .Beam => 2
+                            .FollowMain => 3
+                        }
+                    }
+                }
+            }
+            cterm_give(move lease, move b)
+            count
+        }
+        .None => INVALID
+    }
+}
+
+priv fn extra_count(t: tsvt.Terminal) -> u64 {
+    let n: u64 = 0
+    while t.extra_cursor(n) is .Some(_) { n += 1 }
+    n
+}
+
+/// Writes the text color and the cursor color of the extra cursors as four words, kind and value of
+/// each. Writes nothing when `out` holds fewer than four. False for an invalid handle.
+@export("tsvtb_extra_cursor_colors")
+pub fn tsvtb_extra_cursor_colors(handle: u64, mut out: [u32]) -> bool {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let (text, cursor) = s[0].t.extra_cursor_colors()
+            if out.len() >= 4 {
+                let (text_kind, text_value) = extra_color_words(text)
+                let (cursor_kind, cursor_value) = extra_color_words(cursor)
+                out[0] = text_kind
+                out[1] = text_value
+                out[2] = cursor_kind
+                out[3] = cursor_value
+            }
+            cterm_give(move lease, move b)
+            true
+        }
+        .None => false
+    }
+}
+
+priv fn extra_color_words(c: tsvt.ExtraCursorColor) -> (u32, u32) {
+    match c {
+        .Unset => (0, 0)
+        .Reverse => (1, 0)
+        .Rgb(r, g, b) => (2, (r.to_u32() << 16) | (g.to_u32() << 8) | b.to_u32())
+        .Indexed(i) => (3, i.to_u32())
+    }
+}
+
+/// Writes the window title and returns its length; copies nothing when the buffer is too small.
+@export("tsvtb_title")
+pub fn tsvtb_title(handle: u64, mut out: [u8]) -> u64 {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let n = copy_out(s[0].t.title(), mut out)
+            cterm_give(move lease, move b)
+            n
+        }
+        .None => INVALID
+    }
+}
+
+/// Writes the working directory that the program reported, as `tsvtb_title`.
+@export("tsvtb_working_directory")
+pub fn tsvtb_working_directory(handle: u64, mut out: [u8]) -> u64 {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let n = copy_out(s[0].t.working_directory(), mut out)
+            cterm_give(move lease, move b)
+            n
+        }
+        .None => INVALID
+    }
+}
+
+/// Takes the next event: its kind goes to `kind[0]`, its payload to `out`. Returns the payload length.
+@export("tsvtb_next_event")
+pub fn tsvtb_next_event(handle: u64, mut kind: [u32], mut out: [u8]) -> u64 {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let len = cterm_next_event(mut s[0], mut kind, mut out)
+            cterm_give(move lease, move b)
+            len
+        }
+        .None => INVALID
+    }
+}
+
+/// Copies the replies that are due and returns how many bytes were copied.
+@export("tsvtb_take_replies")
+pub fn tsvtb_take_replies(handle: u64, mut out: [u8]) -> u64 {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let n = cterm_take_replies(mut s[0], mut out)
+            cterm_give(move lease, move b)
+            n
+        }
+        .None => INVALID
+    }
+}
+
+/// Whether a mode is set. `ansi` selects the ANSI modes; false for a number that names no mode.
+@export("tsvtb_mode")
+pub fn tsvtb_mode(handle: u64, number: u32, ansi: bool) -> bool {
+    if number > 0xFFFF { return false }
+    let mode = tsvt.mode_from_number(number.to_u16(), ansi)
+    if mode == 0 { return false }
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let set = s[0].t.has_mode(mode)
+            cterm_give(move lease, move b)
+            set
+        }
+        .None => false
+    }
+}
+
+/// Copies the target of a link. Returns its length; zero when there is no such link.
+@export("tsvtb_link")
+pub fn tsvtb_link(handle: u64, link: u32, mut out: [u8]) -> u64 {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let n = match s[0].t.link(link) {
+                .Some(l) => copy_out(l.uri.view_of(), mut out)
+                .None => 0
+            }
+            cterm_give(move lease, move b)
+            n
+        }
+        .None => INVALID
+    }
+}
+
+/// The color slot number of `tsvt.h` as a `ColorSlot`; `None` for an unknown one.
+pub fn color_slot_of(slot: u32) -> Option<tsvt.ColorSlot> {
+    match slot {
+        0 => .Some(.Foreground)
+        1 => .Some(.Background)
+        2 => .Some(.Cursor)
+        0xFFFF_FFFF => .Some(.PaletteAll)
+        _ => if slot >= 256 && slot < 512 { .Some(.Palette((slot - 256).to_u8())) } else { .None }
+    }
+}
+
+/// A color argument of `tsvt.h` that stands for none, `TSVT_NO_COLOR`.
+priv const NO_COLOR: u32 = 0xFFFF_FFFF
+
+priv fn change_default_color(mut t: tsvt.Terminal, slot: tsvt.ColorSlot, rgb: u32) {
+    if rgb == NO_COLOR { t.clear_default_color(slot) } else { t.set_default_color(slot, rgb_unpack(rgb)) }
+}
+
+/// Sets the default color of a slot to `rgb`, or takes it back for `NO_COLOR`.
+@export("tsvtb_set_default_color")
+pub fn tsvtb_set_default_color(handle: u64, slot: u32, rgb: u32) -> bool {
+    let target = color_slot_of(slot) ?? .PaletteAll
+    if target is .PaletteAll { return false }
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            change_default_color(mut s[0].t, target, rgb)
+            cterm_give(move lease, move b)
+            true
+        }
+        .None => false
+    }
+}
+
+/// Sets the 256 palette defaults from `colors` (0xRRGGBB each, or `NO_COLOR`).
+@export("tsvtb_set_palette")
+pub fn tsvtb_set_palette(handle: u64, colors: [u32]) -> bool {
+    if colors.len() != 256 { return false }
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            for i in 0..256 { change_default_color(mut s[0].t, .Palette(i.to_u8()), colors[i]) }
+            cterm_give(move lease, move b)
+            true
+        }
+        .None => false
+    }
+}
+
+/// Writes the color that a slot has now, as 0xRRGGBB. False when there is none.
+@export("tsvtb_color")
+pub fn tsvtb_color(handle: u64, slot: u32, mut out: [u32]) -> bool {
+    let target = color_slot_of(slot) ?? .PaletteAll
+    if target is .PaletteAll { return false }
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let found = match s[0].t.color(target) {
+                .Some(c) => {
+                    out[0] = rgb_pack(c)
+                    true
+                }
+                .None => false
+            }
+            cterm_give(move lease, move b)
+            found
+        }
+        .None => false
+    }
+}
+
+/// Writes the color that the program set for a slot, as 0xRRGGBB. False when it set none.
+@export("tsvtb_replaced_color")
+pub fn tsvtb_replaced_color(handle: u64, slot: u32, mut out: [u32]) -> bool {
+    let target = color_slot_of(slot) ?? .PaletteAll
+    if target is .PaletteAll { return false }
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let found = match s[0].t.replaced_color(target) {
+                .Some(c) => {
+                    out[0] = rgb_pack(c)
+                    true
+                }
+                .None => false
+            }
+            cterm_give(move lease, move b)
+            found
+        }
+        .None => false
+    }
+}
+
+/// Parses a color as programs write it. Returns `(1 << 32) | rgb`, or zero when the text is not a
+/// color. The high bit tells a color from the failure value.
+@export("tsvtb_parse_color")
+pub fn tsvtb_parse_color(text: [u8]) -> u64 {
+    match tsvt.color_parse(text) {
+        .Some(c) => (1 << 32) | rgb_pack(c).to_u64()
+        .None => 0
+    }
+}
+
+/// Columns that a scalar takes: 0, 1 or 2.
+@export("tsvtb_codepoint_width")
+pub fn tsvtb_codepoint_width(codepoint: u32) -> u32 { tsvt.codepoint_width(codepoint).to_u32() }

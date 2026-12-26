@@ -1,0 +1,9 @@
+Package {
+    name: "tsvt-wasm"
+    version: "0.1.0"
+    entry: "tsvt_wasm"
+    deps: [
+        Dep { name: "tsvt", source: .Path { path: "../tsvt" }, caps: [] }
+    ]
+    ffi: Ffi { symbols: ["tsvt_*"] }
+}

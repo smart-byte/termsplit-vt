@@ -1,0 +1,239 @@
+namespace tsvt
+
+priv fn kdt_text(b: std.bytes.Bytes) -> str {
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+priv fn kdt_bytes(s: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str(s)
+    b
+}
+
+priv fn kdt_move() -> DragMove {
+    DragMove { cell_x: 4, cell_y: 2, pixel_x: 40, pixel_y: 20, allow_copy: true, allow_move: false }
+}
+
+test "a query is answered without registering a client" {
+    let st = KdndState.new()
+    let outcome = kdnd_handle(mut st, b"t=q", .St)
+    assert kdt_text(outcome.reply) == "\x1b]72;t=q\x1b\\"
+    assert outcome.events == []
+    assert kdnd_client_accepted(st) is .None
+}
+
+test "a drop serves the held items on request and concludes as a copy" {
+    let st = KdndState.new()
+    let _ = kdnd_handle(mut st, b"t=a:i=3;text/plain", .St)
+    let items: Vec<DropItem> = [
+        DropItem { mime: "text/uri-list", data: kdt_bytes("file:///tmp/a.txt\r\n") },
+        DropItem { mime: "text/plain", data: kdt_bytes("hello") },
+    ]
+    let out = std.bytes.Bytes.new()
+    assert kdnd_drag_drop(mut st, kdt_move(), items, mut out) == .Some(false)
+    assert kdt_text(out) == "\x1b]72;t=M:x=4:y=2:X=40:Y=20:o=1:i=3:m=0;text/uri-list text/plain \x1b\\"
+    let served = kdnd_handle(mut st, b"t=r:x=2", .St)
+    assert kdt_text(served.reply) == "\x1b]72;t=r:x=2:i=3:m=0;aGVsbG8=\x1b\\\x1b]72;t=r:x=2:i=3\x1b\\"
+    let done = kdnd_handle(mut st, b"t=r:o=1", .St)
+    assert done.events == [DropEvent.ConcludedCopy]
+}
+
+test "a drag move reports the position with its operations and mime list" {
+    let st = KdndState.new()
+    let _ = kdnd_handle(mut st, b"t=a:i=5;text/plain", .St)
+    let out = std.bytes.Bytes.new()
+    assert kdnd_drag_move(mut st, kdt_move(), ["text/plain"], mut out) == .Some(false)
+    assert kdt_text(out) == "\x1b]72;t=m:x=4:y=2:X=40:Y=20:o=1:i=5:m=0;text/plain \x1b\\"
+}
+
+test "a leave without a prior hover sends nothing and reports not live" {
+    let st = KdndState.new()
+    let out = std.bytes.Bytes.new()
+    assert !kdnd_drag_leave(mut st, mut out)
+    assert out.len() == 0
+}
+
+test "a leave after the drop sends nothing" {
+    let st = KdndState.new()
+    let _ = kdnd_handle(mut st, b"t=a:i=7;text/plain", .St)
+    let out = std.bytes.Bytes.new()
+    assert kdnd_drag_move(mut st, kdt_move(), ["text/plain"], mut out) == .Some(false)
+    let drop_out = std.bytes.Bytes.new()
+    let items: Vec<DropItem> = [DropItem { mime: "text/plain", data: kdt_bytes("x") }]
+    assert kdnd_drag_drop(mut st, kdt_move(), items, mut drop_out) == .Some(false)
+    let leave_out = std.bytes.Bytes.new()
+    let _ = kdnd_drag_leave(mut st, mut leave_out)
+    assert leave_out.len() == 0
+}
+
+test "malformed metadata is ignored without registering" {
+    let st = KdndState.new()
+    let outcome = kdnd_handle(mut st, b"t=a:x=99999999999;text/plain", .St)
+    assert outcome.events == []
+    assert kdnd_client_accepted(st) is .None
+}
+
+/// A terminal whose embedder passes drops on.
+priv fn kdt_terminal(input: str) -> Terminal {
+    let t = test_terminal(20, 5, "")
+    t.host.drag_and_drop = true
+    test_feed(mut t, input)
+    t
+}
+
+priv fn kdt_registered() -> Terminal { kdt_terminal("\x1b]72;t=a:i=3;text/plain\x1b\\") }
+
+priv fn kdt_hello() -> Vec<DropItem> { [DropItem { mime: "text/plain", data: kdt_bytes("hello") }] }
+
+test "an answer to a drag that is too long doesn't stand in the way of the next one" {
+    let t = kdt_registered()
+    assert t.drag_move(kdt_move(), ["text/plain"])
+    test_feed(mut t, "\x1b]72;t=m:o=1;${test_repeat("a", KDND_MAX_MIME_LIST_BYTES + 1)}\x1b\\")
+    test_feed(mut t, "\x1b]72;t=m:o=2;text/plain\x1b\\")
+    assert t.drag_accepted() == .Some(DropOperation.Move)
+}
+
+test "a terminal passes a drag to a program that registered, and its answer to the embedder" {
+    let t = kdt_registered()
+    assert t.next_event() is .Some(.DragAndDrop(.Registration))
+    assert t.drag_accepted() is .None
+    assert t.drag_move(kdt_move(), ["text/plain"])
+    assert test_replies(mut t) == "\x1b]72;t=m:x=4:y=2:X=40:Y=20:o=1:i=3:m=0;text/plain \x1b\\"
+    test_feed(mut t, "\x1b]72;t=m:o=1:i=3;text/plain\x1b\\")
+    assert t.next_event() is .Some(.DragAndDrop(.Acceptance))
+    assert t.drag_accepted() == .Some(DropOperation.Copy)
+    assert t.drag_drop(kdt_move(), [DropItem { mime: "text/plain", data: kdt_bytes("hello") }])
+    assert test_replies(mut t) == "\x1b]72;t=M:x=4:y=2:X=40:Y=20:o=1:i=3:m=0;text/plain \x1b\\"
+    test_feed(mut t, "\x1b]72;t=r:x=1\x1b\\")
+    assert test_replies(mut t) == "\x1b]72;t=r:x=1:i=3:m=0;aGVsbG8=\x1b\\\x1b]72;t=r:x=1:i=3\x1b\\"
+    test_feed(mut t, "\x1b]72;t=r:o=1\x1b\\")
+    assert t.next_event() is .Some(.DragAndDrop(.ConcludedCopy))
+}
+
+test "a drag that leaves is reported once" {
+    let t = kdt_registered()
+    assert t.drag_leave()
+    assert test_replies(mut t) == ""
+    assert t.drag_move(kdt_move(), ["text/plain"])
+    let _ = test_replies(mut t)
+    assert t.drag_leave()
+    assert test_replies(mut t) == "\x1b]72;t=m:x=-1:y=-1:i=3\x1b\\"
+}
+
+test "a terminal without a registered program refuses drags" {
+    let t = kdt_terminal("")
+    assert !t.drag_move(kdt_move(), ["text/plain"])
+    assert !t.drag_drop(kdt_move(), [DropItem { mime: "text/plain", data: kdt_bytes("hello") }])
+    assert !t.drag_leave()
+    assert t.drag_accepted() is .None
+    assert test_replies(mut t) == ""
+}
+
+test "names of types that could act as commands never reach the program" {
+    let t = kdt_registered()
+    assert t.drag_move(kdt_move(), ["text/plain", "a\x1b\\b", "two words", "", "image/png"])
+    assert test_replies(mut t) == "\x1b]72;t=m:x=4:y=2:X=40:Y=20:o=1:i=3:m=0;text/plain image/png \x1b\\"
+    assert t.drag_drop(kdt_move(), [
+        DropItem { mime: "a\x07b", data: kdt_bytes("bad") }
+        DropItem { mime: "text/plain", data: kdt_bytes("good") }
+    ])
+    assert test_replies(mut t) == "\x1b]72;t=M:x=4:y=2:X=40:Y=20:o=1:i=3:m=0;text/plain \x1b\\"
+    test_feed(mut t, "\x1b]72;t=r:x=1\x1b\\")
+    assert test_replies(mut t) == "\x1b]72;t=r:x=1:i=3:m=0;Z29vZA==\x1b\\\x1b]72;t=r:x=1:i=3\x1b\\"
+}
+
+test "a terminal whose embedder takes no drops ignores the protocol" {
+    let t = test_terminal(20, 5, "\x1b]72;t=q\x1b\\\x1b]72;t=a;text/plain\x1b\\\x1b]72;t=o;text/plain\x1b\\\x1b]72;t=r:x=1\x1b\\")
+    assert test_replies(mut t) == ""
+    assert t.next_event() is .None
+    assert !t.drag_move(kdt_move(), ["text/plain"])
+}
+
+test "data can only be asked for after a drop" {
+    let t = kdt_terminal("\x1b]72;t=r:x=1\x1b\\")
+    assert test_replies(mut t) == "\x1b]72;t=R:x=1:m=0;EPERM:drop data can only be requested after a drop\x1b\\"
+    test_feed(mut t, "\x1b]72;t=a:i=3\x1b\\")
+    for hovers in [false, true] {
+        if hovers {
+            assert t.drag_move(kdt_move(), ["text/plain"])
+            let _ = test_replies(mut t)
+        }
+        // A type, a file of a list, and an entry of a folder.
+        for keys in ["x=1", "x=1:y=2", "x=1:Y=3"] {
+            test_feed(mut t, "\x1b]72;t=r:$keys\x1b\\")
+            assert test_replies(mut t) == "\x1b]72;t=R:$keys:i=3:m=0;EPERM:drop data can only be requested after a drop\x1b\\"
+        }
+    }
+    assert t.drag_drop(kdt_move(), kdt_hello())
+    let _ = test_replies(mut t)
+    for (keys, reason) in [
+        ("x=2", "ENOENT:drop data request index out of bounds"),
+        ("x=-1", "ENOENT:drop data request index out of bounds"),
+        ("x=1:y=2", "EINVAL:remote drop data is not supported"),
+        ("Y=3", "EINVAL:remote drop data is not supported"),
+    ] {
+        test_feed(mut t, "\x1b]72;t=r:$keys\x1b\\")
+        assert test_replies(mut t) == "\x1b]72;t=R:$keys:i=3:m=0;$reason\x1b\\"
+    }
+    test_feed(mut t, "\x1b]72;t=r:o=2\x1b\\\x1b]72;t=r:x=1\x1b\\")
+    assert test_replies(mut t) == "\x1b]72;t=R:x=1:i=3:m=0;EPERM:drop data can only be requested after a drop\x1b\\"
+}
+
+test "every drop has an end, also when the program goes away or another drag comes first" {
+    for (next, ends) in [("\x1b]72;t=A\x1b\\", true), ("move", false), ("drop", false)] {
+        let t = kdt_registered()
+        assert t.drag_drop(kdt_move(), kdt_hello())
+        assert t.next_event() is .Some(.DragAndDrop(.Registration))
+        assert t.next_event() is .None
+        if next == "move" {
+            assert t.drag_move(kdt_move(), ["text/plain"])
+        } else if next == "drop" {
+            assert t.drag_drop(kdt_move(), kdt_hello())
+        } else {
+            test_feed(mut t, next)
+        }
+        assert t.next_event() is .Some(.DragAndDrop(.ConcludedCancel))
+        if ends { assert t.next_event() is .Some(.DragAndDrop(.Registration)) }
+        assert t.next_event() is .None
+        assert t.drag_move(kdt_move(), ["text/plain"]) == !ends
+    }
+}
+
+test "a program may answer with an operation that the drag does not allow" {
+    let t = kdt_registered()
+    assert t.next_event() is .Some(.DragAndDrop(.Registration))
+    assert t.drag_drop(kdt_move(), kdt_hello())
+    test_feed(mut t, "\x1b]72;t=m:o=2;text/plain\x1b\\")
+    assert t.next_event() is .Some(.DragAndDrop(.Acceptance))
+    assert t.drag_accepted() == .Some(DropOperation.Move)
+}
+
+test "a program is told of no drag while the host has none" {
+    let t = kdt_registered()
+    t.host.drag_and_drop = false
+    assert !t.drag_move(kdt_move(), ["text/plain"])
+    assert !t.drag_drop(kdt_move(), kdt_hello())
+    assert !t.drag_leave()
+    assert t.drag_accepted() is .None
+    assert test_replies(mut t) == ""
+}
+
+test "a reset ends an answer to a drag that is still arriving" {
+    let t = kdt_registered()
+    let both = DragMove { allow_move: true, ..kdt_move() }
+    assert t.drag_move(both, ["text/plain"])
+    test_feed(mut t, "\x1b]72;t=m:o=1:m=1;text/\x1b\\")
+    t.reset()
+    assert t.drag_move(both, ["text/plain"])
+    test_feed(mut t, "\x1b]72;t=m:o=2:m=0;text/plain\x1b\\")
+    assert t.drag_accepted() == .Some(.Move)
+}
+
+test "nothing is accepted any more once the drag left" {
+    let t = kdt_registered()
+    assert t.drag_move(kdt_move(), ["text/plain"])
+    test_feed(mut t, "\x1b]72;t=m:o=1:i=3;text/plain\x1b\\")
+    assert t.drag_accepted() == .Some(.Copy)
+    assert t.drag_leave()
+    assert t.drag_accepted() is .None
+}

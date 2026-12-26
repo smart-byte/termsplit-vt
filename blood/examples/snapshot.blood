@@ -1,0 +1,65 @@
+/// Two ways to copy a terminal: a snapshot, taken in the middle of an escape sequence, goes on exactly
+/// like the original, and the VT form builds the same rows in any other terminal.
+namespace tsvt_examples.snapshot
+
+fn feed(mut t: tsvt.Terminal, bytes: [u8]) {
+    let at: u64 = 0
+    while at < bytes.len() {
+        at += t.write(bytes[at..bytes.len()])
+        if at < bytes.len() { drain(mut t) }
+    }
+}
+
+fn drain(mut t: tsvt.Terminal) {
+    let replies = std.bytes.Bytes.new()
+    t.take_replies(mut replies)
+    while t.next_event() is .Some(_) {}
+}
+
+fn screen_text(t: tsvt.Terminal) -> str {
+    let out = std.bytes.Bytes.new()
+    let row = tsvt.Row.new()
+    for y in 0..t.rows {
+        if t.read_row(t.scrollback_rows() + y, mut row) {
+            for x in 0..row.used {
+                let scalars = std.buf.new<u32>()
+                t.row_scalars(row, x, mut scalars)
+                if scalars.len() == 0 { out.push_byte(' ') }
+                for i in 0..scalars.len() { out.push_scalar(scalars.get(i)) }
+            }
+        }
+        out.push_byte('/')
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The screen after a snapshot, restored into a new terminal, then the same input to both.
+pub fn snapshot_report() -> str {
+    let original = tsvt.Terminal.new(tsvt.Config { cols: 8, rows: 2 })
+    feed(mut original, b"\x1b[31mone\r\ntwo\x1b[1;3")
+    let saved = std.bytes.Bytes.new()
+    original.snapshot(mut saved)
+    let copy = tsvt.Terminal.new(tsvt.Config { cols: 8, rows: 2 })
+    let .Ok(_) = copy.restore(saved.view_of()) else { return "restore failed" }
+    feed(mut original, b"1mX")
+    feed(mut copy, b"1mX")
+    let same = screen_text(original) == screen_text(copy)
+    "${screen_text(copy)} same=$same"
+}
+
+/// The screen of a new terminal that reads the VT form of another one.
+pub fn handover_report() -> str {
+    let original = tsvt.Terminal.new(tsvt.Config { cols: 8, rows: 2 })
+    feed(mut original, b"\x1b[31mred text that wraps\x1b[0m\r\n> ")
+    let out = std.bytes.Bytes.new()
+    original.format(tsvt.FormatOptions { kind: .Vt, unwrap: true, extra: tsvt.FORMAT_ALL }, mut out)
+    let copy = tsvt.Terminal.new(tsvt.Config { cols: 8, rows: 2 })
+    feed(mut copy, out.view_of())
+    let same = screen_text(original) == screen_text(copy) && original.scrollback_rows() == copy.scrollback_rows()
+    "${screen_text(copy)} same=$same"
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(std.bytes.of_str("${snapshot_report()}\n${handover_report()}\n"))?
+    0
+}

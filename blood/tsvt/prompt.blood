@@ -1,0 +1,92 @@
+/// Shell integration (OSC 133).
+namespace tsvt
+
+priv fn prompt_apply(mut t: Terminal, prompt: OscPrompt) {
+    let action = prompt.action()
+    match action {
+        .FreshLine => {
+            prompt_fresh_line(mut t)
+            return
+        }
+        .FreshLineNewPrompt | .NewCommand => {
+            prompt_fresh_line(mut t)
+            let y = t.screen.y
+            // The row above wrapped into this one, and a new prompt ends that line. `OSC 133 ; P` leaves it
+            // alone, because a shell that repaints a prompt of several rows sends it in each of them.
+            if t.screen.x == 0 && line_at(t.screen, y) & ROW_CONTINUED != 0 {
+                line_unmark(mut t.screen, y, ROW_CONTINUED)
+                wrap_end_above(mut t, y)
+            }
+            prompt_begin(mut t, prompt.kind())
+            if prompt.redraw() is .Some(redraw) { t.prompt_redraw = redraw }
+            if prompt.click_events() is .Some(events) {
+                t.screen.prompt_click = .Events(events)
+            } else if prompt.click() is .Some(click) {
+                t.screen.prompt_click = .Keys(click)
+            }
+        }
+        .PromptStart => prompt_begin(mut t, prompt.kind())
+        .EndPromptStartInput | .EndPromptStartInputTerminateEol => {
+            t.screen.prompt_seen = true
+            t.screen.clear_eol = action is .EndPromptStartInputTerminateEol
+            marks_set(mut t, (t.screen.marks & ~CELL_SEMANTIC) | SEMANTIC_INPUT)
+        }
+        .EndInputStartOutput | .EndCommand => {
+            t.screen.clear_eol = false
+            marks_set(mut t, t.screen.marks & ~CELL_SEMANTIC)
+            // fish reports output on the row after its last input row, which the line feed already
+            // marked as a prompt continuation.
+            if action is .EndInputStartOutput && t.screen.x == 0 { line_unmark(mut t.screen, t.screen.y, ROW_PROMPT_MASK) }
+        }
+    }
+    prompt_event(mut t, action, prompt)
+}
+
+/// Moves to a new line unless the cursor is at the start of one.
+priv fn prompt_fresh_line(mut t: Terminal) {
+    if t.screen.x == left_limit(t) { return }
+    carriage_return(mut t)
+    line_feed(mut t)
+}
+
+priv fn prompt_begin(mut t: Terminal, kind: Option<PromptKind>) {
+    t.screen.prompt_seen = true
+    t.screen.clear_eol = false
+    let y = t.screen.y
+    line_unmark(mut t.screen, y, ROW_PROMPT_MASK)
+    line_mark(mut t.screen, y, if kind is .Some(.Continuation) || kind is .Some(.Secondary) { ROW_PROMPT_CONT } else { ROW_PROMPT })
+    marks_set(mut t, (t.screen.marks & ~CELL_SEMANTIC) | SEMANTIC_PROMPT)
+}
+
+priv fn prompt_event(mut t: Terminal, action: OscPromptAction, prompt: OscPrompt) {
+    let event = PromptEvent {
+        mark: .PromptStart
+        aid: prompt.aid()
+        row: t.screen.scrolled + t.screen.y
+        alternate: t.alternate
+    }
+    match action {
+        .EndPromptStartInput | .EndPromptStartInputTerminateEol => event.mark = .InputStart
+        .EndInputStartOutput => {
+            event.mark = .OutputStart
+            if prompt.command_line() is .Some(line) {
+                if line.len() <= COMMAND_LINE_LIMIT { event.command = .Some(line.clone()) }
+            }
+        }
+        .EndCommand => {
+            event.mark = .CommandEnd
+            event.exit_code = prompt.exit_code()
+            event.error = prompt.err()
+        }
+        _ => event.kind = prompt.kind()
+    }
+    event_push(mut t, .Prompt(move event))
+}
+
+/// What a click in the prompt should do, as the shell asked.
+@derive(Copy, Eq, Show)
+pub enum PromptClick {
+    Off
+    Keys(PromptClickKeys)
+    Events(PromptClickEvents)
+}

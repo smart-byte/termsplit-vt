@@ -1,0 +1,77 @@
+namespace tsvt
+
+test "groups split on semicolons after colon tails" {
+    let commands = mcur_parse([1, 2, 2, 3, 0, 4], [false, true, true, false, false, false])
+    assert commands == [
+        McurCommand.Set { shape: .Some(ExtraCursorShape.Block), coordinates: McurCoordinates.Cells([(2, 3)]) },
+        McurCommand.Set { shape: .None, coordinates: McurCoordinates.Rects([]) },
+    ]
+}
+
+test "an empty parameter list asks for support" {
+    assert mcur_parse([], []) == [McurCommand.QuerySupport]
+}
+
+test "a set-color group decodes rgb" {
+    assert mcur_parse([30, 2, 1, 2, 3], [false, true, true, true, false]) == [
+        McurCommand.SetColor { target: McurColorTarget.Text, color: ExtraCursorColor.Rgb(1, 2, 3) },
+    ]
+}
+
+test "a shape with an unknown coordinate type is skipped" {
+    assert mcur_parse([7, 2, 1, 1], [false, true, true, false]) == []
+}
+
+test "color parameters reject out-of-range components" {
+    assert mcur_parse([40, 2, 256, 0, 0], [false, true, true, true, false]) == []
+    assert mcur_parse([40, 5, 255], [false, true, false]) == [
+        McurCommand.SetColor { target: McurColorTarget.Cursor, color: ExtraCursorColor.Indexed(255) },
+    ]
+}
+
+test "format_support writes the fixed capability list" {
+    let out = std.bytes.Bytes.new()
+    mcur_format_support(mut out)
+    assert out.to_str()? == "\x1b[>1;2;3;29;30;40;100;101 q"
+}
+
+test "format_cursors groups cursors by shape and writes one-based coordinates" {
+    let cursors = [
+        ExtraCursor { x: 2, y: 1, shape: ExtraCursorShape.Block },
+        ExtraCursor { x: 0, y: 4, shape: ExtraCursorShape.FollowMain },
+        ExtraCursor { x: 9, y: 0, shape: ExtraCursorShape.Block },
+    ]
+    let out = std.bytes.Bytes.new()
+    mcur_format_cursors(cursors, mut out)
+    assert out.to_str()? == "\x1b[>100;1:2:2:3:1:10;29:2:5:1 q"
+}
+
+test "format_colors writes both targets" {
+    let out = std.bytes.Bytes.new()
+    mcur_format_colors(ExtraCursorColor.Rgb(1, 2, 3), ExtraCursorColor.Indexed(7), mut out)
+    assert out.to_str()? == "\x1b[>101;30:2:1:2:3;40:5:7 q"
+    let reset = std.bytes.Bytes.new()
+    mcur_format_colors(ExtraCursorColor.Reverse, ExtraCursorColor.Unset, mut reset)
+    assert reset.to_str()? == "\x1b[>101;30:1;40:0 q"
+}
+
+test "An embedder sees the extra cursors of a program and their colors" {
+    let t = test_terminal(8, 4, "")
+    assert t.extra_cursor(0) is .None
+    assert t.extra_cursor_colors() == (ExtraCursorColor.Unset, ExtraCursorColor.Unset)
+    test_feed(mut t, "\x1b[>2;2:3:5 q\x1b[>30;2:1:2:3 q\x1b[>40;5:7 q")
+    assert t.extra_cursor(0) == .Some(ExtraCursor { x: 4, y: 2, shape: .Beam })
+    assert t.extra_cursor(1) is .None
+    assert t.extra_cursor_colors() == (ExtraCursorColor.Rgb(1, 2, 3), ExtraCursorColor.Indexed(7))
+}
+
+test "Extra cursors that a smaller screen has no cell for are gone" {
+    let t = test_terminal(8, 4, "\x1b[>2;2:1:2:1:6:4:2 q")
+    t.resize(5, 3)
+    assert t.extra_cursor(0) == .Some(ExtraCursor { x: 1, y: 0, shape: .Beam })
+    assert t.extra_cursor(1) is .None
+    test_feed(mut t, "\x1b[>2;4 q")
+    let count: u64 = 0
+    while t.extra_cursor(count) is .Some(_) { count += 1 }
+    assert count == 15
+}

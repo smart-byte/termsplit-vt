@@ -1,0 +1,1606 @@
+/// Runs a plan and checks what must hold after every call. Returns "" when all checks pass, else
+/// the failure: its kind on the first line, the step number on the second, details after.
+namespace tsvt_fuzz
+
+/// A row as a viewer painted it: the cells and the look of each run.
+priv struct Drawn {
+    row: tsvt.Row
+    looks: Vec<Look>
+    /// The look of a cell without a style.
+    plain: Look
+    /// The scalars of its cells with marks, in order.
+    marks: buf<u32>
+}
+
+/// What a viewer paints for a run: the colors that the terminal showed at that time, the attributes and a
+/// digest of the link's target.
+@derive(Copy, Eq, Default)
+priv struct Look {
+    fg: u32 = 0
+    bg: u32 = 0
+    underline: u32 = 0
+    attrs: u32 = 0
+    link: u64 = 0
+}
+
+/// How the embedder of a run behaves. It follows from the number of steps, so a plan file does not name it.
+@derive(Copy)
+priv struct Embedder {
+    /// Which answer clipboard requests get, see `answer`.
+    pick: u64
+    /// Whether a size request of the program is granted.
+    sizes: bool
+    /// Which queue a stopped write takes last, see `feed_held`; zero when no queue is held.
+    hold: u64
+    /// Whether the drag protocol is on, and whether the size of a cell is known.
+    drag: bool
+    cells: bool
+}
+
+priv fn embedder_of(steps: u64) -> Embedder {
+    Embedder {
+        pick: steps % 5
+        sizes: steps % 4 == 0
+        hold: if steps % 2 == 0 { 0 } else { 1 + (steps / 2) % 3 }
+        drag: steps % 5 != 0
+        cells: steps % 3 != 0
+    }
+}
+
+priv struct Run {
+    setup: Setup
+    config: tsvt.Config
+    /// The terminal the plan runs on, with its replies.
+    t: tsvt.Terminal
+    replies: std.bytes.Bytes
+    /// Runs the same calls as `t` after a snapshot, and must end with the same bytes.
+    twin: tsvt.Terminal
+    twin_replies: std.bytes.Bytes
+    has_twin: bool
+    /// Gets the output in pieces of random size and must end in the same state as `t`.
+    split: tsvt.Terminal
+    split_replies: std.bytes.Bytes
+    rng: Rng
+    frame: tsvt.Frame
+    drawn: Vec<Drawn>
+    /// The revisions of rows painted before, with a digest of what they showed.
+    seen_rows: Vec<SeenRow>
+    kept_rows: KeptRows
+    /// A search that is kept while the terminal changes, and its needle (empty before the first search).
+    follow: tsvt.Search
+    follow_needle: Vec<u8>
+    /// Resident memory that the run may reach, and the same for the peak of the process.
+    bound: u64
+    peak_bound: u64
+    /// Time limit per byte of the writes that follow, or zero for the default limit.
+    budget: u64
+    /// Time and bytes of the writes that have a budget.
+    timed_ns: u64
+    timed_bytes: u64
+    /// Whether the budget steps set a time limit; off in the untimed runs.
+    timed: bool
+    /// Which answer the embedder gives to clipboard requests; the same for all three terminals.
+    pick: u64
+    /// Set when a write, or a command that the snapshot cut, refers to an image that a snapshot taken while
+    /// `t` had images does not hold (`refers_to_image`); the twin is not fed and compared after that.
+    twin_ended: bool
+    twin_waits_for_image: bool
+    after_esc: bool
+    /// The size that `t` must have: changed by `Step.Resize` and by answered size requests only.
+    cols: u64
+    rows: u64
+    /// Whether the size requests of the events are answered (`resize` to what was asked), in this
+    /// plan. Then every stop is answered at once, in the same place in every feed of the run.
+    answer_sizes: bool
+    /// The size requests that the events of `t` and of `split` asked for, as (cols, rows) pairs.
+    asks: Vec<u64>
+    split_asks: Vec<u64>
+    /// The newest image revisions of `t` seen so far, for each screen, and the newest glyph revision.
+    /// A revision never goes back.
+    seen_images_main: u64
+    seen_images_alt: u64
+    seen_glyphs: u64
+    /// The pixels seen for each image revision of `t`.
+    seen_pixels: Vec<SeenPixels>
+    /// Which queue a stopped write takes last, see `feed_held`; zero when no queue is held.
+    hold: u64
+    /// The steps from `hold_from` up to `hold_until` write with `hold`.
+    hold_from: u64
+    hold_until: u64
+    /// Whether the output can turn grapheme clustering on or off. The VT form sets the last state, so
+    /// characters written in the other one can join differently in a copy.
+    clusters: bool
+    /// Number of the step that runs.
+    step: u64
+}
+
+/// The pixels that an image revision of `t` showed: their length and a digest.
+@derive(Copy)
+priv struct SeenPixels {
+    image: u32
+    revision: u64
+    len: u64
+    digest: u64
+}
+
+/// A row revision and a digest of the row that a viewer painted for it.
+@derive(Copy)
+priv struct SeenRow {
+    revision: u64
+    painted: u64
+}
+
+/// Rows of the main screen's scrollback after an earlier step: the number of the first one and a digest of each.
+@derive(Default)
+priv struct KeptRows {
+    first: u64 = 0
+    digests: Vec<u64> = []
+    /// `Terminal.resizes` at that time: a resize wraps rows again.
+    resizes: u64 = 0
+}
+
+/// A failed check, with the step it came from.
+priv fn failure(kind: str, detail: str) -> str {
+    "$kind\n$detail"
+}
+
+/// Replies must be whole escape sequences: CSI with its final byte, or DCS and OSC strings that
+/// hold no control byte. A program's text that reached a reply would show here.
+priv fn reply_problem(b: [u8]) -> str {
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] != 0x1b || i + 1 >= b.len() { return "reply does not start with ESC" }
+        let k: u8 = b[i + 1]
+        i += 2
+        if k == '[' {
+            while i < b.len() && b[i] >= 0x30 && b[i] <= 0x3f { i += 1 }
+            while i < b.len() && b[i] >= 0x20 && b[i] <= 0x2f { i += 1 }
+            if i >= b.len() || b[i] < 0x40 || b[i] > 0x7e { return "CSI reply without a final byte" }
+            i += 1
+        } else if k == ']' || k == 'P' || k == '_' {
+            let closed = false
+            let body = i
+            while i < b.len() && !closed {
+                if b[i] == 0x1b && i + 1 < b.len() && b[i + 1] == '\\' {
+                    if !is_plain_text(b[body..i]) { return "control text inside a string reply" }
+                    closed = true
+                    i += 2
+                } else if b[i] == 0x07 && k == ']' {
+                    if !is_plain_text(b[body..i]) { return "control text inside a string reply" }
+                    closed = true
+                    i += 1
+                } else if b[i] < 0x20 || b[i] == 0x7f {
+                    return "control byte inside a string reply"
+                } else {
+                    i += 1
+                }
+            }
+            if !closed { return "string reply is not terminated" }
+        } else {
+            return "unknown reply introducer"
+        }
+    }
+    ""
+}
+
+/// Whether the bytes of a string reply are valid UTF-8 without C0, DEL or C1 characters. The C1
+/// characters U+0080 to U+009F are the bytes C2 80 to C2 9F in UTF-8; a terminal reads them as
+/// controls, so a reply must not carry them even as text.
+priv fn is_plain_text(b: [u8]) -> bool {
+    if !std.bytes.is_valid_utf8(b) { return false }
+    for i in 0..b.len() {
+        if b[i] == 0x7f || b[i] < 0x20 { return false }
+        if b[i] == 0xc2 && i + 1 < b.len() && b[i + 1] >= 0x80 && b[i + 1] <= 0x9f { return false }
+    }
+    true
+}
+
+/// Whether a cell's color word is one of the three encodings.
+priv fn color_problem(c: u32) -> bool {
+    let kind = c >> 24
+    if kind == 0 { return c != 0 }
+    if kind == 1 { return c & 0x00FF_FF00 != 0 }
+    kind != 2
+}
+
+/// Problems of one row that was read: sizes, runs, wide characters, colors and links.
+priv fn row_problem(t: tsvt.Terminal, row: tsvt.Row, cols: u64) -> str {
+    if row.used > cols { return "row has more cells than columns" }
+    let at: u64 = 0
+    for run in std.buf.view_of(row.runs) {
+        if run.end <= at { return "run ends do not increase" }
+        at = run.end
+    }
+    if row.runs.len() != 0 && at != row.used { return "runs do not cover the used cells" }
+    if row.runs.len() == 0 && row.used != 0 { return "used cells without runs" }
+    for x in 0..row.used {
+        let w = row.cells.get(x) & tsvt.CELL_WIDTH
+        if w == tsvt.WIDTH_WIDE {
+            if x + 1 >= row.used { return "wide character at the edge of the row" }
+            if row.cells.get(x + 1) & tsvt.CELL_WIDTH != tsvt.WIDTH_TAIL { return "wide character without its second half" }
+            if (row.cells.get(x) ^ row.cells.get(x + 1)) & (tsvt.CELL_PROTECTED | tsvt.CELL_SEMANTIC) != 0 { return "halves of a wide character differ in protection or prompt marks" }
+        } else if w == tsvt.WIDTH_TAIL {
+            if x == 0 || row.cells.get(x - 1) & tsvt.CELL_WIDTH != tsvt.WIDTH_WIDE { return "second half of a wide character alone" }
+        }
+        if w == tsvt.WIDTH_TAIL { continue }
+        let st = t.row_style(row, x)
+        if color_problem(st.fg) || color_problem(st.bg) { return "undefined color in a cell" }
+        if st.link != 0 && !shows_link(t, st.link) { return "cell refers to a missing link" }
+    }
+    ""
+}
+
+/// Problems of the cursor, the screen and the rows kept. `all` reads the whole scrollback, else
+/// only the rows nearest to the screen.
+priv fn screen_problem(t: tsvt.Terminal, all: bool) -> str {
+    let cols = t.cols()
+    let rows = t.rows()
+    let c = t.cursor()
+    if c.x >= cols || c.y >= rows { return "cursor outside the screen" }
+    let kept = t.scrollback_rows()
+    let from: u64 = if all || kept < 32 { 0 } else { kept - 32 }
+    let row = tsvt.Row.new()
+    for index in from..(kept + rows) {
+        if !t.read_row(index, mut row) { return "row $index is missing" }
+        let p = row_problem(t, row, cols)
+        if p != "" { return "row $index: $p" }
+    }
+    ""
+}
+
+priv fn same_bytes(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+/// Whether a reply item is an OSC 5522 clipboard status. The host sends those when it answers a
+/// request, so their place in the stream depends on where the caller drained the queue.
+priv fn is_clipboard_status(item: [u8]) -> bool {
+    item.len() >= 6 && item[0] == 0x1b && item[1] == 0x5d && item[2] == 0x35 && item[3] == 0x35 && item[4] == 0x32 && item[5] == 0x32
+}
+
+/// The reply items of a stream as hex, split in two: the clipboard statuses and the others, each in
+/// stream order. An item starts at an ESC that does not end the item before it.
+priv fn reply_items(b: [u8]) -> (Vec<str>, Vec<str>) {
+    let plain: Vec<str> = []
+    let clip: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..b.len() + 1 {
+        let cut = i == b.len() || (i > start && b[i] == 0x1b && !(i + 1 < b.len() && b[i + 1] == 0x5c))
+        if cut && i > start {
+            let item = b[start..i]
+            if is_clipboard_status(item) { clip.push(hex_of(item, item.len())) } else { plain.push(hex_of(item, item.len())) }
+            start = i
+        }
+    }
+    (plain, clip)
+}
+
+/// Whether two reply streams agree. Clipboard statuses may come in any order, because the host
+/// sends them when it answers a request, which the harness does at different points in each run.
+priv fn same_replies(a: [u8], b: [u8]) -> bool {
+    if same_bytes(a, b) { return true }
+    let (pa, ca) = reply_items(a)
+    let (pb, cb) = reply_items(b)
+    std.Vec.sort(mut ca)
+    std.Vec.sort(mut cb)
+    same_strings(pa.view_of(), pb.view_of()) && same_strings(ca.view_of(), cb.view_of())
+}
+
+priv fn same_strings(a: [str], b: [str]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+/// Drains the replies into `out` and the events out of the queue. Returns how many events there were.
+/// Size requests that the events make are appended to `asks`.
+priv fn drain(mut t: tsvt.Terminal, mut out: std.bytes.Bytes, pick: u64, mut asks: Vec<u64>) -> u64 {
+    t.take_replies(mut out)
+    let n: u64 = 0
+    while t.next_event() is .Some(ev) {
+        n += 1
+        answer(mut t, move ev, pick, mut asks)
+    }
+    // The answers are replies too: take them now, or a caller that compares replies misses them.
+    t.take_replies(mut out)
+    n
+}
+
+/// The content of a clipboard read answer.
+priv fn clip_text() -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str("clip")
+    b
+}
+
+/// The embedder answers clipboard requests in one of five ways chosen by `pick`: refusals of
+/// several kinds, or a reply with no content. A size request is recorded in `asks`.
+priv fn answer(mut t: tsvt.Terminal, move ev: tsvt.Event, pick: u64, mut asks: Vec<u64>) {
+    match move ev {
+        .ResizeRequest { cols, rows } => {
+            asks.push(cols)
+            asks.push(rows)
+        },
+        .ClipboardRead(read) => {
+            let result = if pick == 0 { tsvt.ClipboardReadResult.Unsupported }
+                else if pick == 1 { tsvt.ClipboardReadResult.Denied }
+                else if pick == 2 { tsvt.ClipboardReadResult.Success(tsvt.ClipboardReadReply { remember: true, available: ["text/plain"], contents: [tsvt.ClipboardContent { mime: "text/plain", data: clip_text() }] }) }
+                else if pick == 3 { tsvt.ClipboardReadResult.Busy }
+                else { tsvt.ClipboardReadResult.Io }
+            t.finish_clipboard_read(move read, result)
+        },
+        .ClipboardWrite(write) => {
+            let result = if pick == 0 { tsvt.ClipboardWriteResult.Unsupported }
+                else if pick == 1 { tsvt.ClipboardWriteResult.Success(true) }
+                else if pick == 2 { tsvt.ClipboardWriteResult.Denied }
+                else if pick == 3 { tsvt.ClipboardWriteResult.InvalidData }
+                else { tsvt.ClipboardWriteResult.Success(false) }
+            t.finish_clipboard_write(write, result)
+        },
+        _ => {}
+    }
+}
+
+/// Writes `bytes`. With `split`, each call gets a random piece and the queues are drained after
+/// every call; otherwise the queues are drained only when a call stops early. With `answer_sizes`
+/// the queues are drained after every call too, and a size request is applied right away: the
+/// write stops at a request, so every feed of the run applies it at the same byte.
+priv fn feed(mut t: tsvt.Terminal, bytes: [u8], mut r: Rng, split: bool, mut out: std.bytes.Bytes, pick: u64, mut asks: Vec<u64>, answer_sizes: bool) -> str {
+    let at: u64 = 0
+    while at < bytes.len() {
+        let want = if split { 1 + r.below(bytes.len() - at) } else { bytes.len() - at }
+        let used = t.write(bytes[at..at + want])
+        if used > want { return failure("write_overreports", "write returned $used for $want bytes") }
+        at += used
+        if at < bytes.len() || split || answer_sizes {
+            let before = out.len()
+            let asked = asks.len()
+            // Events are answered after the whole input, as when it is written at once; they are
+            // drained here only when the write stopped on a full queue.
+            let events: u64 = 0
+            if used < want || answer_sizes { events = drain(mut t, mut out, pick, mut asks) } else { t.take_replies(mut out) }
+            if answer_sizes { apply_sizes(mut t, asks.view_of(), asked) }
+            if events > EVENT_QUEUE_CHECK { return failure("event_queue_limit", "$events events waiting") }
+            if out.len() - before > REPLY_WAIT_LIMIT { return failure("reply_limit", "more than 1 MiB of replies") }
+            if used == 0 && events == 0 && out.len() == before { return failure("write_stalled", "no progress with nothing to drain at byte $at") }
+        }
+    }
+    if split {
+        let asked = asks.len()
+        let events = drain(mut t, mut out, pick, mut asks)
+        if answer_sizes { apply_sizes(mut t, asks.view_of(), asked) }
+        if events > EVENT_QUEUE_CHECK { return failure("event_queue_limit", "$events events waiting") }
+    }
+    ""
+}
+
+/// Resident size of this process, or zero where the host cannot tell.
+priv fn resident() -> u64 {
+    std.perf.rss_bytes() ?? 0
+}
+
+/// The state of the three terminals must agree after every call that they all received.
+priv fn agree_problem(mut run: Run) -> str {
+    let a = std.bytes.Bytes.new()
+    run.t.snapshot(mut a)
+    let b = std.bytes.Bytes.new()
+    run.split.snapshot(mut b)
+    if !same_bytes(a.view_of(), b.view_of()) { return failure("split_writes_differ", "output in pieces left another state") }
+    if run.has_twin && !run.twin_ended {
+        let c = std.bytes.Bytes.new()
+        run.twin.snapshot(mut c)
+        if !same_bytes(a.view_of(), c.view_of()) {
+            // Tells a difference of the state from one of the bytes only: equal formatted text
+            // with all extras means the same screen, styles and links.
+            let fa = std.bytes.Bytes.new()
+            let fc = std.bytes.Bytes.new()
+            let options = tsvt.FormatOptions { kind: tsvt.FormatKind.Vt, unwrap: false, trim: false, selection: .None, extra: tsvt.FORMAT_ALL }
+            run.t.format(options, mut fa)
+            run.twin.format(options, mut fc)
+            let same_text = if same_bytes(fa.view_of(), fc.view_of()) { "formats same" } else { "formats differ" }
+            return failure("snapshot_twin_differs", "${same_text}\n${first_difference(a.view_of(), c.view_of())}\nformat ${hex_of(fa.view_of(), 100000)}\ntwin ${hex_of(fc.view_of(), 100000)}")
+        }
+    }
+    ""
+}
+
+/// Bytes of a snapshot of `t`.
+priv fn snapshot_bytes(mut t: tsvt.Terminal) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    t.snapshot(mut out)
+    out
+}
+
+/// Brings the frame of the run up to date, paints the rows that it reports, and checks that every row
+/// painted so far looks as a fresh read of it.
+priv fn update_problem(mut run: Run) -> str {
+    let rows = run.t.rows()
+    let kept = run.t.scrollback_rows()
+    run.t.update(mut run.frame)
+    let old = run.drawn.len()
+    if old > rows { run.drawn.truncate(rows) }
+    while run.drawn.len() < rows { run.drawn.push(new_drawn()) }
+    for y in 0..rows {
+        if y >= old || run.frame.rows_moved() || run.frame.row_changed(y) { draw_row(mut run.drawn[y], run.t, kept + y) }
+    }
+    run.frame.drawn()
+    let fresh = new_drawn()
+    for y in 0..rows {
+        if !run.t.read_row(kept + y, mut fresh.row) { return failure("frame_row_missing", "row $y") }
+        draw_row(mut fresh, run.t, kept + y)
+        let p = painted_problem(run.drawn[y], fresh)
+        if p != "" { return failure("frame_differs", "row $y $p") }
+    }
+    revisions_of_rows_problem(mut run)
+}
+
+priv fn new_drawn() -> Drawn { Drawn { row: tsvt.Row.new(), looks: [], plain: Look {}, marks: std.buf.new<u32>() } }
+
+/// The difference between a painted row and a fresh read of it.
+priv fn painted_problem(d: Drawn, fresh: Drawn) -> str {
+    if d.row.flags != fresh.row.flags { return "has other flags" }
+    let before_run: u64 = 0
+    let now_run: u64 = 0
+    // Blank cells at the end can join a row without a change of what it shows.
+    for x in 0..std.num.max(d.row.used, fresh.row.used) {
+        let before = if x < d.row.used { blank_as_empty(d.row.cells.get(x)) } else { 0 }
+        let now = if x < fresh.row.used { blank_as_empty(fresh.row.cells.get(x)) } else { 0 }
+        // The number of a cell with marks can change; what it stands for cannot.
+        let same = if before & now & tsvt.CELL_TAG == tsvt.TAG_CLUSTER { ~tsvt.CELL_PAYLOAD } else { std.u64.MAX }
+        if (before ^ now) & same != 0 { return "cell $x was $before is $now" }
+        let a = look_at(d, mut before_run, x)
+        let b = look_at(fresh, mut now_run, x)
+        if a != b { return "cell $x is painted ${look_text(a)}, a fresh read says ${look_text(b)}" }
+    }
+    if !(std.buf.view_of(d.marks).eq(std.buf.view_of(fresh.marks))) { return "has other marks" }
+    ""
+}
+
+/// Whether `number` is a link with a target. A link that was dropped has none until its number is used again.
+priv fn shows_link(t: tsvt.Terminal, number: u32) -> bool {
+    match t.link(number) {
+        .Some(link) => link.uri.len() != 0
+        .None => false
+    }
+}
+
+/// The cell itself, with a space that was written turned into a cell that nothing was written to.
+priv fn blank_as_empty(cell: u64) -> u64 { if cell & (tsvt.CELL_TAG | tsvt.CELL_PAYLOAD) == ' ' { cell ^ ' ' } else { cell } }
+
+/// The look of cell `x`; `run` is the run of the cell before it and follows along.
+priv fn look_at(d: Drawn, mut run: u64, x: u64) -> Look {
+    if x >= d.row.used { return d.plain }
+    while d.row.runs.get(run).end <= x { run += 1 }
+    d.looks[run]
+}
+
+priv fn look_text(l: Look) -> str { "fg ${l.fg} bg ${l.bg} underline ${l.underline} attributes ${l.attrs} link ${l.link}" }
+
+/// Rows with the same revision look the same, at any place and after any change.
+priv fn revisions_of_rows_problem(mut run: Run) -> str {
+    for y in 0..run.t.rows() {
+        let revision = run.frame.row_revision(y)
+        let painted = painted_digest(run.drawn[y])
+        let known = false
+        for seen in run.seen_rows {
+            if seen.revision != revision { continue }
+            if seen.painted != painted { return failure("row_revision_reused", "row $y has revision $revision of a row that looked different") }
+            known = true
+        }
+        if !known { run.seen_rows.push(SeenRow { revision, painted }) }
+    }
+    if run.seen_rows.len() > SEEN_ROWS_MAX { run.seen_rows.clear() }
+    ""
+}
+
+/// A digest of what the row shows. A blank cell without a style adds nothing, so blanks at the end do not count.
+priv fn painted_digest(d: Drawn) -> u64 {
+    let h = mix(d.plain.fg.to_u64(), d.plain.bg.to_u64())
+    let run: u64 = 0
+    for x in 0..d.row.used {
+        let cell = d.row.cells.get(x)
+        let tag = cell & tsvt.CELL_TAG
+        // The payload of a cell with marks is a place in a table, and a cell with only a background has it in its look.
+        let shown = if tag == 0 { cell & tsvt.CELL_PAYLOAD } else { 0 }
+        let look = look_at(d, mut run, x)
+        if tag == 0 && (shown == 0 || shown == ' ') && look == d.plain { continue }
+        for word in [x, tag, shown, cell & tsvt.CELL_WIDTH, look.fg.to_u64(), look.bg.to_u64(), look.underline.to_u64(), look.attrs.to_u64(), look.link] { h = mix(h, word) }
+    }
+    for i in 0..d.marks.len() { h = mix(h, d.marks.get(i).to_u64()) }
+    h
+}
+
+priv fn mix(h: u64, word: u64) -> u64 { h.wrapping_mul(0x100_0000_01B3u64).wrapping_add(word) ^ (h >> 29) }
+
+priv fn draw_row(mut d: Drawn, t: tsvt.Terminal, index: u64) {
+    if !t.read_row(index, mut d.row) { return }
+    d.plain = look_of(t, tsvt.Style {})
+    d.looks.clear()
+    for run in std.buf.view_of(d.row.runs) { d.looks.push(look_of(t, t.run_style(d.row, run))) }
+    d.marks.clear()
+    row_marks(t, d.row, mut d.marks)
+}
+
+/// What a viewer paints for a style: palette entries and default colors are looked up now, so a color
+/// that changes later must bring the row back.
+priv fn look_of(t: tsvt.Terminal, style: tsvt.Style) -> Look {
+    Look {
+        fg: shown_color(t, style.fg, tsvt.ColorSlot.Foreground)
+        bg: shown_color(t, style.bg, tsvt.ColorSlot.Background)
+        underline: if style.underline == tsvt.COLOR_NONE { 0 } else { shown_color(t, style.underline, tsvt.ColorSlot.Foreground) }
+        ..stored_look(t, style)
+    }
+}
+
+/// A style with its color words as they are, and the link that it refers to.
+priv fn stored_look(t: tsvt.Terminal, style: tsvt.Style) -> Look {
+    let link = match t.link(style.link) {
+        .Some(link) => digest_of(link.uri.view_of())
+        .None => 0
+    }
+    Look { fg: style.fg, bg: style.bg, underline: style.underline, attrs: style.attrs, link }
+}
+
+/// A row that scrolled off the main screen stays as it is until a resize or until it is dropped, also while the
+/// alternate screen is shown.
+priv fn scrollback_problem(mut run: Run) -> str {
+    if run.t.is_alternate() { return "" }
+    let first = run.t.first_row()
+    let end = first + run.t.scrollback_rows()
+    if run.kept_rows.resizes != run.t.resizes() { run.kept_rows = KeptRows { resizes: run.t.resizes() } }
+    let row = new_drawn()
+    for i in 0..run.kept_rows.digests.len() {
+        let number = run.kept_rows.first + i
+        if number >= first && number < end && stored_digest(run.t, number - first, mut row) != run.kept_rows.digests[i] {
+            return failure("scrollback_changed", "row $number of $first to $end")
+        }
+    }
+    let from = if end - first > KEPT_ROWS_MAX { end - KEPT_ROWS_MAX } else { first }
+    run.kept_rows.first = from
+    run.kept_rows.digests.clear()
+    for number in from..end { run.kept_rows.digests.push(stored_digest(run.t, number - first, mut row)) }
+    ""
+}
+
+priv fn stored_digest(t: tsvt.Terminal, index: u64, mut d: Drawn) -> u64 {
+    if !t.read_row(index, mut d.row) { return 0 }
+    // The unused column before a wide character that wrapped belongs to that character: a program that
+    // erases it on the screen gives the column the color of the pen.
+    let last = t.cols() - 1
+    if d.row.used > last && shown_cell(d.row.cells.get(last)) == 0 { d.row.used = last }
+    d.looks.clear()
+    for part in std.buf.view_of(d.row.runs) { d.looks.push(stored_look(t, t.run_style(d.row, part))) }
+    d.marks.clear()
+    row_marks(t, d.row, mut d.marks)
+    painted_digest(d)
+}
+
+/// The color that a color word stands for now, or zero for a default color that nobody set.
+priv fn shown_color(t: tsvt.Terminal, word: u32, slot: tsvt.ColorSlot) -> u32 {
+    if word & 0xFF00_0000 == tsvt.COLOR_RGB { return word }
+    let rgb = if word == tsvt.COLOR_NONE { t.color(slot) ?? return 0 } else { t.palette((word & 0xFF).to_u8()) }
+    tsvt.COLOR_RGB | (rgb.r.to_u32() << 16) | (rgb.g.to_u32() << 8) | rgb.b.to_u32()
+}
+
+priv fn row_marks(t: tsvt.Terminal, row: tsvt.Row, mut out: buf<u32>) {
+    if !row.marks { return }
+    for x in 0..row.used {
+        if row.cells.get(x) & tsvt.CELL_TAG == tsvt.TAG_CLUSTER { t.row_scalars(row, x, mut out) }
+    }
+}
+
+/// Runs a search to its end, `rows` rows at a time, and gives its matches, oldest first.
+priv fn search_all(mut s: tsvt.Search, t: tsvt.Terminal, rows: u64) -> Vec<tsvt.Match> {
+    s.update(t)
+    while !s.step(t, rows) {}
+    let out: Vec<tsvt.Match> = []
+    for i in 0..s.count() {
+        if s.get(i) is .Some(m) { out.push(m) }
+    }
+    out
+}
+
+/// A new search finds what reading all rows finds. The first one of a run is kept for `kept_problem`.
+priv fn search_problem(mut run: Run, needle: [u8]) -> str {
+    let rows = 1 + run.step % 50
+    let s = tsvt.Search.new(needle)
+    let found = search_all(mut s, run.t, rows)
+    if found.len() != s.count() { return failure("search_result_missing", "${found.len()} of ${s.count()} matches") }
+    let p = matches_problem(run.t, needle, found)
+    if p != "" { return p }
+    if is_word(needle) {
+        let q = expected_problem(run.t, needle, found)
+        if q != "" { return failure("search_matches", q) }
+    }
+    if run.follow_needle.len() == 0 {
+        for c in needle { run.follow_needle.push(c) }
+        run.follow = tsvt.Search.new(needle)
+    }
+    kept_problem(mut run, rows)
+}
+
+/// A search that was kept while the terminal changed finds the same as a new one.
+priv fn kept_problem(mut run: Run, rows: u64) -> str {
+    if run.follow_needle.len() == 0 { return "" }
+    let kept = search_all(mut run.follow, run.t, rows)
+    let anew = tsvt.Search.new(run.follow_needle.view_of())
+    let want = search_all(mut anew, run.t, rows)
+    if kept.len() != want.len() { return failure("search_kept", "${kept.len()} matches, a new search has ${want.len()}") }
+    for i in 0..kept.len() {
+        if kept[i] != want[i] { return failure("search_kept", "match $i is ${kept[i]}, in a new search ${want[i]}") }
+    }
+    ""
+}
+
+/// Compares the matches of a needle without blanks with the ones that all rows give when they are read as
+/// one text: a row that wraps goes on in the next one, and a blank cell or the end of a line comes
+/// between two words.
+priv fn expected_problem(t: tsvt.Terminal, needle: [u8], found: Vec<tsvt.Match>) -> str {
+    let text: Vec<u8> = []
+    let at: Vec<tsvt.Point> = []
+    let row = tsvt.Row.new()
+    let scalars = std.buf.new<u32>()
+    let first = t.first_row()
+    // Whether a blank cell, or the end of a line, came after the last character.
+    let gap = false
+    let ended = false
+    for index in 0..(t.scrollback_rows() + t.rows()) {
+        if !t.read_row(index, mut row) { return "row $index is missing" }
+        if row.flags & tsvt.ROW_CONTINUED == 0 { gap = false }
+        for x in 0..row.used {
+            let width = row.cells.get(x) & tsvt.CELL_WIDTH
+            if width == tsvt.WIDTH_TAIL || width == tsvt.WIDTH_HEAD { continue }
+            scalars.clear()
+            t.row_scalars(row, x, mut scalars)
+            if scalars.len() == 0 || (scalars.len() == 1 && scalars.get(0) == ' ') {
+                gap = true
+                continue
+            }
+            let here = tsvt.Point { row: first + index, x }
+            if gap || ended {
+                text.push(0)
+                at.push(here)
+            }
+            gap = false
+            ended = false
+            for k in 0..scalars.len() {
+                let c = scalars.get(k)
+                text.push(if c < 0x80 { fold(c.to_u8()) } else { 0 })
+                at.push(here)
+            }
+        }
+        if row.used < t.cols() { gap = true }
+        if row.flags & tsvt.ROW_WRAP == 0 {
+            ended = true
+            gap = false
+        }
+    }
+    let n: u64 = 0
+    let i: u64 = 0
+    while i + needle.len() <= text.len() {
+        let k: u64 = 0
+        while k < needle.len() && text[i + k] == fold(needle[k]) { k += 1 }
+        if k == needle.len() {
+            let want = tsvt.Match { start: at[i], end: at[i + k - 1] }
+            if n >= found.len() { return "$want is missing, ${found.len()} matches found" }
+            if found[n] != want { return "match $n is ${found[n]}, the rows say $want" }
+            n += 1
+        }
+        i += 1
+    }
+    if n < found.len() { return "${found.len()} matches, the rows have $n" }
+    ""
+}
+
+/// Matches lie in the rows kept and in order, and a match inside one row shows the needle when that is
+/// printable ASCII.
+priv fn matches_problem(t: tsvt.Terminal, needle: [u8], found: Vec<tsvt.Match>) -> str {
+    let first = t.first_row()
+    let row = tsvt.Row.new()
+    for i in 0..found.len() {
+        let m = found[i]
+        if m.end.row < m.start.row || (m.end.row == m.start.row && m.end.x < m.start.x) { return failure("search_order", "match $i") }
+        if m.start.row < first { return failure("search_outside", "match $i starts above the rows kept") }
+        if m.start.row != m.end.row || !printable(needle) { continue }
+        if !t.read_row(m.start.row - first, mut row) { return failure("search_outside", "match $i") }
+        // A blank cell inside the match is a space; a match that ends past the text of its row is not compared.
+        if m.end.x >= row.used { continue }
+        let text = std.bytes.Bytes.new()
+        for x in m.start.x..(m.end.x + 1) {
+            if row.cells.get(x) & tsvt.CELL_WIDTH == tsvt.WIDTH_TAIL { continue }
+            let scalars = std.buf.new<u32>()
+            t.row_scalars(row, x, mut scalars)
+            // Marks after the last character of the match are not part of the needle.
+            if scalars.len() == 0 { text.push_byte(' ') } else { text.push_scalar(scalars.get(0)) }
+        }
+        if !same_folded(text.view_of(), needle) { return failure("search_text", "match $i at ${m.start.row}:${m.start.x}-${m.end.row}:${m.end.x} shows ${hex_of(text.view_of(), 32)}") }
+    }
+    ""
+}
+
+priv fn fold(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+
+/// Equal bytes after folding ASCII capitals, as the search does.
+priv fn same_folded(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if fold(a[i]) != fold(b[i]) { return false }
+    }
+    true
+}
+
+/// Printable ASCII, the blank included: the needles that are compared inside one row.
+priv fn printable(b: [u8]) -> bool {
+    for c in b {
+        if c < 0x20 || c > 0x7e { return false }
+    }
+    b.len() != 0
+}
+
+/// Printable ASCII without a blank: a needle whose matches `expected_problem` can tell.
+priv fn is_word(b: [u8]) -> bool {
+    for c in b {
+        if c <= 0x20 || c > 0x7e { return false }
+    }
+    b.len() != 0
+}
+
+/// Selections lie in the rows kept, and the plain text of a selection is valid UTF-8.
+priv fn select_problem(t: tsvt.Terminal, sel: tsvt.Selection) -> str {
+    let first = t.first_row()
+    let last = first + t.scrollback_rows() + t.rows()
+    if sel.start.row < first || sel.end.row < first || sel.start.row >= last || sel.end.row >= last {
+        return failure("selection_outside", "rows $first..$last")
+    }
+    let out = std.bytes.Bytes.new()
+    t.format(tsvt.FormatOptions { kind: tsvt.FormatKind.Plain, selection: .Some(sel) }, mut out)
+    if !std.bytes.is_valid_utf8(out.view_of()) { return failure("format_utf8", "plain selection is not UTF-8") }
+    ""
+}
+
+/// Calls of the encoders with values from the plan; their output is bounded.
+priv fn encode_problem(t: tsvt.Terminal, kind: u64, a: u64, b: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    if kind == 0 {
+        let key = tsvt.Key.from_u16((a % 200).to_u16()) ?? return ""
+        let mods = tsvt.KeyMods { shift: a % 2 == 1, ctrl: a % 4 >= 2, alt: a % 8 >= 4, super_key: a % 16 >= 8, caps_lock: a % 32 >= 16, num_lock: a % 64 >= 32, right_shift: b % 2 == 1, right_ctrl: b % 4 >= 2, right_alt: b % 8 >= 4, right_super: b % 16 >= 8 }
+        let action = if b % 3 == 0 { tsvt.KeyAction.Release } else if b % 3 == 1 { tsvt.KeyAction.Press } else { tsvt.KeyAction.Repeat }
+        let e = tsvt.KeyEvent { action, key, modifiers: mods, consumed: tsvt.KeyMods {}, composing: b % 7 == 0, unshifted_codepoint: (a % 128).to_u32() }
+        let _ = tsvt.key_encode(e, [], t.key_options(), mut out)
+    } else if kind == 1 {
+        let e = tsvt.MouseEvent { action: tsvt.MouseAction.Press, button: .Some(tsvt.MouseButton.Left), modifiers: tsvt.MouseModifiers {}, position: tsvt.MousePosition { x: (a % 2000).to_f32(), y: (b % 2000).to_f32() } }
+        let o = tsvt.MouseOptions { event_mode: t.mouse_events(), format: t.mouse_format(), size: tsvt.MouseSize { screen_width: 800, screen_height: 600, cell_width: 8, cell_height: 16, padding_top: 0, padding_bottom: 0, padding_right: 0, padding_left: 0 } }
+        let state = tsvt.MouseState { last_cell: tsvt.MouseLastCell.Untracked }
+        let _ = tsvt.mouse_encode(e, o, mut state, mut out)
+    } else {
+        let data = std.bytes.Bytes.new()
+        data.push_str("a\x1b[201~b")
+        data.push_u64(a)
+        tsvt.paste_encode(data.view_of(), b % 2 == 0, mut out)
+        if b % 2 == 0 && count_end_marker(out.view_of()) != 1 { return failure("paste_injection", "bracketed paste carries its end marker") }
+    }
+    if out.len() > 1048576 { return failure("encoder_output", "more than 1 MiB") }
+    ""
+}
+
+priv fn count_end_marker(b: [u8]) -> u64 {
+    let marker: [u8] = b"\x1b[201~"
+    let n: u64 = 0
+    let i: u64 = 0
+    while i + marker.len() <= b.len() {
+        if same_bytes(b[i..i + marker.len()], marker) { n += 1 }
+        i += 1
+    }
+    n
+}
+
+/// A damaged snapshot is refused or read, never a trap, and the terminal it went into works after.
+priv fn damage_problem(mut run: Run, how: u64, at: u64) -> str {
+    let snap = snapshot_bytes(mut run.t)
+    let data = snap.view_of()
+    if data.len() == 0 { return "" }
+    let pos = if at % 2 == 0 && data.len() > 16 { at % 16 } else { at % data.len() }
+    let v: Vec<u8> = []
+    if how == 4 {
+        // "TSVT", version 1, then cols and rows as the largest numbers the header accepts
+        let header: [u8; 12] = [0x54, 0x53, 0x56, 0x54, 0x01, 0xFF, 0xFF, 0x03, 0xFF, 0xFF, 0x03, 0x00]
+        for k in 0..12 { v.push(header[k]) }
+    } else if how == 0 {
+        for k in 0..pos { v.push(data[k]) }
+    } else if how == 1 {
+        for k in 0..data.len() { v.push(data[k]) }
+        v[pos] = data[pos] ^ 0xff
+    } else if how == 2 {
+        for k in 0..data.len() { v.push(data[k]) }
+        for k in 0..8 {
+            if pos + k < v.len() { v[pos + k] = 0xff }
+        }
+    } else {
+        // Bytes after the end of the snapshot: the copy of its first `pos + 1` bytes.
+        for k in 0..data.len() { v.push(data[k]) }
+        for k in 0..(pos + 1) { v.push(data[k]) }
+    }
+    let scratch = tsvt.Terminal.new(run.config)
+    let r = scratch.restore(v.view_of())
+    if how == 3 && r is .Ok(_) { return failure("trailing_bytes_accepted", "a snapshot with $pos + 1 bytes after its end was read") }
+    if r is .Ok(_) {
+        let p = screen_problem(scratch, true)
+        if p != "" { return failure("damaged_snapshot_accepted", p) }
+    }
+    let quiet = Rng.new(1)
+    let ok_bytes = std.bytes.of_str("ok\r\n")
+    let sink = std.bytes.Bytes.new()
+    let rr = feed(mut scratch, ok_bytes.view_of(), mut quiet, false, mut sink, 0, mut Vec.new(), false)
+    if rr != "" { return rr }
+    let p2 = screen_problem(scratch, true)
+    if p2 != "" { return failure("damaged_snapshot_unusable", p2) }
+    scratch.resize(5, 3)
+    let p3 = screen_problem(scratch, true)
+    if p3 != "" { return failure("damaged_snapshot_unusable", "after a resize: $p3") }
+    let saved = snapshot_bytes(mut scratch)
+    let again = tsvt.Terminal.new(run.config)
+    if again.restore(saved.view_of()) is .Err(_) { return failure("damaged_snapshot_resaved", "a snapshot of the restored terminal was refused") }
+    let p4 = screen_problem(again, true)
+    if p4 != "" { return failure("damaged_snapshot_resaved", p4) }
+    ""
+}
+
+/// Runs one call and the checks that follow it.
+priv fn run_step(mut run: Run, step: Step) -> str {
+    match step {
+        Step.Write(bytes) => return run_write(mut run, bytes.view_of()),
+        Step.Resize(cols, rows) => {
+            run.t.resize(cols, rows)
+            run.cols = cols
+            run.rows = rows
+            if run.has_twin && !run.twin_ended { run.twin.resize(cols, rows) }
+            run.split.resize(cols, rows)
+            let p = update_problem(mut run)
+            if p != "" { return p }
+        }
+        Step.Reset => {
+            run.t.reset()
+            if run.has_twin && !run.twin_ended { run.twin.reset() }
+            run.split.reset()
+        }
+        Step.Clear => {
+            run.t.clear_scrollback()
+            if run.has_twin && !run.twin_ended { run.twin.clear_scrollback() }
+            run.split.clear_scrollback()
+        }
+        Step.Update => {
+            // The kept search stops half way here, so that rows move while older ones are still to be read.
+            run.follow.update(run.t)
+            let _ = run.follow.step(run.t, 2)
+            return update_problem(mut run)
+        }
+        Step.Take => return take_problem(mut run),
+        Step.Search(needle) => {
+            let p = search_problem(mut run, needle.view_of())
+            if p != "" { return p }
+        }
+        Step.Select(kind, x, y) => return select_step(mut run, kind, x, y),
+        Step.Format(bits) => return format_step(mut run, bits),
+        Step.Tick(ms) => return tick_step(mut run, ms),
+        Step.Encode(kind, a, b) => {
+            let p = encode_problem(run.t, kind, a, b)
+            if p != "" { return p }
+        }
+        Step.Snapshot => return snapshot_step(mut run),
+        Step.Damage(how, at) => return damage_problem(mut run, how, at),
+        Step.Budget(ns) => if run.timed { run.budget = ns },
+        Step.Call(k, a, b, data) => call_step(mut run, k, a, b, data.view_of()),
+        Step.Clipboard(kind, text) => {
+            let selection: u8 = "cps".byte(kind % 3)
+            run.t.answer_clipboard(selection, tsvt.StringEnd.Bel, text.view_of())
+            if run.has_twin && !run.twin_ended { run.twin.answer_clipboard(selection, tsvt.StringEnd.Bel, text.view_of()) }
+            run.split.answer_clipboard(selection, tsvt.StringEnd.Bel, text.view_of())
+        }
+    }
+    if run.t.cols() != run.cols || run.t.rows() != run.rows {
+        return failure("size_changed", "${run.t.cols()}x${run.t.rows()} where the harness set ${run.cols}x${run.rows}")
+    }
+    let p = screen_problem(run.t, false)
+    if p != "" { return failure("screen_invariant", p) }
+    ""
+}
+
+/// Applies one embedder call to every terminal of the run: a clipboard answer, a drag move, an
+/// image clock tick, a visibility change, a color scheme or a default color.
+priv fn call_step(mut run: Run, k: u64, a: u64, b: u64, data: [u8]) -> str {
+    let text = std.bytes.Bytes.new()
+    text.push_bytes(data)
+    let selection: u8 = "cps".byte(a % 3)
+    let mimes = ["text/plain", "text/uri-list"]
+    let drag = tsvt.DragMove { cell_x: (a % 120).to_u32(), cell_y: (b % 40).to_u32(), pixel_x: (a % 1000).to_i32(), pixel_y: (b % 1000).to_i32(), allow_copy: a % 2 == 0, allow_move: b % 2 == 0 }
+    let scheme = if b % 2 == 0 { tsvt.ColorScheme.Light } else { tsvt.ColorScheme.Dark }
+    let color = tsvt.Rgb { r: (a % 256).to_u8(), g: (b % 256).to_u8(), b: ((a % 256 + b % 256) % 256).to_u8() }
+    let terms: u64 = if run.has_twin && !run.twin_ended { 3 } else { 2 }
+    for i in 0..terms {
+        if i == 0 { apply_call(mut run.t, k, a, b, selection, drag, mimes, scheme, color, text.view_of()) }
+        else if i == 1 && terms == 3 { apply_call(mut run.twin, k, a, b, selection, drag, mimes, scheme, color, text.view_of()) }
+        else { apply_call(mut run.split, k, a, b, selection, drag, mimes, scheme, color, text.view_of()) }
+    }
+    let p = screen_problem(run.t, false)
+    if p != "" { return failure("screen_invariant", p) }
+    ""
+}
+
+/// The kind of `Step.Call` that sets or clears a default color.
+pub const CALL_COLOR: u64 = 6
+
+priv fn apply_call(mut t: tsvt.Terminal, k: u64, a: u64, b: u64, selection: u8, drag: tsvt.DragMove, mimes: [str], scheme: tsvt.ColorScheme, color: tsvt.Rgb, text: [u8]) {
+    if k == 0 { t.answer_clipboard(selection, tsvt.StringEnd.Bel, text) }
+    else if k == 1 { let _ = t.drag_move(drag, mimes) }
+    else if k == 2 { let _ = t.drag_leave() }
+    else if k == 3 { let _ = t.tick_images((a % 1000000000) * 100) }
+    else if k == 4 { t.set_visible(a % 2 == 0) }
+    else if k == 5 { t.set_color_scheme(.Some(scheme)) }
+    else if k == CALL_COLOR {
+        // Mostly the colors that the output uses: the defaults and the first 16 of the palette.
+        let slot = match b % 8 {
+            0 => tsvt.ColorSlot.Foreground
+            1 | 2 => tsvt.ColorSlot.Background
+            3 => tsvt.ColorSlot.Cursor
+            4 => tsvt.ColorSlot.Palette((a % 256).to_u8())
+            _ => tsvt.ColorSlot.Palette((a % 16).to_u8())
+        }
+        if a % 4 != 0 { t.set_default_color(slot, color) } else { t.clear_default_color(slot) }
+    }
+    else { t.drop_key_flags() }
+}
+
+/// Writes the bytes into the three terminals and checks the time and the memory it took.
+priv fn run_write(mut run: Run, bytes: [u8]) -> str {
+    let start = std.perf.now_ns()
+    let quiet = Rng.new(0)
+    if run.twin_waits_for_image && refers_to_image(bytes, run.after_esc) { run.twin_ended = true }
+    if bytes.len() != 0 { run.after_esc = bytes[bytes.len() - 1] == 0x1b }
+    let held = run.hold != 0 && run.step >= run.hold_from && run.step < run.hold_until
+    let asked = run.asks.len()
+    let p = if held { feed_held(mut run.t, bytes, run.hold, run.pick, mut run.replies, mut run.asks) } else { feed(mut run.t, bytes, mut quiet, false, mut run.replies, run.pick, mut run.asks, run.answer_sizes) }
+    let elapsed = std.perf.now_ns() - start
+    if p != "" { return p }
+    if run.answer_sizes {
+        let k = asked
+        while k + 1 < run.asks.len() {
+            let (cols, rows) = resolve_size(run.cols, run.rows, run.asks[k], run.asks[k + 1])
+            run.cols = cols
+            run.rows = rows
+            k += 2
+        }
+    }
+    if run.has_twin && !run.twin_ended {
+        let q = feed(mut run.twin, bytes, mut quiet, false, mut run.twin_replies, run.pick, mut Vec.new(), run.answer_sizes)
+        if q != "" { return q }
+    }
+    let r = feed(mut run.split, bytes, mut run.rng, true, mut run.split_replies, run.pick, mut run.split_asks, run.answer_sizes)
+    if r != "" { return r }
+    if !run.timed { return "" }
+    if run.budget == 0 {
+        let limit = 2_000_000_000 + 2000 * bytes.len()
+        if elapsed > limit { return failure("slow_write", "$elapsed ns for ${bytes.len()} bytes, limit $limit") }
+    } else {
+        run.timed_ns += elapsed
+        run.timed_bytes += bytes.len()
+        let limit = SLOW_BASE_NS + run.budget * bytes.len()
+        if elapsed > limit { return failure("slow_write", "$elapsed ns for ${bytes.len()} bytes, budget ${run.budget} ns per byte") }
+    }
+    ""
+}
+
+priv fn take_problem(mut run: Run) -> str {
+    let before = run.replies.len()
+    let events = drain(mut run.t, mut run.replies, run.pick, mut run.asks)
+    if events > EVENT_QUEUE_CHECK { return failure("event_queue_limit", "$events events waiting") }
+    let all = run.replies.view_of()
+    if all.len() - before > REPLY_WAIT_LIMIT { return failure("reply_limit", "${all.len() - before} bytes of replies waiting") }
+    let p = reply_problem(all[before..all.len()])
+    if p != "" { return failure("reply_format", "$p: ${hex_of(all[before..all.len()], 96)}") }
+    if run.has_twin && !run.twin_ended { let _ = drain(mut run.twin, mut run.twin_replies, run.pick, mut Vec.new()) }
+    ""
+}
+
+/// The first `limit` bytes as hex, for a report.
+priv fn hex_of(b: [u8], limit: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    let n = if b.len() < limit { b.len() } else { limit }
+    hex_put(mut out, b[0..n])
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn select_step(mut run: Run, kind: u64, x: u64, y: u64) -> str {
+    let kept = run.t.scrollback_rows() + run.t.rows()
+    let at = tsvt.Point { row: run.t.first_row() + y % kept, x: x % run.t.cols() }
+    let sel: Option<tsvt.Selection> = if kind == 0 {
+        run.t.select_all()
+    } else if kind == 1 {
+        run.t.select_word(at, tsvt.DEFAULT_WORD_BOUNDARIES)
+    } else if kind == 2 {
+        run.t.select_line(at, true)
+    } else {
+        run.t.select_output(at)
+    }
+    if sel is .Some(s) {
+        let p = select_problem(run.t, s)
+        if p != "" { return p }
+        let q = selection_text_problem(run.t, s)
+        if q != "" { return q }
+        if kind == 1 {
+            let w = word_problem(run.t, at, s)
+            if w != "" { return w }
+        }
+        let adjusted = run.t.selection_adjust(s, tsvt.SelectionStep.Right)
+        return select_problem(run.t, adjusted)
+    }
+    ""
+}
+
+/// A word selection from a letter or digit covers the neighbouring letters and digits in its row.
+priv fn word_problem(t: tsvt.Terminal, at: tsvt.Point, s: tsvt.Selection) -> str {
+    let row = tsvt.Row.new()
+    if !t.read_row(at.row - t.first_row(), mut row) { return "" }
+    let cols = t.cols()
+    if word_byte(t, row, at.x) == 0 { return "" }
+    if at.x + 1 < row.used && word_byte(t, row, at.x + 1) != 0 && !tsvt.Selection.contains(s, tsvt.Point { row: at.row, x: at.x + 1 }, cols) {
+        return failure("word_selection", "the word at ${at.row}:${at.x} stops before the next character")
+    }
+    if at.x >= 1 && word_byte(t, row, at.x - 1) != 0 && !tsvt.Selection.contains(s, tsvt.Point { row: at.row, x: at.x - 1 }, cols) {
+        return failure("word_selection", "the word at ${at.row}:${at.x} starts after the previous character")
+    }
+    ""
+}
+
+/// The ASCII letter or digit at column `x` of `row`, or zero.
+priv fn word_byte(t: tsvt.Terminal, row: tsvt.Row, x: u64) -> u32 {
+    let scalars = std.buf.new<u32>()
+    t.row_scalars(row, x, mut scalars)
+    if scalars.len() != 1 { return 0 }
+    let c = scalars.get(0)
+    if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { c } else { 0 }
+}
+
+/// The plain text of a selection within one row agrees with the cells of the row: the same
+/// characters, with trailing blanks left out on both sides.
+priv fn selection_text_problem(t: tsvt.Terminal, s: tsvt.Selection) -> str {
+    if s.rectangle || s.start.row != s.end.row { return "" }
+    let from = std.num.min(s.start.x, s.end.x)
+    let to = std.num.max(s.start.x, s.end.x)
+    let row = tsvt.Row.new()
+    if !t.read_row(s.start.row - t.first_row(), mut row) { return "" }
+    let want = std.bytes.Bytes.new()
+    for x in from..(to + 1) {
+        if x >= row.used { break }
+        if row.cells.get(x) & tsvt.CELL_WIDTH == tsvt.WIDTH_TAIL { continue }
+        let scalars = std.buf.new<u32>()
+        t.row_scalars(row, x, mut scalars)
+        // A blank cell has no scalars: it is a space.
+        if scalars.len() == 0 { want.push_byte(' ') }
+        for k in 0..scalars.len() { want.push_scalar(scalars.get(k)) }
+    }
+    let got = std.bytes.Bytes.new()
+    t.format(tsvt.FormatOptions { kind: tsvt.FormatKind.Plain, selection: .Some(s) }, mut got)
+    let a = trim_blanks(want.view_of())
+    let b = trim_blanks(got.view_of())
+    if !same_bytes(a, b) { return failure("selection_text", "the cells say ${hex_of(a, 64)}, the plain text ${hex_of(b, 64)}") }
+    ""
+}
+
+/// The bytes without the blanks and line ends at their end.
+priv fn trim_blanks(b: [u8]) -> [u8] {
+    let n = b.len()
+    while n > 0 && (b[n - 1] == ' ' || b[n - 1] == '\n') { n -= 1 }
+    b[0..n]
+}
+
+priv fn format_step(mut run: Run, bits: u64) -> str {
+    let kind = if bits % 3 == 0 { tsvt.FormatKind.Plain } else if bits % 3 == 1 { tsvt.FormatKind.Vt } else { tsvt.FormatKind.Html }
+    let selection: Option<tsvt.Selection> = if (bits / 12) % 2 == 1 { run.t.select_all() } else { .None }
+    let extra: u32 = if bits >= 32 { tsvt.FORMAT_ALL } else { 0 }
+    let options = tsvt.FormatOptions { kind, unwrap: (bits / 3) % 2 == 1, trim: (bits / 6) % 2 == 1, selection, extra }
+    let out = std.bytes.Bytes.new()
+    run.t.format(options, mut out)
+    if bits % 3 == 0 && !std.bytes.is_valid_utf8(out.view_of()) { return failure("format_utf8", "plain text is not UTF-8") }
+    if bits % 3 == 1 && extra != 0 && selection.is_none() && !run.clusters { return replay_problem(run, options) }
+    ""
+}
+
+/// The full VT form, read by a new terminal of the same size, shows the same rows there and leaves the
+/// cursor at the same place.
+priv fn replay_problem(run: Run, options: tsvt.FormatOptions) -> str {
+    let o = options
+    o.foreground = run.t.color(tsvt.ColorSlot.Foreground)
+    o.background = run.t.color(tsvt.ColorSlot.Background)
+    let form = std.bytes.Bytes.new()
+    run.t.format(o, mut form)
+    let copy = tsvt.Terminal.new(tsvt.Config { cols: run.t.cols(), rows: run.t.rows(), scrollback_rows: run.setup.scrollback, events: false })
+    let used: u64 = 0
+    while used < form.len() {
+        used += copy.write(form.view_of()[used..form.len()])
+        copy.take_replies(mut std.bytes.Bytes.new())
+    }
+    let kept = run.t.scrollback_rows()
+    if copy.scrollback_rows() != kept { return failure("format_replay", "$kept rows of scrollback, the copy has ${copy.scrollback_rows()}") }
+    let here = run.t.cursor()
+    let there = copy.cursor()
+    if here.x != there.x || here.y != there.y { return failure("format_replay", "the cursor is at ${here.x},${here.y}, in the copy at ${there.x},${there.y}") }
+    let a = new_drawn()
+    let b = new_drawn()
+    for y in 0..kept + run.t.rows() {
+        draw_row(mut a, run.t, y)
+        draw_row(mut b, copy, y)
+        let p = copied_problem(a, b)
+        if p != "" { return failure("format_replay", "row $y of ${kept + run.t.rows()}: $p") }
+    }
+    ""
+}
+
+/// The difference between what two rows show: characters, widths and looks.
+priv fn copied_problem(a: Drawn, b: Drawn) -> str {
+    let run_a: u64 = 0
+    let run_b: u64 = 0
+    for x in 0..std.num.max(a.row.used, b.row.used) {
+        let was = if x < a.row.used { shown_cell(a.row.cells.get(x)) } else { 0 }
+        let now = if x < b.row.used { shown_cell(b.row.cells.get(x)) } else { 0 }
+        if was != now { return "cell $x is $was, in the copy $now" }
+        let look = look_at(a, mut run_a, x)
+        let other = look_at(b, mut run_b, x)
+        // The unused column before a wide character that wrapped is not a part of the form.
+        if look != other && !is_head(a.row, x) && !is_head(b.row, x) { return "cell $x has ${look_text(look)}, in the copy ${look_text(other)}" }
+    }
+    if !(std.buf.view_of(a.marks).eq(std.buf.view_of(b.marks))) { return "other marks" }
+    ""
+}
+
+priv fn is_head(row: tsvt.Row, x: u64) -> bool { x < row.used && row.cells.get(x) & tsvt.CELL_WIDTH == tsvt.WIDTH_HEAD }
+
+/// The character and the width of a cell. A cell without a character counts as a space, and the number
+/// of a cell with marks is left out.
+priv fn shown_cell(cell: u64) -> u64 {
+    let tag = cell & tsvt.CELL_TAG
+    if tag == tsvt.TAG_CLUSTER { return cell & (tsvt.CELL_TAG | tsvt.CELL_WIDTH) }
+    let width = cell & tsvt.CELL_WIDTH
+    if tag != 0 || cell & tsvt.CELL_PAYLOAD == ' ' { return width }
+    if width == tsvt.WIDTH_HEAD { return 0 }
+    cell & (tsvt.CELL_PAYLOAD | tsvt.CELL_WIDTH)
+}
+
+priv fn tick_step(mut run: Run, ms: u64) -> str {
+    let _ = run.t.tick_images(ms)
+    let placements: Vec<tsvt.ImagePlacement> = []
+    run.t.images(mut placements)
+    for p in placements {
+        if run.t.image(p.image_id).is_none() { return failure("placement_without_image", "image ${p.image_id}") }
+    }
+    let p = pixels_problem(mut run, placements.view_of())
+    if p != "" { return p }
+    let runs: Vec<tsvt.PlaceholderRun> = []
+    let shown: Vec<tsvt.ImagePlacement> = []
+    let cols = run.t.cols()
+    for y in 0..run.t.rows() {
+        run.t.placeholder_runs(y, mut runs)
+        for pr in runs {
+            if pr.screen_col >= cols { return failure("placeholder_run", "row $y column ${pr.screen_col} of $cols") }
+        }
+        run.t.placeholder_images(y, mut shown)
+        let q = shown_problem(run.t, shown.view_of())
+        if q != "" { return failure("placeholder_image", "row $y: $q") }
+    }
+    let _ = run.t.prompt_click()
+    ""
+}
+
+/// What the placeholder cells show: each placement has a source inside its image, and a virtual
+/// placement fits into its cells once the size of a cell is known.
+priv fn shown_problem(t: tsvt.Terminal, shown: [tsvt.ImagePlacement]) -> str {
+    for p in shown {
+        let img = t.image(p.image_id) ?? return "placement of a missing image ${p.image_id}"
+        let s = p.source
+        if s.width == 0 || s.height == 0 { return "empty source of image ${p.image_id}" }
+        if s.x.to_u64() + s.width.to_u64() > img.width.to_u64() || s.y.to_u64() + s.height.to_u64() > img.height.to_u64() {
+            return "source of image ${p.image_id} lies outside the image"
+        }
+        let cw = t.host.cell_width
+        let ch = t.host.cell_height
+        if p.virtual_placement && cw != 0 && ch != 0 {
+            if p.x_offset.to_u64() + p.width.to_u64() > p.columns.to_u64() * cw { return "virtual placement wider than its cells" }
+            if p.y_offset.to_u64() + p.height.to_u64() > ch { return "virtual placement taller than its cell" }
+        }
+    }
+    ""
+}
+
+/// The number of pixels of images that were seen with the same revision must not change: a
+/// revision that was shown once never comes back with other pixels.
+priv fn pixels_problem(mut run: Run, placements: [tsvt.ImagePlacement]) -> str {
+    for p in placements {
+        let info = run.t.image(p.image_id) ?? continue
+        let pixels = run.t.image_pixels(p.image_id) ?? continue
+        let len = pixels.len()
+        let digest = digest_of(pixels)
+        let known = false
+        for k in 0..run.seen_pixels.len() {
+            if run.seen_pixels[k].image == p.image_id && run.seen_pixels[k].revision == info.revision {
+                if run.seen_pixels[k].digest != digest || run.seen_pixels[k].len != len {
+                    return failure("image_revision_reused", "image ${p.image_id} revision ${info.revision} shows other pixels")
+                }
+                known = true
+            }
+        }
+        if !known && run.seen_pixels.len() < SEEN_PIXELS_MAX {
+            run.seen_pixels.push(SeenPixels { image: p.image_id, revision: info.revision, len, digest })
+        }
+    }
+    ""
+}
+
+/// Digest of the first MiB: a polynomial hash, enough to tell two images or two link targets apart.
+priv fn digest_of(b: [u8]) -> u64 {
+    let h: u64 = 7
+    let n = if b.len() > 1048576 { 1048576 } else { b.len() }
+    for i in 0..n {
+        h = h.wrapping_mul(31u64).wrapping_add(b[i].to_u64())
+    }
+    h
+}
+
+/// Revisions of `t` never go back: images per screen (the revision holds the screen in its lowest
+/// bit) and glyphs.
+priv fn revision_problem(mut run: Run) -> str {
+    let rev = run.t.images_revision()
+    let gen = rev >> 1
+    if rev & 1 == 0 {
+        if gen < run.seen_images_main { return failure("images_revision_back", "main screen: $gen after ${run.seen_images_main}") }
+        run.seen_images_main = gen
+    } else {
+        if gen < run.seen_images_alt { return failure("images_revision_back", "alternate screen: $gen after ${run.seen_images_alt}") }
+        run.seen_images_alt = gen
+    }
+    let glyphs = run.t.glyphs_revision()
+    if glyphs < run.seen_glyphs { return failure("glyphs_revision_back", "$glyphs after ${run.seen_glyphs}") }
+    run.seen_glyphs = glyphs
+    ""
+}
+
+/// Feeds `bytes` into `t` without splits, as `feed` does, but takes the queues only when a write
+/// stops without progress. `hold` names the queue that is taken last: 1 events, 2 replies, 3 both
+/// at once. Every queue taken is checked against its limit, and the write must go on after it.
+priv fn feed_held(mut t: tsvt.Terminal, bytes: [u8], hold: u64, pick: u64, mut out: std.bytes.Bytes, mut asks: Vec<u64>) -> str {
+    let at: u64 = 0
+    while at < bytes.len() {
+        let used = t.write(bytes[at..bytes.len()])
+        if used > bytes.len() - at { return failure("write_overreports", "write returned $used for ${bytes.len() - at} bytes") }
+        at += used
+        if used > 0 || at == bytes.len() { continue }
+        let first: u64 = if hold == 2 { 1 } else if hold == 3 { 2 } else { 0 }
+        let before = out.len()
+        let p = take_queue(mut t, first, pick, mut out, mut asks)
+        if p != "" { return p }
+        let again = t.write(bytes[at..bytes.len()])
+        // Fewer replies than fill their queue did not stop the write. The events did, and nobody took them.
+        if again != 0 && first == 0 && out.len() - before < REPLY_QUEUE { return failure("events_let_go", "$again bytes written while the events waited") }
+        if again == 0 && hold != 3 {
+            let p2 = take_queue(mut t, 1 - first, pick, mut out, mut asks)
+            if p2 != "" { return p2 }
+            again = t.write(bytes[at..bytes.len()])
+        }
+        if again > bytes.len() - at { return failure("write_overreports", "write returned $again") }
+        if again == 0 { return failure("stopped_stays_stopped", "no progress with the queues empty at byte $at") }
+        at += again
+    }
+    ""
+}
+
+/// Takes queue 0 (replies), 1 (events) or 2 (both) of `t` and checks how much was waiting.
+priv fn take_queue(mut t: tsvt.Terminal, queue: u64, pick: u64, mut out: std.bytes.Bytes, mut asks: Vec<u64>) -> str {
+    let before = out.len()
+    if queue == 1 || queue == 2 {
+        let n: u64 = 0
+        while t.next_event() is .Some(ev) {
+            n += 1
+            answer(mut t, move ev, pick, mut asks)
+        }
+        if n > EVENT_QUEUE_CHECK { return failure("event_queue_limit", "$n events waiting") }
+        // The answers are replies. A write that stopped for replies stays stopped unless they are taken too.
+        t.take_replies(mut out)
+    }
+    if queue == 0 || queue == 2 { t.take_replies(mut out) }
+    if out.len() - before > REPLY_WAIT_LIMIT { return failure("reply_limit", "${out.len() - before} bytes of replies waiting") }
+    ""
+}
+
+priv fn snapshot_step(mut run: Run) -> str {
+    let bytes = snapshot_bytes(mut run.t)
+    if run.twin_ended { return "" }
+    if !run.has_twin {
+        let r = run.twin.restore(bytes.view_of())
+        if r is .Err(_) { return failure("snapshot_restore", "a snapshot of the terminal was refused") }
+        run.has_twin = true
+    }
+    let again = snapshot_bytes(mut run.twin)
+    if !same_bytes(bytes.view_of(), again.view_of()) { return failure("snapshot_round_trip", first_difference(bytes.view_of(), again.view_of())) }
+    // A snapshot holds no images, so a command that places or queries an image stored before it has no
+    // counterpart in the copy. The round trip above was still checked, and the copy is compared again
+    // until such a command (see `run_write`).
+    if run.t.images_revision() != 0 {
+        run.twin_waits_for_image = true
+        // The snapshot ends with a sequence that is still incomplete, which can be such a command too.
+        if refers_to_image(bytes.view_of(), false) { run.twin_ended = true }
+    }
+    ""
+}
+
+/// Whether the bytes may depend on an image that a snapshot does not hold. A graphics command that places,
+/// queries or changes the frames of an image (`a=p`, `a=q`, `a=f`, `a=a`, `a=c`) may, and so may a string
+/// that is not a graphics command. Commands that transmit, display or delete by their own data (`a=t`,
+/// `a=T`, `a=d`) do not. The engine reads SOS and PM strings like APC strings, and each of them starts with
+/// ESC and a letter or with a single byte. Those bytes occur inside UTF-8 characters too, so they count only
+/// before a graphics command. `after_esc` says that the previous bytes ended with ESC. A command that is cut
+/// by the end of the bytes counts as dependent.
+priv fn refers_to_image(b: [u8], after_esc: bool) -> bool {
+    for i in 0..b.len() {
+        let letter = (b[i] == 'X' || b[i] == '^' || b[i] == '_') && (if i == 0 { after_esc } else { b[i - 1] == 0x1b })
+        if !letter && b[i] != 0x98 && b[i] != 0x9e && b[i] != 0x9f { continue }
+        if i + 1 == b.len() { return true }
+        if b[i + 1] != 'G' {
+            if letter { return true }
+        } else if control_refers(b, i + 2) {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether the control data of a graphics command that starts at `from` names an action that depends
+/// on older images. The control data ends at `;` or ESC, or it is cut by the end of the bytes.
+priv fn control_refers(b: [u8], from: u64) -> bool {
+    let n = b.len()
+    let k = from
+    while k < n && b[k] != ';' && b[k] != 0x1b {
+        if (k == from || b[k - 1] == ',') && b[k] == 'a' && k + 2 < n && b[k + 1] == '=' {
+            let action = b[k + 2]
+            if action == 'p' || action == 'q' || action == 'f' || action == 'a' || action == 'c' { return true }
+        }
+        k += 1
+    }
+    k >= n
+}
+
+/// Time that a budgeted write may take on top of its budget per byte, which covers timer noise.
+priv const SLOW_BASE_NS: u64 = 5_000_000
+
+/// The engine stops a write at 1024 waiting events, but only between two sequences. One OSC 104 with
+/// a 2,048-byte body adds up to 1,024 more, so a queue of up to 2,048 events is legal.
+priv const EVENT_QUEUE_CHECK: u64 = 2048
+
+/// As many bytes of waiting replies stop a write, and one reply may add up to 64 KiB.
+priv const REPLY_QUEUE: u64 = 1048576
+priv const REPLY_WAIT_LIMIT: u64 = REPLY_QUEUE + 65536
+
+/// Images and their pixels that the checks remember for a run.
+priv const SEEN_PIXELS_MAX: u64 = 4096
+
+/// Row revisions that the checks remember before they start over.
+priv const SEEN_ROWS_MAX: u64 = 4096
+
+/// The newest rows of the scrollback that are compared after the next step.
+priv const KEPT_ROWS_MAX: u64 = 32
+
+/// Resident memory that a run of the setup may reach, besides the replies the run keeps: the bound
+/// that follows from the configuration. The three terminals of a run (the whole feed, the split feed
+/// and the copy from a snapshot) take at most `graphics_bytes` per screen, and an image that is still
+/// arriving may take as much again (the engine's README), so each terminal takes 2 screens x 2 x the
+/// budget. Cells are allowed 256 bytes each, a bound that covers every style on every cell.
+/// What the process held before the run, such as the plan itself, comes on top.
+pub fn memory_bound(s: Setup) -> u64 {
+    let graphics = std.num.min(s.graphics, 1 << 40)
+    let rows = std.num.min(s.scrollback + s.rows, 1 << 20)
+    let cols = std.num.min(s.cols, 1 << 16)
+    BASE_BOUND + 12 * graphics + 3 * rows * cols * 256
+}
+
+/// What the checks may take besides the terminals and the replies: snapshots, formatted text, matches.
+priv const BASE_BOUND: u64 = 64 * 1024 * 1024
+
+/// Whether the output of the plan has the number of mode 2027 in it, also when two writes share it.
+priv fn names_clustering(steps: Vec<Step>) -> bool {
+    let last: u32 = 0
+    for step in steps {
+        if step is Step.Write(bytes) {
+            for b in bytes {
+                last = (last << 8) | b.to_u32()
+                if last == 0x3230_3237 { return true }
+            }
+        }
+    }
+    false
+}
+
+/// Runs the plan and returns the failure ("" when every check passes), with the time and the bytes
+/// of the writes that have a budget. With `timed` off the time limits are not checked: the tests
+/// use that, since they build without optimization. The `time` and `plan` commands check them.
+pub fn run_plan(p: Plan, timed: bool) -> (str, u64, u64) {
+    let s = p.setup
+    let config = tsvt.Config { cols: s.cols, rows: s.rows, scrollback_rows: s.scrollback, graphics_bytes: s.graphics, events: s.events }
+    let bound = resident() + memory_bound(s)
+    let host = embedder_of(p.steps.len())
+    let run = Run {
+        setup: s,
+        config,
+        t: tsvt.Terminal.new(config),
+        replies: std.bytes.Bytes.new(),
+        twin: tsvt.Terminal.new(config),
+        twin_replies: std.bytes.Bytes.new(),
+        has_twin: false,
+        split: tsvt.Terminal.new(config),
+        split_replies: std.bytes.Bytes.new(),
+        rng: Rng.new(p.steps.len()),
+        frame: tsvt.Frame.new(),
+        drawn: [],
+        seen_rows: [],
+        kept_rows: KeptRows {},
+        follow: tsvt.Search.new([]),
+        follow_needle: [],
+        bound,
+        peak_bound: std.num.max(bound, std.perf.peak_rss_bytes() ?? 0),
+        budget: 0,
+        timed_ns: 0,
+        timed_bytes: 0,
+        pick: host.pick,
+        timed: timed,
+        twin_ended: false,
+        twin_waits_for_image: false,
+        after_esc: false,
+        cols: s.cols,
+        rows: s.rows,
+        answer_sizes: host.sizes,
+        asks: [],
+        split_asks: [],
+        seen_images_main: 0,
+        seen_images_alt: 0,
+        seen_glyphs: 0,
+        seen_pixels: [],
+        hold: host.hold,
+        hold_from: p.steps.len() / 4,
+        hold_until: p.steps.len() / 2,
+        clusters: names_clustering(p.steps),
+        step: 0,
+    }
+    host_setup(mut run.t, host)
+    host_setup(mut run.twin, host)
+    host_setup(mut run.split, host)
+    let msg = run_steps(mut run, p.steps)
+    (msg, run.timed_ns, run.timed_bytes)
+}
+
+/// Gives the embedder's capabilities to a terminal: clipboard read and write, and the program
+/// status and resume reports. The engine ignores these sequences without them.
+priv fn host_setup(mut t: tsvt.Terminal, host: Embedder) {
+    t.host.clipboard_read = true
+    t.host.clipboard_write = true
+    t.host.program_status = true
+    t.host.program_resume = true
+    // The drag protocol is ignored without this; plans that do not use it keep the default.
+    t.host.drag_and_drop = host.drag
+    // Without a cell size the engine shows no placeholder images and reports sizes differently.
+    if host.cells {
+        t.host.cell_width = 8
+        t.host.cell_height = 16
+    }
+}
+
+priv fn run_steps(mut run: Run, steps: Vec<Step>) -> str {
+    let i: u64 = 0
+    for step in steps {
+        i += 1
+        run.step = i
+        let start = std.perf.now_ns()
+        let msg = run_step(mut run, step)
+        if msg != "" { return located(msg, i) }
+        if run.timed && !(step is Step.Write(_)) {
+            let took = std.perf.now_ns() - start
+            let limit = 2_000_000_000 + 2000 * (run.t.scrollback_rows() + run.t.rows()) * run.t.cols()
+            if took > limit { return "slow_step\nstep $i\n$took ns, limit $limit" }
+        }
+        let r = revision_problem(mut run)
+        if r != "" { return located(r, i) }
+        let h = scrollback_problem(mut run)
+        if h != "" { return located(h, i) }
+        // The replies of the three terminals are kept for the whole run; each may hold twice its length.
+        let limit = run.bound + 6 * (run.replies.len() + run.twin_replies.len() + run.split_replies.len())
+        let rss = resident()
+        if rss > limit {
+            // Freed pages that the allocator keeps still count as resident; give them back first.
+            let _ = std.mem.trim_heap()
+            rss = resident()
+        }
+        if rss > limit { return "memory_bound\nstep $i\n$rss bytes resident, bound $limit" }
+        if i % 8 == 0 {
+            let q = agree_problem(mut run)
+            if q != "" { return located(q, i) }
+        }
+    }
+    let q = agree_problem(mut run)
+    if q != "" { return located(q, i) }
+    let k = kept_problem(mut run, 100)
+    if k != "" { return located(k, i) }
+    let _ = drain(mut run.split, mut run.split_replies, run.pick, mut run.split_asks)
+    let _ = drain(mut run.t, mut run.replies, run.pick, mut run.asks)
+    if !same_numbers(run.asks.view_of(), run.split_asks.view_of()) { return "resize_requests_differ\nstep $i\nwhole ${run.asks.len()} requests, split ${run.split_asks.len()}" }
+    if !same_replies(run.replies.view_of(), run.split_replies.view_of()) { return "replies_differ\nstep $i\nwhole ${hex_of(run.replies.view_of(), 200)}\nsplit ${hex_of(run.split_replies.view_of(), 200)}" }
+    // The peak of the process covers the transient memory inside a step, which the checks after a step
+    // cannot see. A plan is run in a process of its own by `plan` and by campaigns.
+    if run.timed {
+        let peak = std.perf.peak_rss_bytes() ?? 0
+        let limit = run.peak_bound + 6 * (run.replies.len() + run.twin_replies.len() + run.split_replies.len())
+        if peak > limit { return "memory_bound\npeak resident size $peak bytes, bound $limit" }
+    }
+    ""
+}
+
+/// The largest size that a size request may set, in cells.
+priv const REQUEST_MAX_COLS: u64 = 320
+priv const REQUEST_MAX_ROWS: u64 = 110
+
+/// The size that a request for (`want_cols`, `want_rows`) gives a terminal of `cols` x `rows`: zero
+/// leaves a dimension alone, the others are kept within the limits above.
+priv fn resolve_size(cols: u64, rows: u64, want_cols: u64, want_rows: u64) -> (u64, u64) {
+    let c = if want_cols == 0 { cols } else { std.num.min(std.num.max(want_cols, 1), REQUEST_MAX_COLS) }
+    let r = if want_rows == 0 { rows } else { std.num.min(std.num.max(want_rows, 1), REQUEST_MAX_ROWS) }
+    (c, r)
+}
+
+/// Resizes `t` for the size requests in `asks` from index `from` on, as an embedder answers them.
+priv fn apply_sizes(mut t: tsvt.Terminal, asks: [u64], from: u64) {
+    let k = from
+    while k + 1 < asks.len() {
+        let (cols, rows) = resolve_size(t.cols(), t.rows(), asks[k], asks[k + 1])
+        t.resize(cols, rows)
+        k += 2
+    }
+}
+
+priv fn same_numbers(a: [u64], b: [u64]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+/// Puts the step number into a failure: the kind, then the step, then the details.
+priv fn located(msg: str, step: u64) -> str {
+    let parts = std.text.split(msg, "\n")
+    let out = std.bytes.Bytes.new()
+    out.push_str(parts[0])
+    out.push_str("\nstep $step")
+    for k in 1..parts.len() {
+        out.push_str("\n")
+        out.push_str(parts[k])
+    }
+    out.into_str() ?? ""
+}
+
+priv fn hex_part(v: [u8], from: u64, to: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in from..std.num.min(to, v.len()) {
+        let digits: [u8] = b"0123456789abcdef"
+        out.push_byte(digits[v[i].to_u64() >> 4])
+        out.push_byte(digits[v[i].to_u64() & 15])
+        out.push_byte(' ')
+    }
+    out.into_str() ?? ""
+}
+
+priv fn first_difference(a: [u8], b: [u8]) -> str {
+    let i: u64 = 0
+    while i < a.len() && i < b.len() && a[i] == b[i] { i += 1 }
+    let from = if i > 24 { i - 24 } else { 0 }
+    "lengths ${a.len()} ${b.len()} at $i: before ${hex_part(a, from, i)}| ${hex_part(a, i, i + 60)}| ${hex_part(b, i, i + 60)}"
+}

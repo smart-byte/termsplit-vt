@@ -1,0 +1,59 @@
+/// A program asks for another size in the middle of its output. `write` stops at that request, the
+/// caller resizes the terminal and writes the rest, which is laid out for the new size.
+namespace tsvt_examples.resize
+
+/// Writes the bytes in pieces. After each stop the replies and the events are drained, and a size request
+/// resizes the terminal. `replies` go to the program. Returns how many size requests were answered.
+fn feed(mut t: tsvt.Terminal, bytes: [u8], mut replies: std.bytes.Bytes) -> u64 {
+    let at: u64 = 0
+    let resizes: u64 = 0
+    while at < bytes.len() {
+        at += t.write(bytes[at..bytes.len()])
+        t.take_replies(mut replies)
+        while t.next_event() is .Some(e) {
+            match e {
+                .ResizeRequest { cols, rows } => {
+                    // Zero keeps that side as it is.
+                    t.resize(if cols == 0 { t.cols() } else { cols }, if rows == 0 { t.rows() } else { rows })
+                    // The program may have asked for a report of every new size.
+                    t.take_replies(mut replies)
+                    resizes += 1
+                }
+                _ => {}
+            }
+        }
+    }
+    resizes
+}
+
+/// The text of row `index`, counted from the oldest row kept.
+fn row_text(t: tsvt.Terminal, index: u64) -> str {
+    let row = tsvt.Row.new()
+    let out = std.bytes.Bytes.new()
+    if !t.read_row(index, mut row) { return "" }
+    for x in 0..row.used {
+        if row.cells.get(x) & tsvt.CELL_WIDTH >= tsvt.WIDTH_TAIL { continue }
+        let scalars = std.buf.new<u32>()
+        t.row_scalars(row, x, mut scalars)
+        if scalars.len() == 0 { out.push_byte(' ') }
+        for i in 0..scalars.len() { out.push_scalar(scalars.get(i)) }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The terminal starts at 10 by 3. The program writes "ab", asks for 40 columns and 2 rows, asks what the
+/// size is now, and writes 36 more characters. Written at the start size they would wrap; after the request
+/// they fit one row. Then it asks for 41 columns only, and for a report of the new size.
+pub fn resize_report() -> str {
+    let t = tsvt.Terminal.new(tsvt.Config { cols: 10, rows: 3 })
+    let replies = std.bytes.Bytes.new()
+    let resizes = feed(mut t, b"ab\x1b[8;2;40t\x1b[18t0123456789abcdefghijklmnopqrstuvwxyz", mut replies)
+    resizes += feed(mut t, b"\x1b[?2048h\x1b[8;0;41t", mut replies)
+    let reply = std.text.from_utf8_lossy(replies.view_of()).replace("\x1b", "ESC ")
+    "size ${t.cols}x${t.rows}; resizes ${resizes}; reply ${reply}; row 0: ${row_text(t, 0)}"
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(std.bytes.of_str(resize_report()))?
+    0
+}

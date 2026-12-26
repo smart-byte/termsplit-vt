@@ -1,0 +1,238 @@
+/// Whole lines of plain text at the bottom margin.
+///
+/// Program output is mostly this. The lines of one write are found and stored together: the input
+/// goes to the text of the page as it is, line breaks included, and each line only needs a header
+/// that points into it. The rows above it that scroll off stay where they are.
+namespace tsvt
+
+/// Most lines and bytes taken at once.
+priv const LINES_MAX: u64 = 128
+priv const LINES_BYTES: u64 = 8192
+
+/// Prints the lines that start at `from`, each ending in a line break that scrolls. The cursor must
+/// be on the row at the bottom margin. Returns where the last line taken ends; nothing happens when
+/// that is `from`.
+@inline
+@overflow(wrap)
+priv fn print_lines(mut t: Terminal, input: [u8], from: u64) -> u64 {
+    if t.print_flags != 0 {
+        if t.print_flags != PRINT_PEN { return from }
+        pen_refresh(mut t)
+    }
+    if t.screen.x != 0 || t.template != 0 || pen_background(t.screen.pen) != COLOR_NONE || has_graphics(t) { return from }
+    if from == input.len() || input[from] >= 0x80 || input[from] == 0x1B { return from }
+    if line_at(t.screen, t.screen.y) & (ROW_USED | ROW_META | ROW_TEXT) != ROW_TEXT { return from }
+    lines_take(mut t, input, from)
+}
+
+@inline(never)
+@overflow(wrap)
+priv fn lines_take(mut t: Terminal, input: [u8], from: u64) -> u64 {
+    let lines: [u64; 128] = [0; 128]
+    let keeps = t.top == 0 && t.screen.history.row_limit != 0
+    let at = from
+    if !keeps {
+        let (skipped, end) = lines_unseen(input[from..input.len()], t.cols, t.bottom - t.top + 1)
+        if t.top == 0 { t.screen.scrolled += skipped }
+        at += end
+    }
+    loop {
+        // Neither making room for headers nor for text may move the text of lines that have no
+        // header in the page yet.
+        let most = LINES_MAX
+        let bare = t.modes & MODE_LINEFEED != 0
+        let rest = input[at..std.num.min(input.len(), at + LINES_BYTES)]
+        if keeps {
+            let used = t.screen.history.base + t.rows
+            if used == t.screen.history.page.lines.len() {
+                // A full block stays the newest one, which no limit drops, until a line follows it.
+                let (next, _) = lines_find(rest, t.cols, bare, 0, 1, mut lines)
+                if next == 0 { break }
+                screen_make_room(mut t, 1)
+                used = t.screen.history.base + t.rows
+            }
+            most = std.num.min(most, t.screen.history.page.lines.len() - used)
+        }
+        text_reserve(mut t.screen.history, t.rows, rest.len())
+        let (count, end) = lines_find(rest, t.cols, bare, t.screen.history.page.text_end, most, mut lines)
+        if count == 0 { break }
+        text_append(mut t.screen.history.page, rest[0..end])
+        at += end
+        if t.top != 0 {
+            lines_insert(mut t, lines[count - std.num.min(count, t.bottom - t.top)..count])
+        } else if keeps {
+            lines_scroll_off(mut t, lines[0..count])
+        } else {
+            // Lines that scroll off again at once are never seen.
+            let hidden = count - std.num.min(count, t.bottom)
+            t.screen.scrolled += hidden
+            lines_scroll_off(mut t, lines[hidden..count])
+        }
+    }
+    if at != from {
+        if t.top != 0 { scroll_ends_lines(mut t, 1) }
+        lines_remember(mut t, input[from..at])
+    }
+    at
+}
+
+/// Which of the 64 bytes from `at` on are not printable ASCII.
+@inline(always)
+@overflow(wrap)
+priv fn unprintable_64(input: [u8], at: u64) -> u64 {
+    ((std.simd.u8x64.load_slice(input, at) - std.simd.u8x64.splat(0x20)) >= std.simd.u8x64.splat(0x60)).bitmask()
+}
+
+/// Finds lines of printable ASCII that fit into `cols` columns. A line ends in CR LF or, with `bare`,
+/// in LF alone. Stores a header for each of at most `most`, as if `input` were at `offset` in the text
+/// of the page. Returns how many there are and where the last one ends.
+@inline(always)
+@overflow(wrap)
+priv fn lines_find(input: [u8], cols: u64, bare: bool, offset: u64, most: u64, mut lines: [u64; 128]) -> (u64, u64) {
+    let count: u64 = 0
+    let start: u64 = 0
+    let at: u64 = 0
+    // As long as there are only pairs of CR and LF, the lines in 64 bytes are checked together.
+    while at + 65 <= input.len() && count + 32 <= most {
+        let window = input[at..at + 65]
+        let others = unprintable_64(window, 0)
+        let ends = others & ~(others << 1)
+        let wrong = (others & ~ends) ^ (ends << 1)
+        let from = start
+        let n = count
+        while ends != 0 {
+            let bit = ends.trailing_zeros() & 63
+            ends &= ends - 1
+            let length = at + bit - from
+            wrong |= (std.bytes.load_u16_le(window, bit) ^ 0x0A0D).to_u64() | ((cols - length) >> 63)
+            lines[n & 127] = (ROW_FRESH + offset + from) | (length << ROW_USED_SHIFT)
+            from += length + 2
+            n += 1
+        }
+        let next = std.num.max(at + 64, from)
+        if wrong != 0 || next - from > cols { break }
+        at = next
+        start = from
+        count = n
+    }
+    while at < input.len() {
+        let chunk = if at + 64 <= input.len() { std.simd.u8x64.load_slice(input, at) } else { std.simd.u8x64.load_tail(input, at, 0) }
+        let others = ((chunk - std.simd.u8x64.splat(0x20)) >= std.simd.u8x64.splat(0x60)).bitmask()
+        while others != 0 {
+            let stop = at + others.trailing_zeros()
+            if stop + 2 > input.len() || count >= most { return (count, start) }
+            let next = std.bytes.load_u16_le(input, stop)
+            others &= others - 1
+            let end = stop + 1
+            if next == 0x0A0D {
+                others &= others - 1
+                end += 1
+            } else if !bare || next & 0xFF != 0x0A { return (count, start) }
+            if stop - start > cols { return (count, start) }
+            lines[count] = ROW_FRESH | ((stop - start) << ROW_USED_SHIFT) | (offset + start)
+            start = end
+            count += 1
+        }
+        at = std.num.max(at + 64, start)
+        if at - start > cols { return (count, start) }
+    }
+    (count, start)
+}
+
+/// Finds leading lines that are never seen because at least `height` more follow, all ending in CR LF.
+/// Returns how many there are and where the last one ends.
+@inline(always)
+@overflow(wrap)
+priv fn lines_unseen(input: [u8], cols: u64, height: u64) -> (u64, u64) {
+    // With this many columns only a line that began in an earlier window can be too long.
+    if cols < 64 || input.len() < height * 2 + 64 { return (0, 0) }
+    // Number of lines that end before each window, and where the last of them does.
+    let counts: [u32; 128] = [0; 128]
+    let starts: [u32; 128] = [0; 128]
+    let count: u64 = 0
+    let start: u64 = 0
+    let at: u64 = 0
+    let windows: u64 = 0
+    while at + 65 <= input.len() && windows < 128 {
+        let window = input[at..at + 65]
+        let chunk = std.simd.u8x64.load_slice(window, 0)
+        let feeds = (chunk == std.simd.u8x64.splat(0x0A)).bitmask()
+        let returns = (chunk == std.simd.u8x64.splat(0x0D)).bitmask()
+        let others = ((chunk - std.simd.u8x64.splat(0x20)) >= std.simd.u8x64.splat(0x60)).bitmask()
+        if others != feeds | returns || feeds != returns << 1 { break }
+        if returns >> 63 != 0 && window[64] != 0x0A { break }
+        counts[windows & 127] = count.to_u32()
+        starts[windows & 127] = start.to_u32()
+        windows += 1
+        let next = at + 64 + (returns >> 63)
+        if returns != 0 {
+            if at + returns.trailing_zeros() - start > cols { break }
+            count += returns.popcount()
+            start = at + 66 - (returns.leading_zeros() + 1)
+        }
+        at = next
+        if at > start && at - start > cols { break }
+    }
+    while windows > 0 {
+        windows -= 1
+        if counts[windows & 127].to_u64() + height <= count { return (counts[windows & 127].to_u64(), starts[windows & 127].to_u64()) }
+    }
+    (0, 0)
+}
+
+/// Appends rows, the first in place of the empty one at the bottom margin, and an empty one after
+/// them. As many rows leave the screen; those under the margins stay.
+@inline(always)
+@overflow(wrap)
+priv fn lines_scroll_off(mut t: Terminal, lines: [u64]) {
+    let count = lines.len()
+    if t.screen.history.base + t.rows + count > t.screen.history.page.lines.len() { screen_make_room(mut t, count) }
+    let first = t.screen.history.base
+    let at = first + t.bottom
+    let under = t.rows - t.bottom - 1
+    if under != 0 { lines_move(mut t.screen, at + 1 + count, at + 1, under) }
+    t.screen.history.page.lines.copy_from_slice(at, lines, 0, count)
+    t.screen.history.page.lines.set(at + count, ROW_FRESH)
+    t.screen.history.base = first + count
+    t.screen.scrolled += count
+    rows_leave(mut t, first, count)
+}
+
+/// The rows whose headers are `first..first + count` just left the screen.
+@inline(always)
+@overflow(wrap)
+priv fn rows_leave(mut t: Terminal, first: u64, count: u64) {
+    let forms = ROW_TEXT
+    for line in std.buf.slice(t.screen.history.page.lines, first, first + count) { forms &= line }
+    if forms != 0 { return }
+    for i in first..first + count {
+        if t.screen.history.page.lines.get(i) & ROW_TEXT == 0 { row_leave(mut t, i) }
+    }
+}
+
+/// Replaces the last rows of the margins, which do not begin at the top, by `lines` and an empty row.
+@inline(always)
+@overflow(wrap)
+priv fn lines_insert(mut t: Terminal, lines: [u64]) {
+    let count = lines.len()
+    let first = t.screen.history.base + t.top
+    let last = t.screen.history.base + t.bottom
+    for i in first..first + count { let _ = row_recycle(mut t.screen, t.screen.history.page.lines.get(i), 0) }
+    lines_move(mut t.screen, first, first + count, last - first - count)
+    t.screen.history.page.lines.copy_from_slice(last - count, lines, 0, count)
+    t.screen.history.page.lines.set(last, ROW_FRESH)
+}
+
+/// Keeps the last character for REP.
+@inline
+@overflow(wrap)
+priv fn lines_remember(mut t: Terminal, text: [u8]) {
+    let i = text.len()
+    while i > 0 {
+        i -= 1
+        if text[i] >= 0x20 {
+            t.previous = text[i].to_u32()
+            return
+        }
+    }
+}

@@ -1,0 +1,26 @@
+namespace tsvt
+
+test "identification selects Kitty, Glyph or unknown from the prefix" {
+    assert apc_identify(b"Ga=t;YQ==") == (ApcKind.Kitty, 1)
+    assert apc_identify(b"G") == (ApcKind.Kitty, 1)
+    assert apc_identify(b"25a1;q;cp=E0A0") == (ApcKind.Glyph, 5)
+    assert apc_identify(b"25a1;") == (ApcKind.Glyph, 5)
+    assert apc_identify(b"25a") == (ApcKind.Unknown, 0)
+    assert apc_identify(b"25a1") == (ApcKind.Unknown, 0)
+    assert apc_identify(b"25a1x") == (ApcKind.Unknown, 0)
+    assert apc_identify(b"abcd;payload") == (ApcKind.Unknown, 0)
+    assert apc_identify(b"") == (ApcKind.Unknown, 0)
+}
+
+test "capture limit is 1 MiB after the Glyph identifier" {
+    assert apc_capture_limit(b"25a1;") == 5 + 1_048_576
+    assert apc_capture_limit(b"25a1;s") == 5 + 1_048_576
+    assert apc_capture_limit(b"abcd;") == 0
+    assert apc_capture_limit(b"25a1X") == 0
+}
+
+test "capture limit stays open while the protocol is undecided" {
+    assert apc_capture_limit(b"") == 1 + 65 * 1024 * 1024
+    assert apc_capture_limit(b"25a") == 1 + 65 * 1024 * 1024
+    assert apc_capture_limit(b"G") == 1 + 65 * 1024 * 1024
+}

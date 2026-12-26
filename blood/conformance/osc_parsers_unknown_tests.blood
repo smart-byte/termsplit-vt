@@ -1,0 +1,20 @@
+/// Translated from Ghostty terminal/osc/parsers/unknown.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "osc/parsers/unknown: OSC unknown: disabled by default" {
+    assert osc2_events("\x1b]7400;status=busy\x07", false, false).len() == 0
+    assert osc2_events("\x1b]77\x07", false, false).len() == 0
+}
+
+test "osc/parsers/unknown: OSC unknown: supported commands are unchanged" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]0;title\x07")
+    assert std.text.from_utf8_lossy(t.title()) == "title"
+    assert events(mut t).len() == 1
+}
+
+test "osc/parsers/unknown: OSC unknown: aborted sequences are dropped" {
+    assert osc2_events("\x1b]7400;x\x18", false, false).len() == 0
+    assert osc2_events("\x1b]7400;x\x1a", false, false).len() == 0
+    assert osc2_events("\x1b]77\x18", false, false).len() == 0
+}

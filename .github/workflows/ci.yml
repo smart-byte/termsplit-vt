@@ -1,0 +1,233 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: "0.0.25"
+
+jobs:
+  blood:
+    name: Blood and C library (${{ matrix.host }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            host: macos-arm64
+            sha256: d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566
+          - runner: ubuntu-24.04
+            host: linux-x86_64
+            sha256: 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84
+          - runner: ubuntu-24.04-arm
+            host: linux-arm64
+            sha256: 68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          set -eu
+          archive="blood-${BLOOD_VERSION}-${{ matrix.host }}.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
+          curl -fsSL "$base/$archive" -o "$RUNNER_TEMP/$archive"
+          (cd "$RUNNER_TEMP" && echo "${{ matrix.sha256 }}  $archive" | shasum -a 256 -c -)
+          mkdir -p "$HOME/.local/blood"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$HOME/.local/blood"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+
+      - name: Install Clang and LLVM tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+
+      - name: Compiler version
+        run: blood --version
+
+      - name: Check, lint and test the engine packages
+        working-directory: blood
+        run: |
+          blood pkg fetch
+          blood check
+          for package in tsvt capi wasm examples fuzz conformance; do blood lint "$package"; done
+          blood test tsvt capi wasm examples fuzz
+
+      - name: Run the conformance tests (Ghostty's unit tests, translated)
+        working-directory: blood
+        env:
+          BLOOD_NO_VERDICT_CACHE: "1"
+        run: blood test conformance --all-reaching
+
+      - name: Build, test and fuzz the C library
+        run: |
+          blood/capi/c/build.sh "$RUNNER_TEMP/capi"
+          "$RUNNER_TEMP/capi/tsvt_test"
+          "$RUNNER_TEMP/capi/example_first_steps" > /dev/null
+          "$RUNNER_TEMP/capi/example_replies_and_clipboard" > /dev/null
+          clang -std=c11 -Wall -Wextra -Werror -pedantic -I blood/capi/c -I "$RUNNER_TEMP/capi" \
+            examples/first-c/first.c "$RUNNER_TEMP/capi/libtsvt.a" -o "$RUNNER_TEMP/first_c"
+          "$RUNNER_TEMP/first_c"
+
+      - name: Run the examples
+        working-directory: blood
+        run: |
+          for file in examples/*.blood; do
+            name="$(basename "$file" .blood)"
+            case "$name" in *_tests|package) continue ;; esac
+            blood run "tsvt_examples.$name.main" > /dev/null
+          done
+
+      - name: Fuzz the engine with the tsvt-fuzz package
+        working-directory: blood/fuzz
+        run: |
+          blood build -o tsvt-fuzz
+          mkdir -p out
+          ./tsvt-fuzz campaign "$PWD/tsvt-fuzz" 1 50 200 out
+
+  browser:
+    name: Browser module and npm package (macos-arm64)
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          set -eu
+          archive="blood-${BLOOD_VERSION}-macos-arm64.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
+          curl -fsSL "$base/$archive" -o "$RUNNER_TEMP/$archive"
+          (cd "$RUNNER_TEMP" && echo "d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566  $archive" | shasum -a 256 -c -)
+          mkdir -p "$HOME/.local/blood"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$HOME/.local/blood"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+        with:
+          version: 10.28.2
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22.12"
+          cache: pnpm
+          cache-dependency-path: packages/terminal/pnpm-lock.yaml
+
+      - name: Install LLVM 22
+        run: brew install llvm@22 lld@22
+
+      - name: Install npm dependencies
+        working-directory: packages/terminal
+        run: pnpm install --frozen-lockfile
+
+      - name: Fetch the Blood packages
+        working-directory: blood
+        run: blood pkg fetch
+
+      - name: Build the browser module
+        working-directory: packages/terminal
+        env:
+          WASM_OPT: node_modules/.bin/wasm-opt
+          BLOOD_CC: /opt/homebrew/opt/llvm@22/bin/clang
+          BLOOD_WASM_LD: /opt/homebrew/opt/lld@22/bin/wasm-ld
+        run: pnpm build:wasm
+
+      - name: Keep the module for the Linux job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: browser-module
+          path: packages/terminal/lib/generated
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Typecheck, test, build and check the package
+        working-directory: packages/terminal
+        run: |
+          pnpm typecheck
+          pnpm test
+          pnpm build
+          npm pack --pack-destination "$RUNNER_TEMP"
+          pnpm test:package "$RUNNER_TEMP"/termsplit-terminal-*.tgz
+
+      - name: Type-check and run the first programs
+        working-directory: packages/terminal
+        run: |
+          node_modules/.bin/tsc -p ../../examples/first-npm/tsconfig.json
+          node --no-warnings --experimental-strip-types ../../examples/first-wasm/first.ts > /dev/null
+
+      - name: Keep the npm package for a release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/termsplit-terminal-*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  npm-linux:
+    name: npm package with the module of the macOS job (linux-x86_64)
+    needs: browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+        with:
+          version: 10.28.2
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22.12"
+          cache: pnpm
+          cache-dependency-path: packages/terminal/pnpm-lock.yaml
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: browser-module
+          path: packages/terminal/lib/generated
+
+      - name: Install npm dependencies
+        working-directory: packages/terminal
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck, test, build and check the package
+        working-directory: packages/terminal
+        run: |
+          pnpm typecheck
+          pnpm test
+          pnpm build
+          pnpm test:package
+
+      - name: Type-check and run the first programs
+        working-directory: packages/terminal
+        run: |
+          node_modules/.bin/tsc -p ../../examples/first-npm/tsconfig.json
+          node --no-warnings --experimental-strip-types ../../examples/first-wasm/first.ts > /dev/null
+
+  public-checks:
+    name: Repository checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22.12"
+      - name: Links, provenance, notices and snippets
+        run: node scripts/check-public.mjs

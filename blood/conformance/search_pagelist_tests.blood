@@ -1,0 +1,66 @@
+/// Translated from Ghostty terminal/search/pagelist.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "search/pagelist: simple search" {
+    let t = terminal(10, 10)
+    feed(mut t, "Fizz\r\nBuzz\r\nFizz\r\nBang")
+    let found = matches(t, "Fizz")
+    assert found.len() == 2
+    assert found[0].start == active_at(t, 0, 2) && found[0].end == active_at(t, 3, 2)
+    assert found[1].start == active_at(t, 0, 0) && found[1].end == active_at(t, 3, 0)
+}
+
+test "search/pagelist: feed multiple pages with matches" {
+    let t = terminal(10, 10)
+    feed(mut t, times("\r\n", 20))
+    feed(mut t, "Fizz\r\nBuzz\r\nFizz")
+    assert matches(t, "Fizz").len() == 2
+}
+
+test "search/pagelist: feed multiple pages no matches" {
+    let t = terminal(10, 10)
+    feed(mut t, times("\r\n", 20))
+    feed(mut t, "Hello\r\nWorld")
+    assert matches(t, "Nope").len() == 0
+}
+
+test "search/pagelist: feed iteratively through multiple matches" {
+    let t = terminal(80, 24)
+    feed(mut t, times("\r\n", 30))
+    feed(mut t, "Page1Test\r\nPage2Test")
+    assert matches(t, "Test").len() == 2
+}
+
+test "search/pagelist: feed with match spanning page boundary" {
+    let t = terminal(80, 24)
+    feed(mut t, times("\r\n", 30))
+    feed(mut t, times("x", 78))
+    feed(mut t, "Te")
+    feed(mut t, "st")
+    let found = matches(t, "Test")
+    assert found.len() == 1
+    assert found[0].start == screen_at(t, 78, 30) && found[0].end == screen_at(t, 1, 31)
+    let text = selection_string(t, tsvt.Selection { start: found[0].start, end: found[0].end, rectangle: false }, false)
+    assert text == "Test"
+}
+
+test "search/pagelist: compressed history match spanning page boundary remains compressed" {
+    let t = terminal_with(80, 24, 10000)
+    feed(mut t, times("\r\n", 30))
+    feed(mut t, times("x", 78))
+    feed(mut t, "Test")
+    feed(mut t, times("\r\n", 24))
+    let found = matches(t, "Test")
+    assert found.len() == 1
+    assert found[0].start == screen_at(t, 78, 30) && found[0].end == screen_at(t, 1, 31)
+}
+
+test "search/pagelist: feed with match spanning page boundary with newline" {
+    let t = terminal(80, 24)
+    feed(mut t, times("\r\n", 30))
+    feed(mut t, times("x", 78))
+    feed(mut t, "Te")
+    feed(mut t, "\r\n")
+    feed(mut t, "st")
+    assert matches(t, "Test").len() == 0
+}

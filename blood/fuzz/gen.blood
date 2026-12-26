@@ -1,0 +1,403 @@
+/// Generates runs from a seed: a terminal of random shape and calls that mix the sequences the
+/// engine understands, broken input and numbers at the edges of their range.
+namespace tsvt_fuzz
+
+/// Numbers that sit at limits of the engine's tables and of 16-bit and 32-bit fields.
+priv const EDGE_NUMBERS: [u64; 14] = [0, 1, 2, 3, 7, 8, 24, 25, 80, 255, 256, 65535, 2147483647, 4294967295]
+
+/// Final bytes of CSI sequences: every byte from 0x40 to 0x7e.
+priv const CSI_FINALS: str = "@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+
+/// OSC numbers that the engine parses, plus some it does not.
+priv const OSC_NUMBERS: [u64; 38] = [0, 1, 2, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 17, 19, 21, 22, 52, 72, 99, 104, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 133, 777, 1337, 3008, 5522, 7501, 7577]
+
+/// Private DEC modes that switch engine features on and off.
+priv const MODES: [u64; 31] = [1, 3, 4, 5, 6, 7, 8, 9, 12, 25, 40, 45, 47, 66, 69, 1000, 1002, 1003, 1004, 1005, 1006, 1015, 1049, 2004, 2026, 2027, 2031, 2033, 2048, 2500, 7727]
+
+/// Printable characters for text and for words of programs.
+priv const WORD_CHARS: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ._-/:;,=%"
+
+/// First scalar and length of ranges whose characters differ in width, in how they join, and in the tables
+/// that know them: Latin, combining marks, Greek to Arabic, Indic, Thai and Lao, Hangul letters and
+/// syllables, invisible format characters, marks for symbols, symbols, CJK, private use, variation
+/// selectors, halfwidth and fullwidth forms, emoji, regional indicators, skin tones, the second plane,
+/// tags, and the end of the last plane.
+priv const SCALAR_RANGES: [u32; 42] = [
+    0xA0, 0x1B0, 0x300, 0x70, 0x370, 0x390, 0x900, 0x500, 0xE00, 0x100, 0x1100, 0x100, 0xAC00, 0x2BA4,
+    0x200B, 0x65, 0x20D0, 0x21, 0x2190, 0x630, 0x3000, 0x400, 0x4E00, 0x5200, 0xE000, 0x1900, 0xFE00, 0x10,
+    0xFF00, 0xF0, 0x1F000, 0xB00, 0x1F1E6, 0x1A, 0x1F3FB, 0x5, 0x20000, 0xFFFE, 0xE0000, 0x1F0, 0x10FF00, 0x100,
+]
+
+/// A number from the edges of the range, or a small or large one.
+priv fn num_pick(mut r: Rng) -> u64 {
+    let k = r.below(100)
+    if k < 40 { return EDGE_NUMBERS[r.below(EDGE_NUMBERS.len())] }
+    if k < 75 { return r.below(40) }
+    if k < 85 { return 2147483648 + r.below(3) }
+    if k < 93 { return 9223372036854775808 + r.below(3) }
+    18446744073709551615
+}
+
+priv fn put_num(mut b: std.bytes.Bytes, n: u64) { b.push_u64(n) }
+
+priv fn put_esc(mut b: std.bytes.Bytes) { b.push_byte(0x1b) }
+
+/// Opens a sequence with ESC and `kind`, or now and then with the one control byte that means the same.
+priv fn put_intro(mut r: Rng, mut b: std.bytes.Bytes, kind: u8) {
+    if r.chance(6) {
+        b.push_byte(kind + 0x40)
+        return
+    }
+    put_esc(mut b)
+    b.push_byte(kind)
+}
+
+/// Characters from anywhere in Unicode; most follow one of the same range, and some are joined by U+200D.
+priv fn put_scalars(mut r: Rng, mut b: std.bytes.Bytes, count: u64) {
+    let range: u64 = 0
+    for i in 0..count {
+        if i == 0 || r.chance(40) { range = 2 * r.below(SCALAR_RANGES.len() / 2) }
+        b.push_scalar(SCALAR_RANGES[range] + r.below(SCALAR_RANGES[range + 1].to_u64()).to_u32())
+        if r.chance(15) { b.push_str("\u{200d}") }
+    }
+}
+
+priv fn put_word(mut r: Rng, mut b: std.bytes.Bytes, len: u64) {
+    for _ in 0..len { b.push_byte(WORD_CHARS.byte(r.below(WORD_CHARS.len()))) }
+}
+
+/// A CSI sequence with random private marker, parameters, intermediates and final byte.
+priv fn gen_csi(mut r: Rng, mut b: std.bytes.Bytes) {
+    put_intro(mut r, mut b, '[')
+    let marker = r.below(6)
+    if marker == 1 { b.push_byte('?') }
+    if marker == 2 { b.push_byte('>') }
+    if marker == 3 { b.push_byte('<') }
+    if marker == 4 { b.push_byte('=') }
+    let params = r.below(5)
+    for i in 0..params {
+        if i != 0 { b.push_byte(if r.chance(10) { ':' } else { ';' }) }
+        put_num(mut b, num_pick(mut r))
+    }
+    if r.chance(20) { b.push_byte(' ') }
+    if r.chance(10) { b.push_byte('!') }
+    if r.chance(10) { b.push_byte('$') }
+    if r.chance(10) { b.push_byte('"') }
+    b.push_byte(CSI_FINALS.byte(r.below(CSI_FINALS.len())))
+}
+
+/// A DEC mode switch, set or reset.
+priv fn gen_mode(mut r: Rng, mut b: std.bytes.Bytes) {
+    put_esc(mut b)
+    b.push_str("[?")
+    put_num(mut b, MODES[r.below(MODES.len())])
+    b.push_byte(if r.chance(50) { 'h' } else { 'l' })
+}
+
+/// An SGR sequence with colon and semicolon forms of the colors.
+priv fn gen_sgr(mut r: Rng, mut b: std.bytes.Bytes) {
+    put_intro(mut r, mut b, '[')
+    let codes = 1 + r.below(6)
+    for i in 0..codes {
+        if i != 0 { b.push_byte(';') }
+        let k = r.below(10)
+        if k == 0 {
+            b.push_str("38:2::")
+            put_num(mut b, r.below(256))
+            b.push_byte(':')
+            put_num(mut b, r.below(256))
+            b.push_byte(':')
+            put_num(mut b, num_pick(mut r))
+        } else if k == 1 {
+            b.push_str(if r.chance(50) { "48;5;" } else { "58:5:" })
+            put_num(mut b, num_pick(mut r))
+        } else if k == 2 {
+            b.push_str("4:")
+            put_num(mut b, r.below(7))
+        } else {
+            put_num(mut b, if r.chance(70) { r.below(110) } else { num_pick(mut r) })
+        }
+    }
+    b.push_byte('m')
+}
+
+/// An OSC string with a known or unknown number, hostile payload and one of the three ends.
+priv fn gen_osc(mut r: Rng, mut b: std.bytes.Bytes) {
+    put_intro(mut r, mut b, ']')
+    put_num(mut b, if r.chance(85) { OSC_NUMBERS[r.below(OSC_NUMBERS.len())] } else { num_pick(mut r) })
+    b.push_byte(';')
+    let n = r.below(48)
+    for _ in 0..n {
+        let k = r.below(20)
+        if k == 0 { b.push_byte(';') }
+        else if k == 1 { b.push_byte(0x1b) }
+        else if k == 2 { b.push_byte(r.below(32).to_u8()) }
+        else if k == 3 { b.push_str("\u{301}") }
+        else { b.push_byte(WORD_CHARS.byte(r.below(WORD_CHARS.len()))) }
+    }
+    let end = r.below(3)
+    if end == 0 { b.push_byte(0x07) }
+    else if end == 1 {
+        put_esc(mut b)
+        b.push_byte('\\')
+    } else { b.push_byte(0x9c) }
+}
+
+/// A DCS string: parameters, intermediates, a final byte among those the engine answers, and data.
+priv fn gen_dcs(mut r: Rng, mut b: std.bytes.Bytes) {
+    put_intro(mut r, mut b, 'P')
+    let params = r.below(3)
+    for i in 0..params {
+        if i != 0 { b.push_byte(';') }
+        put_num(mut b, num_pick(mut r))
+    }
+    let kind = r.below(6)
+    if kind == 0 { b.push_str("$$q") }
+    else if kind == 1 { b.push_str("+q") }
+    else if kind == 2 { b.push_str("$$r") }
+    else if kind == 3 { b.push_byte('q') }
+    else if kind == 4 { b.push_byte('|') }
+    else { b.push_byte(CSI_FINALS.byte(r.below(CSI_FINALS.len()))) }
+    let n = r.below(40)
+    for _ in 0..n { b.push_byte(r.byte()) }
+    put_esc(mut b)
+    b.push_byte('\\')
+}
+
+/// An APC string: a Kitty graphics command with random keys, or another APC.
+priv fn gen_apc(mut r: Rng, mut b: std.bytes.Bytes) {
+    put_intro(mut r, mut b, '_')
+    if r.chance(15) {
+        put_word(mut r, mut b, 3)
+    } else {
+        b.push_str("G")
+        let action = "Ttpqdaf"
+        b.push_str("a=")
+        b.push_byte(action.byte(r.below(action.len())))
+        for key in ["f=", "s=", "v=", "i=", "p=", "c=", "r=", "m=", "q=", "z=", "x=", "y=", "w=", "h=", "C=", "X=", "Y=", "d=", "t="] {
+            if r.chance(35) {
+                b.push_byte(',')
+                b.push_str(key)
+                put_num(mut b, if r.chance(60) { r.below(40) } else { num_pick(mut r) })
+            }
+        }
+        b.push_byte(';')
+        let n = r.below(64)
+        let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="
+        for _ in 0..n { b.push_byte(alphabet.byte(r.below(alphabet.len()))) }
+    }
+    put_esc(mut b)
+    b.push_byte('\\')
+}
+
+/// Text: printable runs, controls, wide characters, combining marks, characters from anywhere in
+/// Unicode, broken UTF-8 and long runs.
+priv fn gen_text(mut r: Rng, mut b: std.bytes.Bytes) {
+    let k = r.below(19)
+    if k > 15 {
+        put_scalars(mut r, mut b, 1 + r.below(12))
+    } else if k < 4 {
+        put_word(mut r, mut b, 1 + r.below(120))
+    } else if k == 4 {
+        b.push_byte(r.below(32).to_u8())
+    } else if k == 5 {
+        b.push_str("界")
+    } else if k == 6 {
+        b.push_str("😀")
+    } else if k == 7 {
+        b.push_str("e")
+        for _ in 0..(1 + r.below(200)) { b.push_str("\u{301}") }
+    } else if k == 8 {
+        b.push_str("\u{200d}\u{fe0f}")
+    } else if k == 9 {
+        let broken: [u8; 8] = [0xC3, 0x28, 0xE2, 0x82, 0xF0, 0x90, 0x80, 0xC0]
+        b.push_byte(broken[r.below(8)])
+        b.push_byte(broken[r.below(8)])
+    } else if k == 10 {
+        b.push_byte(r.byte())
+    } else if k == 11 {
+        b.push_byte(0x7f)
+    } else if k == 12 {
+        let sizes: [u64; 5] = [79, 80, 81, 1000, 3000]
+        let n: u64 = sizes[r.below(5)]
+        for _ in 0..n { b.push_byte('x') }
+    } else if k == 13 {
+        b.push_str("\r\n")
+    } else if k == 14 {
+        b.push_byte(if r.chance(50) { 0x0e } else { 0x0f })
+    } else {
+        b.push_str("\u{ff21}\u{1f1fa}\u{1f1f8}")
+    }
+}
+
+/// One piece of output, of a kind chosen at random.
+priv fn gen_piece(mut r: Rng, mut b: std.bytes.Bytes) {
+    if r.chance(15) {
+        gen_proto(mut r, mut b)
+        return
+    }
+    if r.chance(4) {
+        gen_link(mut r, mut b)
+        return
+    }
+    let k = r.below(100)
+    if k < 22 { gen_csi(mut r, mut b) }
+    else if k < 32 { gen_sgr(mut r, mut b) }
+    else if k < 40 { gen_mode(mut r, mut b) }
+    else if k < 50 { gen_text(mut r, mut b) }
+    else if k < 60 { gen_osc(mut r, mut b) }
+    else if k < 66 { gen_dcs(mut r, mut b) }
+    else if k < 72 { gen_apc(mut r, mut b) }
+    else {
+        put_esc(mut b)
+        b.push_byte(0x40 + r.below(31).to_u8())
+    }
+}
+
+/// A word that is a hyperlink, as a listing of files writes it.
+priv fn gen_link(mut r: Rng, mut b: std.bytes.Bytes) {
+    b.push_str("\x1b]8;;https://example.invalid/")
+    put_word(mut r, mut b, 1 + r.below(4))
+    b.push_str("\x1b\\")
+    put_word(mut r, mut b, 1 + r.below(10))
+    b.push_str("\x1b]8;;\x1b\\")
+    if r.chance(50) { b.push_str("\r\n") }
+}
+
+/// Output of about `size` bytes, possibly cut short or hit with a random byte change.
+priv fn gen_output(mut r: Rng, size: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    let target = 1 + r.below(size)
+    while b.len() < target {
+        if r.chance(2) {
+            let bells = 1000 + r.below(600)
+            for _ in 0..bells { b.push_byte(0x07) }
+        } else {
+            gen_piece(mut r, mut b)
+        }
+    }
+    let v = std.bytes.Bytes.into_vec(b)
+    if r.chance(15) && v.len() > 0 {
+        let at = r.below(v.len())
+        v[at] = r.byte()
+    }
+    if r.chance(10) && v.len() > 0 { v.truncate(r.below(v.len())) }
+    v
+}
+
+/// Input of an embedder: a word, a needle or clipboard data.
+priv fn gen_word(mut r: Rng) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    let n = 1 + r.below(8)
+    for _ in 0..n { b.push_byte(WORD_CHARS.byte(r.below(WORD_CHARS.len()))) }
+    std.bytes.Bytes.into_vec(b)
+}
+
+/// What a search looks for: a character, a part of the long runs that `gen_text` writes, or a word.
+priv fn gen_needle(mut r: Rng) -> Vec<u8> {
+    let k = r.below(4)
+    if k == 0 { return [WORD_CHARS.byte(r.below(WORD_CHARS.len()))] }
+    if k == 1 { return std.Vec.filled<u8>(1 + r.below(5), 'x') }
+    gen_word(mut r)
+}
+
+/// The terminal of a run: a shape from the edges of the useful range, with few or many rows kept.
+priv fn gen_setup(mut r: Rng) -> Setup {
+    let cols_choice: [u64; 11] = [1, 2, 3, 5, 10, 40, 80, 80, 120, 200, 300]
+    let cols: u64 = cols_choice[r.below(11)]
+    let rows_choice: [u64; 8] = [1, 2, 3, 5, 24, 24, 40, 100]
+    let rows: u64 = rows_choice[r.below(8)]
+    let scrollback_choice: [u64; 8] = [0, 1, 2, 3, 7, 100, 100, 1000]
+    let scrollback: u64 = scrollback_choice[r.below(8)]
+    let graphics_choice: [u64; 4] = [0, 4096, 1048576, 1048576]
+    let graphics: u64 = graphics_choice[r.below(4)]
+    Setup { cols, rows, scrollback, graphics, events: r.chance(90) }
+}
+
+/// A write of device attribute queries: each one is answered with 9 bytes, so the write holds about
+/// 1.4 MiB of replies when it ends unless the engine stops it.
+priv fn reply_flood() -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for _ in 0..160000 { b.push_str("\x1b[c") }
+    std.bytes.Bytes.into_vec(b)
+}
+
+/// A kitty image of 2048 x 2048 RGBA pixels as a write: 16 MiB once it is unpacked, a few hundred
+/// bytes of zlib data. A budget smaller than that refuses it.
+priv fn big_image_write(id: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    big_image(mut b, "t", id, 2048, 2048)
+    std.bytes.Bytes.into_vec(b)
+}
+
+/// Sixty images of 500 x 500 RGBA pixels, each below the smallest budget that plans use, so that
+/// together they pass it: 60 MB once unpacked.
+priv fn many_images_write() -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for id in 1..61 { big_image(mut b, "t", id, 500, 500) }
+    std.bytes.Bytes.into_vec(b)
+}
+
+/// A run of `count` calls from `seed`.
+pub fn gen_plan(seed: u64, count: u64) -> Plan {
+    let r = Rng.new(seed)
+    let steps: Vec<Step> = []
+    let total = 1 + r.below(count)
+    for _ in 0..total {
+        let k = r.below(1000)
+        let step = if k < 3 {
+            Step.Write(reply_flood())
+        } else if k < 6 {
+            Step.Write(big_image_write(1 + r.below(4)))
+        } else if k < 9 {
+            Step.Write(many_images_write())
+        } else if k < 470 {
+            let size: u64 = if r.chance(90) { 600 } else { 20000 }
+            Step.Write(gen_output(mut r, size))
+        } else if k < 510 {
+            Step.Resize(1 + num_pick(mut r) % 320, 1 + num_pick(mut r) % 110)
+        } else if k < 600 {
+            Step.Update
+        } else if k < 660 {
+            Step.Take
+        } else if k < 690 {
+            Step.Search(gen_needle(mut r))
+        } else if k < 730 {
+            Step.Select(r.below(4), num_pick(mut r), num_pick(mut r))
+        } else if k < 760 {
+            Step.Format(r.below(64))
+        } else if k < 775 {
+            Step.Tick(r.below(100000))
+        } else if k < 800 {
+            Step.Encode(r.below(3), num_pick(mut r), num_pick(mut r))
+        } else if k < 830 {
+            // A snapshot holds no images, so the images are deleted before it: a copy restored from it
+            // would otherwise lack the images that later commands refer to.
+            let del: Vec<u8> = []
+            let lit: [u8] = b"\x1b_Ga=d,d=A;\x1b\\"
+            for c in lit { del.push(c) }
+            steps.push(Step.Write(del))
+            Step.Snapshot
+        } else if k < 860 {
+            Step.Damage(r.below(5), num_pick(mut r))
+        } else if k < 890 {
+            Step.Clipboard(r.below(3), gen_word(mut r))
+        } else if k < 905 {
+            Step.Reset
+        } else if k < 915 {
+            Step.Clear
+        } else if k < 950 {
+            let kind = r.below(8)
+            // A default color shows in the rows that were drawn with the old one.
+            let drawn = kind == CALL_COLOR && r.chance(75)
+            if drawn { steps.push(Step.Update) }
+            steps.push(Step.Call(kind, num_pick(mut r), num_pick(mut r), gen_word(mut r)))
+            if !drawn { continue }
+            Step.Update
+        } else {
+            Step.Write(gen_output(mut r, 60))
+        }
+        steps.push(step)
+    }
+    Plan { setup: gen_setup(mut r), steps }
+}

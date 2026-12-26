@@ -1,0 +1,298 @@
+/// Tests of surfaces against the cells that a view makes of each terminal alone, with a page that answers every request.
+namespace tsvt_wasm
+
+/// A surface, and its buffer on the GPU as the ranges filled it.
+priv struct Shown {
+    table: Table
+    cells: buf<u32>
+    out: buf<u32>
+    gpu: buf<u32>
+    drawn: u32 = 0
+    /// Cells in the ranges of the last picture.
+    copied: u64 = 0
+    /// Rounds that the last picture took.
+    rounds: u64 = 0
+}
+
+priv fn shown_new(count: u64, cols: u32, rows: u32) -> Shown {
+    let table = table_of(count, cols, rows)
+    table.surfaces.push([surface_new()])
+    let s = Shown { table: move table, cells: std.buf.filled<u32>(4096, 0), out: std.buf.filled<u32>(1024, 0), gpu: std.buf.filled<u32>(4096, 0xDEAD) }
+    for i in 0..count { shown_set(mut s, i, i.to_u32()) }
+    s
+}
+
+priv fn shown_set(mut s: Shown, spot: u64, index: u32) {
+    surface_set(mut s.table.surfaces[0][0], spot, Spot { index, serial: 0, cols: 0, rows: 0, at: 0, key_at: 0, font: 1, cursor: false, width: 8.0 })
+}
+
+priv fn shown_draw(mut s: Shown) {
+    s.copied = 0
+    s.rounds = 0
+    while true {
+        assert surface_pack(mut s.table, 0, false, mut std.buf.slice_mut(mut s.cells, 0, 4096), mut std.buf.slice_mut(mut s.out, 0, 1024)) == PACK_DONE
+        s.rounds += 1
+        for i in 0..s.out.get(PACK_RANGES).to_u64() {
+            let (from, end) = (s.out.get(PACK_HEAD + i * 2).to_u64(), s.out.get(PACK_HEAD + i * 2 + 1).to_u64())
+            s.copied += end - from
+            for w in from * GPU_WORDS..end * GPU_WORDS { s.gpu.set(w, s.cells.get(w)) }
+        }
+        if s.out.get(PACK_REQUESTS) == 0 { return }
+        shown_answer(mut s)
+    }
+}
+
+priv fn shown_answer(mut s: Shown) {
+    let (at, request) = (0u64, 0u64)
+    while at < s.table.tiles.requests.len() {
+        if s.table.tiles.requests.get(at) == ASK_GREY {
+            tiles_answer(mut s.table.tiles, request, 0x808080, TILE_NONE)
+        } else {
+            s.drawn += 1
+            tiles_answer(mut s.table.tiles, request, ANSWER_DRAWN, Tile { place: s.table.tiles.requests.get(at + 1).to_u64() | (1u64 << 32), paint: GPU_TINT.to_u64() << 32 })
+        }
+        at += REQUEST_WORDS + s.table.tiles.requests.get(at + 8).to_u64()
+        request += 1
+    }
+}
+
+/// Whether the GPU has, for the terminal at `spot`, the cells of a surface that only shows this terminal.
+priv fn shown_right(mut s: Shown, spot: u64) -> bool {
+    let of = s.table.surfaces[0][0].spots.get(spot)
+    let cells = of.cols.to_u64() * of.rows.to_u64()
+    s.table.surfaces.push([surface_new()])
+    surface_set(mut s.table.surfaces[1][0], 0, Spot { index: of.index, serial: of.serial, cols: 0, rows: 0, at: 0, key_at: 0, font: of.font, cursor: of.cursor, width: of.width })
+    let (alone, out) = (std.buf.filled<u32>(cells * GPU_WORDS, 0), std.buf.filled<u32>(1024, 0))
+    assert surface_pack(mut s.table, 1, true, mut std.buf.slice_mut(mut alone, 0, cells * GPU_WORDS), mut std.buf.slice_mut(mut out, 0, 1024)) == PACK_DONE
+    assert out.get(PACK_REQUESTS) == 0
+    let _ = s.table.surfaces.try_pop()
+    for w in 0..cells * GPU_WORDS { if s.gpu.get(of.at.to_u64() * GPU_WORDS + w) != alone.get(w) { return false } }
+    true
+}
+
+test "a surface shows each terminal and packs only rows that changed" {
+    let s = shown_new(3, 80, 2)
+    assert group_feed(mut s.table, ["one", "two", "\x1b[31mthree\r\nx"])
+    shown_draw(mut s)
+    assert s.copied == 480
+    for i in 0..3u64 { assert shown_right(mut s, i) }
+    shown_draw(mut s)
+    assert s.copied == 0 && s.rounds == 1
+    assert group_feed(mut s.table, ["", "\x1b[2;1Hz", ""])
+    shown_draw(mut s)
+    assert s.copied == 80
+    for i in 0..3u64 { assert shown_right(mut s, i) }
+}
+
+test "rows wait for their characters while the others show" {
+    let s = shown_new(1, 40, 3)
+    assert group_feed(mut s.table, ["a\r\nb"])
+    shown_draw(mut s)
+    assert group_feed(mut s.table, ["\x1b[1;1Hb\x1b[2;1Hnew"])
+    assert surface_pack(mut s.table, 0, false, mut std.buf.slice_mut(mut s.cells, 0, 4096), mut std.buf.slice_mut(mut s.out, 0, 1024)) == PACK_DONE
+    assert s.out.get(PACK_REQUESTS) != 0
+    assert s.out.get(PACK_RANGES) == 1 && s.out.get(PACK_HEAD) == 0 && s.out.get(PACK_HEAD + 1) == 40
+}
+
+test "a terminal of another size gets other cells and the rest keep theirs" {
+    let s = shown_new(2, 10, 2)
+    assert group_feed(mut s.table, ["one", "two"])
+    shown_draw(mut s)
+    browser_resize(mut s.table.slots[0][0], 20, 3)
+    shown_draw(mut s)
+    assert s.out.get(PACK_MOVED) == 1 && s.copied == 60
+    assert shown_right(mut s, 0) && shown_right(mut s, 1)
+}
+
+test "cells of removed terminals are used again" {
+    let s = shown_new(4, 10, 2)
+    assert group_feed(mut s.table, ["one", "two", "three", "four"])
+    shown_draw(mut s)
+    for round in 0..20u64 {
+        shown_set(mut s, round % 3, NO_SPOT)
+        shown_draw(mut s)
+        shown_set(mut s, round % 3, (round % 3).to_u32())
+        shown_draw(mut s)
+        assert s.table.surfaces[0][0].end <= 160
+        for i in 0..4u64 { assert shown_right(mut s, i) }
+    }
+}
+
+test "a cursor that moves packs the row it left and the row it is in" {
+    let s = shown_new(1, 40, 3)
+    surface_set(mut s.table.surfaces[0][0], 0, Spot { index: 0, serial: 0, cols: 0, rows: 0, at: 0, key_at: 0, font: 1, cursor: true, width: 8.0 })
+    assert group_feed(mut s.table, ["a\r\nb\r\nc"])
+    shown_draw(mut s)
+    assert shown_right(mut s, 0)
+    let block = (2 * 40 + 1) * GPU_WORDS
+    assert s.gpu.get(block + 2) & 0xFF_FFFF == default_color(s.table.slots[0][0].t, true)
+    assert group_feed(mut s.table, ["\x1b[1;1H"])
+    shown_draw(mut s)
+    assert shown_right(mut s, 0)
+    assert s.gpu.get(block + 2) & 0xFF_FFFF == default_color(s.table.slots[0][0].t, false)
+    assert group_feed(mut s.table, ["\x1b]12;#010203\x07"])
+    shown_draw(mut s)
+    assert shown_right(mut s, 0)
+    assert s.gpu.get(2) & 0xFF_FFFF == 0x030201 || s.gpu.get(2) & 0xFF_FFFF == 0x010203
+    assert group_feed(mut s.table, ["\x1b[?25l"])
+    shown_draw(mut s)
+    assert shown_right(mut s, 0)
+    assert s.gpu.get(2) & 0xFF_FFFF == default_color(s.table.slots[0][0].t, false)
+}
+
+test "a row that waits for a character is packed again when the cursor is back" {
+    let s = shown_new(1, 10, 2)
+    surface_set(mut s.table.surfaces[0][0], 0, Spot { index: 0, serial: 0, cols: 0, rows: 0, at: 0, key_at: 0, font: 1, cursor: true, width: 8.0 })
+    assert group_feed(mut s.table, ["\r\nA\x1b[4;58;5;1mB\x1b[2;2H"])
+    shown_draw(mut s)
+    assert group_feed(mut s.table, ["\x1b[H"])
+    assert surface_pack(mut s.table, 0, false, mut std.buf.slice_mut(mut s.cells, 0, 4096), mut std.buf.slice_mut(mut s.out, 0, 1024)) == PACK_DONE
+    assert s.out.get(PACK_REQUESTS) != 0
+    assert group_feed(mut s.table, ["\x1b[2;2H"])
+    shown_draw(mut s)
+    assert shown_right(mut s, 0)
+    // Later copies may include the cells of rows that did not change.
+    for i in 0..20 * GPU_WORDS { assert s.cells.get(i) == s.gpu.get(i) }
+}
+
+test "a spot packs everything again for another terminal or font, and nothing when it gets the same" {
+    let s = shown_new(2, 10, 2)
+    assert group_feed(mut s.table, ["one", "two"])
+    shown_draw(mut s)
+    shown_set(mut s, 0, 0)
+    shown_draw(mut s)
+    assert s.copied == 0
+    shown_set(mut s, 0, 1)
+    shown_draw(mut s)
+    assert s.copied == 20 && shown_right(mut s, 0)
+    surface_set(mut s.table.surfaces[0][0], 0, Spot { index: 1, serial: 0, cols: 0, rows: 0, at: 0, key_at: 0, font: 2, cursor: false, width: 8.0 })
+    shown_draw(mut s)
+    assert s.copied == 20 && s.drawn == 8 && shown_right(mut s, 0)
+}
+
+test "a picture without room tells how much it needs" {
+    let s = shown_new(2, 10, 2)
+    assert surface_pack(mut s.table, 0, true, mut std.buf.slice_mut(mut s.cells, 0, 8), mut std.buf.slice_mut(mut s.out, 0, PACK_HEAD)) == PACK_ROOM
+    assert s.out.get(PACK_CELLS) == 40 && s.out.get(PACK_ROWS) == 4
+}
+
+test "a terminal that was freed ends the picture" {
+    let s = shown_new(2, 10, 2)
+    s.table.slots[1] = []
+    assert surface_pack(mut s.table, 0, true, mut std.buf.slice_mut(mut s.cells, 0, 4096), mut std.buf.slice_mut(mut s.out, 0, 1024)) == PACK_GONE
+}
+
+test "a terminal that got the slot of a freed one does not show in its place" {
+    let s = shown_new(2, 10, 2)
+    assert group_feed(mut s.table, ["one", "two"])
+    shown_draw(mut s)
+    s.table.slots[1] = [browser_new(12, 2, 100, NO_COLOR, NO_COLOR, NO_COLOR, [], b"test")]
+    s.table.slots[1][0].serial = table_serial(mut s.table)
+    assert surface_pack(mut s.table, 0, false, mut std.buf.slice_mut(mut s.cells, 0, 4096), mut std.buf.slice_mut(mut s.out, 0, 1024)) == PACK_GONE
+}
+
+test "answers belong to the surface that asked, also after another one did" {
+    let s = shown_new(2, 4, 1)
+    assert group_feed(mut s.table, ["", "\u{2588}"])
+    shown_draw(mut s)
+    s.table.surfaces.push([surface_new()])
+    surface_set(mut s.table.surfaces[1][0], 0, Spot { index: 1, serial: 0, cols: 0, rows: 0, at: 0, key_at: 0, font: 2, cursor: false, width: 8.0 })
+    assert group_feed(mut s.table, ["\u{2580}", ""])
+    for number in 0..2u64 {
+        assert surface_pack(mut s.table, number, number == 1, mut std.buf.slice_mut(mut s.cells, 0, 4096), mut std.buf.slice_mut(mut s.out, 0, 1024)) == PACK_DONE
+        assert s.out.get(PACK_REQUESTS) != 0
+    }
+    surface_answer(mut s.table, 0, 0, ANSWER_DRAWN, Tile { place: 0x2580, paint: 0 })
+    surface_answer(mut s.table, 1, 0, ANSWER_DRAWN, Tile { place: 0x2588, paint: 0 })
+    for number in 0..2u64 {
+        assert surface_pack(mut s.table, number, number == 1, mut std.buf.slice_mut(mut s.cells, 0, 4096), mut std.buf.slice_mut(mut s.out, 0, 1024)) == PACK_DONE
+        assert s.out.get(PACK_REQUESTS) == 0
+        assert s.cells.get(0) == (if number == 0 { 0x2580 } else { 0x2588 })
+    }
+    // What was asked before all tiles were forgotten is asked again.
+    assert group_feed(mut s.table, ["\r\u{2584}", ""])
+    let _ = surface_pack(mut s.table, 0, false, mut std.buf.slice_mut(mut s.cells, 0, 4096), mut std.buf.slice_mut(mut s.out, 0, 1024))
+    tiles_clear(mut s.table.tiles)
+    surface_answer(mut s.table, 0, 0, ANSWER_DRAWN, Tile { place: 1, paint: 0 })
+    assert s.table.tiles.known.len() == 0
+}
+
+test "more looks than there is room for still give every row its own" {
+    looks_without_room(150)
+    looks_without_room(0)
+}
+
+priv fn looks_without_room(room: u64) {
+    let s = shown_new(1, 100, 8)
+    assert group_feed(mut s.table, ["x"])
+    shown_draw(mut s)
+    // As after many pictures with other colors.
+    while s.table.tiles.looks.len() < LOOK_LIMIT - room { s.table.tiles.looks.push(s.table.tiles.looks.get(0)); s.table.tiles.blocks.push(0) }
+    let text = "\x1b[H\x1b[4m"
+    for i in 0..800u64 { text.push("\x1b[58;2;1;${i / 200};${i % 200}mx") }
+    assert group_feed(mut s.table, [text.clone()])
+    let (voids, rounds) = (0u64, 0u64)
+    while rounds < 50 {
+        rounds += 1
+        assert surface_pack(mut s.table, 0, false, mut std.buf.slice_mut(mut s.cells, 0, 4096), mut std.buf.slice_mut(mut s.out, 0, 1024)) == PACK_DONE
+        if s.out.get(PACK_REQUESTS) == 0 { break }
+        if s.out.get(PACK_REQUESTS) == REQUESTS_FULL {
+            voids += 1
+            continue
+        }
+        let (at, request) = (0u64, 0u64)
+        while at < s.table.tiles.requests.len() {
+            // The underline color as the place tells the looks apart.
+            let line = s.table.tiles.requests.get(at + 5)
+            surface_answer(mut s.table, 0, request, if s.table.tiles.requests.get(at) == ASK_GREY { 0x808080 } else { ANSWER_DRAWN }, Tile { place: line.to_u64(), paint: 0 })
+            at += REQUEST_WORDS + s.table.tiles.requests.get(at + 8).to_u64()
+            request += 1
+        }
+    }
+    assert voids != 0 && rounds < 50
+    for i in 0..800u64 { assert s.cells.get(i * GPU_WORDS) == (0x10000 | ((i / 200) << 8) | (i % 200)).to_u32() }
+}
+
+test "a surface blinks as long as one of its rows has blinking text" {
+    let s = shown_new(2, 10, 2)
+    assert group_feed(mut s.table, ["\x1b[5mone", "two"])
+    shown_draw(mut s)
+    assert s.out.get(PACK_BLINKS) == 1
+    assert group_feed(mut s.table, ["", "x"])
+    shown_draw(mut s)
+    assert s.out.get(PACK_BLINKS) == 1 && s.copied == 10
+    assert group_feed(mut s.table, ["\x1b[m\x1b[2J", ""])
+    shown_draw(mut s)
+    assert s.out.get(PACK_BLINKS) == 0
+}
+
+/// The colors of the character and of the background of cell `x` in the first row, with the cursor there.
+priv fn cursor_colors(text: str, x: u64) -> (u32, u32) {
+    let s = shown_new(1, 10, 2)
+    surface_set(mut s.table.surfaces[0][0], 0, Spot { index: 0, serial: 0, cols: 0, rows: 0, at: 0, key_at: 0, font: 1, cursor: true, width: 8.0 })
+    assert group_feed(mut s.table, [text.clone()])
+    shown_draw(mut s)
+    let at = x * GPU_WORDS
+    (s.gpu.get(at + 3) & 0xFF_FFFF, s.gpu.get(at + 2) & 0xFF_FFFF)
+}
+
+test "the character under the cursor differs from the block" {
+    let s = shown_new(1, 10, 2)
+    let (text, background) = (default_color(s.table.slots[0][0].t, true), default_color(s.table.slots[0][0].t, false))
+    let plain = cursor_colors("A\r", 0)
+    assert plain.0 == background && plain.1 == text
+    let inverse = cursor_colors("\x1b[7mA\r", 0)
+    assert inverse.0 == text && inverse.1 == background
+    // On the second half of a wide character the block covers all of it.
+    let wide = cursor_colors("\u{4E00}\x1b[1;2H", 0)
+    assert wide.0 == background && wide.1 == text
+}
+
+test "a character with a colored underline is drawn in the color for the cursor" {
+    let s = shown_new(1, 10, 2)
+    surface_set(mut s.table.surfaces[0][0], 0, Spot { index: 0, serial: 0, cols: 0, rows: 0, at: 0, key_at: 0, font: 1, cursor: true, width: 8.0 })
+    assert group_feed(mut s.table, ["\x1b[4;58;5;1mA\r"])
+    let _ = surface_pack(mut s.table, 0, false, mut std.buf.slice_mut(mut s.cells, 0, 4096), mut std.buf.slice_mut(mut s.out, 0, 1024))
+    assert s.table.tiles.requests.get(0) == DRAW_COLOR
+    assert s.table.tiles.requests.get(4) == default_color(s.table.slots[0][0].t, false)
+}

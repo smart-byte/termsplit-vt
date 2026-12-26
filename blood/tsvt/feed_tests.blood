@@ -1,0 +1,185 @@
+/// Tests of `Terminal.write` and the events it queues: bells, titles, directories, resets, prompt
+/// marks and progress, and how characters split over writes are printed.
+namespace tsvt
+
+test "BEL queues a Bell event" {
+    let t = test_terminal(5, 2, "\x07")
+    assert t.next_event() is .Some(.Bell)
+}
+
+test "events come out in the order they were queued" {
+    let t = test_terminal(5, 2, "\x07\x1b]2;x\x07")
+    assert t.next_event() is .Some(.Bell)
+    assert t.next_event() is .Some(.TitleChanged(_))
+    assert t.next_event() is .None
+}
+
+test "an OSC 2 title change queues TitleChanged and sets the title" {
+    let t = test_terminal(5, 2, "\x1b]2;x\x07")
+    assert t.next_event() is .Some(.TitleChanged(_))
+    assert std.text.from_utf8_lossy(t.title()) == "x"
+}
+
+test "each title and each directory of one write comes out in its own event" {
+    let t = test_terminal(5, 2, "\x1b]2;one\x07\x1b[22;2t\x1b]0;two\x07\x1b[23;2t\x1b]7;file:///a\x07\x1b]7;file:///b\x07")
+    let seen: Vec<str> = []
+    while t.next_event() is .Some(e) {
+        match e {
+            .TitleChanged(text) | .DirectoryChanged(text) => seen.push(std.text.from_utf8_lossy(text.view_of()))
+            _ => {}
+        }
+    }
+    assert "${seen}" == "[one, two, one, file:///a, file:///b]"
+}
+
+test "OSC 7 sets the working directory to the URI it was given" {
+    let t = test_terminal(5, 2, "\x1b]7;file:///tmp/project\x07")
+    assert std.text.from_utf8_lossy(t.working_directory()) == "file:///tmp/project"
+}
+
+test "OSC 7 queues a DirectoryChanged event" {
+    let t = test_terminal(5, 2, "\x1b]7;file:///tmp\x07")
+    assert t.next_event() is .Some(.DirectoryChanged(_))
+}
+
+test "RIS queues a Reset event" {
+    let t = test_terminal(5, 2, "\x1bc")
+    assert t.next_event() is .Some(.Reset)
+}
+
+test "OSC 9;4 queues a Progress event with its state and value" {
+    let t = test_terminal(5, 2, "\x1b]9;4;1;50\x07")
+    if t.next_event() is .Some(.Progress { state, value }) {
+        assert state == 1
+        assert value == .Some(50)
+    } else {
+        assert false
+    }
+}
+
+test "OSC 133 A queues a prompt start with the number of its row" {
+    let t = test_terminal(5, 2, "ab\r\n\x1b]133;A\x07")
+    if t.next_event() is .Some(.Prompt(p)) {
+        assert p.mark == PromptMark.PromptStart
+        assert p.row == 1
+        assert !p.alternate
+    } else {
+        assert false
+    }
+}
+
+test "the end of a command tells its exit code and what the shell says went wrong" {
+    let t = test_terminal(5, 2, "\x1b]133;D;130;err=CANCEL\x07")
+    if t.next_event() is .Some(.Prompt(p)) {
+        assert p.mark == PromptMark.CommandEnd
+        assert p.exit_code == .Some(130)
+        assert p.error is .Some(text) && text.view_of() == b"CANCEL"
+    } else {
+        assert false
+    }
+}
+
+test "the cursor is at a prompt from its mark until the command runs" {
+    let t = test_terminal(9, 4, "out\r\n")
+    assert !t.cursor_at_prompt()
+    test_feed(mut t, "\x1b]133;A\x07> \x1b]133;B\x07ls")
+    assert t.cursor_at_prompt()
+    // A second row of the command has the mark of a continued prompt.
+    test_feed(mut t, " \\\r\n-a")
+    assert t.cursor_at_prompt()
+    test_feed(mut t, "\x1b[?1049h")
+    assert !t.cursor_at_prompt()
+    test_feed(mut t, "\x1b[?1049l")
+    assert t.cursor_at_prompt()
+    test_feed(mut t, "\r\n\x1b]133;C\x07total 0")
+    assert !t.cursor_at_prompt()
+}
+
+test "a prompt says how the shell wants to hear of a click" {
+    let cases: Vec<(str, PromptClick)> = [
+        ("", .Off), (";click_events=0", .Off), (";cl=x", .Off),
+        (";click_events=1", .Events(.Absolute)), (";click_events=2", .Events(.Relative)),
+        (";cl=line", .Keys(.Line)), (";cl=m", .Keys(.Multiple)),
+        (";cl=line;click_events=1", .Events(.Absolute)), (";click_events=0;cl=w", .Keys(.SmartVertical)),
+    ]
+    for (options, wanted) in cases {
+        let t = test_terminal(9, 4, "\x1b]133;A${options}\x07")
+        assert t.prompt_click() == wanted
+    }
+}
+
+test "write takes all input when the event queue has room" {
+    let t = Terminal.new(Config { cols: 5, rows: 2 })
+    assert t.write(b"abc") == 3
+    assert test_screen(t) == "abc"
+}
+
+test "a UTF-8 character split over two writes is printed once" {
+    let t = Terminal.new(Config { cols: 5, rows: 2 })
+    let _ = t.write(b"\xe7")
+    let _ = t.write(b"\x95\x8c")
+    assert test_screen(t) == "界"
+    assert t.cursor().x == 2
+}
+
+test "an invalid UTF-8 byte is printed as the replacement character" {
+    let t = Terminal.new(Config { cols: 5, rows: 2 })
+    let _ = t.write(b"\xff")
+    assert test_screen(t) == "�"
+}
+
+test "a tab moves the cursor to the next tab stop" {
+    let t = test_terminal(20, 2, "a\tb")
+    assert test_screen(t) == "a       b"
+}
+
+test "ESC inside a CSI cancels it and starts a new sequence" {
+    let t = test_terminal(5, 2, "\x1b[1\x1b[2Hx")
+    assert test_screen(t) == "\nx"
+}
+
+test "SUB inside a CSI cancels it and the text after it is printed" {
+    let t = test_terminal(5, 2, "\x1b[1\x18X")
+    assert test_screen(t) == "X"
+}
+
+test "rows that only grow need no cells, and only as many bytes as there are rows" {
+    let t = test_terminal(80, 48, "one\r\ntwo\x1b]11;#102030\x07\x1b[3;5Hthree")
+    assert t.screen.cells.len() == 0
+    assert t.screen.history.page.text.len() <= 80 * 4
+    assert test_row(t, 1) == "two"
+    assert test_row(t, 2) == "    three"
+    test_feed(mut t, "\x1b[4;1H\x1b[1mbold")
+    assert t.screen.cells.len() == 0
+    assert test_row(t, 0) == "one"
+    assert test_row(t, 3) == "bold"
+    test_feed(mut t, "\x1b[4;1HB")
+    assert t.screen.cells.len() == 80 * 4 + CELLS_SLACK
+    assert test_row(t, 3) == "Bold"
+}
+
+test "a screen without cells scrolls, erases and fills" {
+    let t = test_terminal(16, 4, "a\r\nb\r\nc\r\nd\r\ne")
+    assert test_screen(t) == "b\nc\nd\ne"
+    test_feed(mut t, "\x1b[2J\x1b[H\r\n\r\n\r\n\r\nx")
+    assert t.screen.cells.len() == 0
+    assert test_row(t, t.scrollback_rows() + 3) == "x"
+    test_feed(mut t, "\x1b[44m\n")
+    assert t.screen.cells.len() == 16 * 4 + CELLS_SLACK
+    test_feed(mut t, "\x1b[0m\x1b[2;1Hy\x1b[2X")
+    assert test_row(t, t.scrollback_rows() + 1) == "y"
+}
+
+test "a terminal without events stays silent" {
+    let t = Terminal.new(Config { cols: 10, rows: 2, events: false })
+    test_feed(mut t, "\x07\x1b]2;name\x07\x1b]11;#102030\x07")
+    assert t.next_event() is .None
+    assert std.text.from_utf8_lossy(t.title()) == "name"
+}
+
+test "ED 22 keeps a character with a mark that is the first one of all" {
+    let t = test_terminal(4, 2, "e\u{301}\x1b[22J")
+    assert t.scrollback_rows() == 1
+    assert test_row(t, 0) == "e\u{301}"
+    assert test_screen(t) == ""
+}

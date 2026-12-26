@@ -1,0 +1,49 @@
+/// Translated from Ghostty terminal/c/color.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "c/color: color: parse_x11 valid" {
+    assert render_parse_is("white", 255, 255, 255)
+    assert render_parse_is("medium spring green", 0, 250, 154)
+    assert render_parse_is("ForestGreen", 34, 139, 34)
+    assert render_parse_is("FoReStGReen", 34, 139, 34)
+    assert render_parse_is(" Forest Green ", 34, 139, 34)
+    assert render_parse_is("\tblack\t", 0, 0, 0)
+}
+
+/// `color_parse` reads hex as well as X11 names; the X11 parser of the original rejects hex.
+test "c/color: color: parse_x11 invalid" {
+    assert render_parse_none("nosuchcolor")
+    assert render_parse_none("")
+    assert render_parse_none("   ")
+    assert render_parse_is("#ffffff", 255, 255, 255)
+}
+
+test "c/color: color: parse valid" {
+    assert render_parse_is("black", 0, 0, 0)
+    assert render_parse_is("#AABBCC", 170, 187, 204)
+    assert render_parse_is("0A0B0C", 10, 11, 12)
+    assert render_parse_is("FFF", 255, 255, 255)
+    assert render_parse_is("#345", 51, 68, 85)
+    assert render_parse_is("rgb:1/2/3", 17, 34, 51)
+    assert render_parse_is("  black ", 0, 0, 0)
+    assert render_parse_is(" #AABBCC   ", 170, 187, 204)
+}
+
+test "c/color: color: parse invalid" {
+    assert render_parse_none("")
+    assert render_parse_none("notacolor")
+    assert render_parse_none("#12345")
+}
+
+test "c/color: color: palette_default" {
+    let p = tsvt.color_default_palette()
+    for i in 0..256 {
+        let got: u64 = (p[i].r.to_u64() << 16) | (p[i].g.to_u64() << 8) | p[i].b.to_u64()
+        assert got == render_default_rgb(i)
+    }
+    assert p[0].r == 0x1D && p[0].g == 0x1F && p[0].b == 0x21
+    assert p[16].r == 0 && p[16].g == 0 && p[16].b == 0
+    assert p[231].r == 255 && p[231].g == 255 && p[231].b == 255
+    assert p[232].r == 8 && p[232].g == 8 && p[232].b == 8
+    assert p[255].r == 238 && p[255].g == 238 && p[255].b == 238
+}

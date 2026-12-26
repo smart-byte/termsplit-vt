@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title data-text="pageTitle">Licenses and source of the Doom demo</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/src/look.css" />
+    <style>
+      main {
+        max-width: 960px;
+        margin: 0 auto;
+        padding: 40px 24px 64px;
+        font-size: 16px;
+        line-height: 1.55;
+        overflow-wrap: break-word;
+      }
+      h1 {
+        margin: 0 0 12px;
+        font-size: clamp(20px, 11vw, 34px);
+        font-weight: 565;
+        letter-spacing: -0.035em;
+        line-height: 1.1;
+      }
+      ul {
+        padding-left: 1.2em;
+      }
+      #pages {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px 20px;
+      }
+      #licenses {
+        margin: 24px 0 0;
+        padding: 20px;
+        border: 1px solid var(--line);
+        background: var(--surface);
+        color: var(--muted);
+        font-size: 14px;
+      }
+      #licenses h2,
+      #licenses h3,
+      #licenses h4,
+      #licenses h5,
+      #licenses h6 {
+        margin: 1.6em 0 0.4em;
+        color: var(--paper);
+        line-height: 1.25;
+      }
+      #licenses h2 {
+        font-size: 22px;
+      }
+      #licenses h3 {
+        font-size: 18px;
+      }
+      #licenses h4,
+      #licenses h5,
+      #licenses h6 {
+        font-size: 15px;
+      }
+      #licenses p,
+      #licenses ul,
+      #licenses ol {
+        margin: 0.6em 0;
+      }
+      #licenses code,
+      #licenses pre {
+        font-family: var(--mono);
+        font-size: 12.5px;
+      }
+      #licenses code {
+        padding: 1px 4px;
+        background: #ffffff12;
+      }
+      #licenses pre {
+        margin: 0.8em 0;
+        padding: 12px 14px;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        overflow-x: auto;
+        background: var(--ground);
+        line-height: 1.5;
+      }
+      #licenses pre code {
+        padding: 0;
+        background: none;
+      }
+      /* Wide tables keep their columns and scroll sideways on a phone. */
+      #licenses .table {
+        max-width: 100%;
+        margin: 1em 0;
+        overflow-x: auto;
+        border: 1px solid var(--line);
+      }
+      #licenses table {
+        width: 100%;
+        min-width: 640px;
+        border-collapse: collapse;
+        font-size: 13px;
+        line-height: 1.45;
+      }
+      #licenses th,
+      #licenses td {
+        padding: 8px 10px;
+        border-bottom: 1px solid var(--line);
+        text-align: left;
+        vertical-align: top;
+      }
+      #licenses th {
+        color: var(--paper);
+      }
+      #licenses a {
+        overflow-wrap: anywhere;
+      }
+      /* On a phone every row of a table is a card with the names of its columns in front. */
+      @media (max-width: 640px) {
+        #licenses .table {
+          overflow: visible;
+          border: 0;
+        }
+        #licenses table,
+        #licenses tbody {
+          display: block;
+          min-width: 0;
+        }
+        #licenses thead {
+          display: none;
+        }
+        #licenses tr {
+          display: block;
+          margin: 0 0 12px;
+          border: 1px solid var(--line);
+        }
+        #licenses td {
+          display: block;
+          border-bottom: 1px solid var(--line);
+        }
+        #licenses td:last-child {
+          border-bottom: 0;
+        }
+        #licenses td::before {
+          display: block;
+          margin-bottom: 2px;
+          color: var(--paper);
+          content: attr(data-label);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1 data-text="heading">Licenses and source</h1>
+      <p id="pages">
+        <a href="index.html" data-text="wall">Doom on 64,000 terminals</a>
+        <a id="language"></a>
+      </p>
+      <noscript>
+        <p>
+          <a href="LICENSES.md">LICENSES.md</a> lists each part of the demo and its license. The
+          source is in <a href="sources.tar.xz">sources.tar.xz</a>,
+          <a href="linux-source.tar.xz">linux-source.tar.xz</a>,
+          <a href="musl-source.tar.xz">musl-source.tar.xz</a>,
+          <a href="ports-source.tar.xz">ports-source.tar.xz</a> and
+          <a href="doomgeneric-source.tar.xz">doomgeneric-source.tar.xz</a>.
+        </p>
+      </noscript>
+      <p data-html="intro"></p>
+      <ul>
+        <li data-html="archiveSources"></li>
+        <li data-html="archiveKernel"></li>
+        <li data-html="archiveMusl"></li>
+        <li data-html="archivePorts"></li>
+        <li data-html="archiveDoom"></li>
+      </ul>
+      <p data-html="gameData"></p>
+      <p data-html="trademark"></p>
+      <p data-html="font"></p>
+      <p data-html="below"></p>
+      <div id="licenses" role="region" data-label="licensesFile"></div>
+    </main>
+    <script type="module" src="/src/licenses.ts"></script>
+  </body>
+</html>

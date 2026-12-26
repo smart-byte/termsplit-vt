@@ -1,0 +1,195 @@
+/// Mode numbers and what switching a mode does beyond setting its bit.
+namespace tsvt
+
+/// The `MODE_*` bit of an ANSI or DEC private mode number, zero when unknown.
+pub fn mode_from_number(number: u16, ansi: bool) -> u64 {
+    if ansi {
+        return match number {
+            2 => MODE_KEYBOARD_LOCK
+            4 => MODE_INSERT
+            12 => MODE_SEND_RECEIVE
+            20 => MODE_LINEFEED
+            _ => 0
+        }
+    }
+    match number {
+        1 => MODE_CURSOR_KEYS
+        3 => MODE_132_COLUMNS
+        4 => MODE_SLOW_SCROLL
+        5 => MODE_REVERSE_COLORS
+        6 => MODE_ORIGIN
+        7 => MODE_WRAPAROUND
+        8 => MODE_AUTOREPEAT
+        9 => MODE_MOUSE_X10
+        12 => MODE_CURSOR_BLINK
+        25 => MODE_CURSOR_VISIBLE
+        40 => MODE_ALLOW_132_COLUMNS
+        45 => MODE_REVERSE_WRAP
+        47 => MODE_ALT_SCREEN
+        66 => MODE_KEYPAD
+        67 => MODE_BACKARROW
+        69 => MODE_SIDE_MARGINS
+        1000 => MODE_MOUSE_NORMAL
+        1002 => MODE_MOUSE_BUTTON
+        1003 => MODE_MOUSE_ANY
+        1004 => MODE_FOCUS
+        1005 => MODE_MOUSE_UTF8
+        1006 => MODE_MOUSE_SGR
+        1007 => MODE_ALTERNATE_SCROLL
+        1015 => MODE_MOUSE_URXVT
+        1016 => MODE_MOUSE_PIXELS
+        1035 => MODE_IGNORE_NUM_LOCK
+        1036 => MODE_ALT_ESCAPE
+        1039 => MODE_ALT_SENDS_ESCAPE
+        1045 => MODE_REVERSE_WRAP_EXTENDED
+        1047 => MODE_ALT_CLEAR
+        1048 => MODE_SAVE_CURSOR
+        1049 => MODE_ALT_SAVE
+        2004 => MODE_BRACKETED_PASTE
+        2026 => MODE_SYNC
+        2027 => MODE_CLUSTERS
+        2031 => MODE_REPORT_COLOR_SCHEME
+        2033 => MODE_REPORT_VISIBILITY
+        2048 => MODE_REPORT_SIZE
+        5522 => MODE_PASTE_EVENTS
+        _ => 0
+    }
+}
+
+/// Modes whose bit is all there is to them.
+priv const MODE_PLAIN: u64 = MODE_KEYBOARD_LOCK
+    | MODE_SEND_RECEIVE
+    | MODE_LINEFEED
+    | MODE_CURSOR_KEYS
+    | MODE_SLOW_SCROLL
+    | MODE_AUTOREPEAT
+    | MODE_CURSOR_BLINK
+    | MODE_CURSOR_VISIBLE
+    | MODE_ALLOW_132_COLUMNS
+    | MODE_REVERSE_WRAP
+    | MODE_KEYPAD
+    | MODE_BACKARROW
+    | MODE_FOCUS
+    | MODE_ALTERNATE_SCROLL
+    | MODE_IGNORE_NUM_LOCK
+    | MODE_ALT_ESCAPE
+    | MODE_ALT_SENDS_ESCAPE
+    | MODE_REVERSE_WRAP_EXTENDED
+    | MODE_BRACKETED_PASTE
+    | MODE_SYNC
+    | MODE_CLUSTERS
+    | MODE_REPORT_COLOR_SCHEME
+    | MODE_PASTE_EVENTS
+
+/// Modes `CSI ? s` and `CSI ? r` cover when they name none.
+priv const MODE_SAVED_BY_DEFAULT: u64 = 0x7FF_FFFF_FFFF
+    & ~(MODE_KEYBOARD_LOCK
+        | MODE_INSERT
+        | MODE_SEND_RECEIVE
+        | MODE_LINEFEED
+        | MODE_132_COLUMNS
+        | MODE_ORIGIN
+        | MODE_ALT_SCREEN
+        | MODE_ALT_CLEAR
+        | MODE_SAVE_CURSOR
+        | MODE_ALT_SAVE)
+
+/// Whether a mode is on. Accepts one or more `MODE_*` bits and requires all of them.
+pub fn Terminal.has_mode(t: Terminal, mode: u64) -> bool { t.modes & mode == mode }
+
+@overflow(wrap)
+priv fn mode_set(mut t: Terminal, mode: u64, on: bool) {
+    t.modes = if on { t.modes | mode } else { t.modes & ~mode }
+    if mode & MODE_PLAIN != 0 { return }
+    match mode {
+        MODE_INSERT => print_flag(mut t, PRINT_INSERT, on)
+        MODE_REVERSE_COLORS => t.epoch += 1
+        MODE_WRAPAROUND => print_flag(mut t, PRINT_NO_WRAP, !on)
+        MODE_ORIGIN => cursor_goto(mut t, 1, 1)
+        MODE_SIDE_MARGINS => {
+            if on { return }
+            t.left = 0
+            t.right = t.cols - 1
+            print_flag(mut t, PRINT_MARGINS, false)
+        }
+        MODE_ALT_SCREEN | MODE_ALT_CLEAR | MODE_ALT_SAVE => screen_mode(mut t, mode, on)
+        MODE_SAVE_CURSOR => if on { cursor_save(mut t) } else { cursor_restore(mut t) }
+        MODE_132_COLUMNS => columns_132(mut t, on)
+        MODE_REPORT_VISIBILITY => if on { report_status(mut t, 998, true, 0) }
+        MODE_REPORT_SIZE => if on { report_size_change(mut t) }
+        MODE_MOUSE_X10 => t.mouse_events = if on { .X10 } else { .None }
+        MODE_MOUSE_NORMAL => t.mouse_events = if on { .Normal } else { .None }
+        MODE_MOUSE_BUTTON => t.mouse_events = if on { .Button } else { .None }
+        MODE_MOUSE_ANY => t.mouse_events = if on { .Any } else { .None }
+        MODE_MOUSE_UTF8 => t.mouse_format = if on { .Utf8 } else { .X10 }
+        MODE_MOUSE_SGR => t.mouse_format = if on { .Sgr } else { .X10 }
+        MODE_MOUSE_URXVT => t.mouse_format = if on { .Urxvt } else { .X10 }
+        MODE_MOUSE_PIXELS => t.mouse_format = if on { .SgrPixels } else { .X10 }
+        _ => {}
+    }
+}
+
+priv const MODES_MOUSE_EVENTS: u64 = MODE_MOUSE_X10 | MODE_MOUSE_NORMAL | MODE_MOUSE_BUTTON | MODE_MOUSE_ANY
+priv const MODES_MOUSE_FORMAT: u64 = MODE_MOUSE_UTF8 | MODE_MOUSE_SGR | MODE_MOUSE_URXVT | MODE_MOUSE_PIXELS
+
+/// Number of the mode that asks for these reports, zero for none.
+priv fn mouse_events_number(events: MouseEventMode) -> u16 {
+    match events {
+        .None => 0
+        .X10 => 9
+        .Normal => 1000
+        .Button => 1002
+        .Any => 1003
+    }
+}
+
+/// Number of the mode that asks for this format, zero for the one without a mode.
+priv fn mouse_format_number(format: MouseFormat) -> u16 {
+    match format {
+        .X10 => 0
+        .Utf8 => 1005
+        .Sgr => 1006
+        .Urxvt => 1015
+        .SgrPixels => 1016
+    }
+}
+
+/// XTSAVE and XTRESTORE of the modes in `mask`. Several mouse modes can be on, and the one that was
+/// switched last counts.
+priv fn modes_save(mut t: Terminal, mask: u64) {
+    t.saved_modes = (t.saved_modes & ~mask) | (t.modes & mask)
+    if mask & MODES_MOUSE_EVENTS != 0 { t.saved_events = t.mouse_events }
+    if mask & MODES_MOUSE_FORMAT != 0 { t.saved_format = t.mouse_format }
+}
+
+@overflow(wrap)
+priv fn modes_restore(mut t: Terminal, mask: u64) {
+    // A mouse mode that goes off ends the reports, also those that another one asked for.
+    for on in [false, true] {
+        let rest = mask & (if on { t.saved_modes } else { ~t.saved_modes })
+        // Mode 3 needs this one.
+        if on { t.modes |= rest & MODE_ALLOW_132_COLUMNS }
+        while rest != 0 {
+            let mode = rest & (0 - rest)
+            rest ^= mode
+            mode_set(mut t, mode, on)
+        }
+    }
+    let events = mode_from_number(mouse_events_number(t.saved_events), false)
+    if mask & MODES_MOUSE_EVENTS != 0 && events & ~mask == 0 { t.mouse_events = t.saved_events }
+    let format = mode_from_number(mouse_format_number(t.saved_format), false)
+    if mask & MODES_MOUSE_FORMAT != 0 && format & ~mask == 0 { t.mouse_format = t.saved_format }
+}
+
+/// DECCOLM. Ignored unless mode 40 allows it. The embedder decides about the size; the rest of what the
+/// sequence does happens either way.
+priv fn columns_132(mut t: Terminal, on: bool) {
+    if t.modes & MODE_ALLOW_132_COLUMNS == 0 {
+        t.modes &= ~MODE_132_COLUMNS
+        return
+    }
+    margins_reset(mut t)
+    screen_clear(mut t, false)
+    cursor_goto(mut t, 1, 1)
+    event_push(mut t, .ResizeRequest { cols: if on { 132 } else { 80 }, rows: 0 })
+}

@@ -1,0 +1,217 @@
+/// Tests of the scrollback: rows that leave the top of the primary screen.
+namespace tsvt
+
+priv fn hist_row(t: Terminal, index: u64) -> Row {
+    let row = Row.new()
+    let _ = t.read_row(index, mut row)
+    row
+}
+
+/// The hyperlink target of the first cell of scrollback row `index`, or empty.
+priv fn hist_uri(t: Terminal, index: u64) -> str {
+    let row = hist_row(t, index)
+    let style = t.row_style(row, 0)
+    if t.link(style.link) is .Some(link) { std.text.from_utf8_lossy(link.uri.view_of()) } else { "" }
+}
+
+test "a row that scrolls off the top of the screen is kept as scrollback" {
+    let t = test_terminal(5, 2, "a\r\nb\r\nc")
+    assert t.scrollback_rows() == 1
+    assert test_row(t, 0) == "a"
+    assert test_screen(t) == "b\nc"
+}
+
+test "a terminal without settings has 80 columns, 24 rows and 10,000 rows of scrollback" {
+    let t = Terminal.new(Config {})
+    assert "${t.cols()} ${t.rows()}" == "80 24"
+    for _ in 0..10_100 { test_feed(mut t, "\n") }
+    assert t.scrollback_rows() == 10_000
+}
+
+test "scrollback keeps only the newest scrollback_rows rows" {
+    let t = Terminal.new(Config { cols: 5, rows: 2, scrollback_rows: 2 })
+    test_feed(mut t, "1\r\n2\r\n3\r\n4\r\n5")
+    assert t.scrollback_rows() == 2
+    assert test_row(t, 0) == "2"
+    assert test_row(t, 1) == "3"
+    assert test_screen(t) == "4\n5"
+}
+
+test "rows dropped from the scrollback move first_row forward" {
+    let t = Terminal.new(Config { cols: 5, rows: 2, scrollback_rows: 2 })
+    test_feed(mut t, "1\r\n2\r\n3\r\n4\r\n5")
+    assert t.first_row() == 1
+}
+
+test "a zero scrollback_rows limit keeps no scrolled-off rows" {
+    let t = Terminal.new(Config { cols: 5, rows: 2, scrollback_rows: 0 })
+    test_feed(mut t, "a\r\nb\r\nc")
+    assert t.scrollback_rows() == 0
+    assert test_screen(t) == "b\nc"
+}
+
+test "an absolute row number stays the same while later text scrolls" {
+    let t = test_terminal(5, 2, "a\r\nb")
+    assert t.first_row() + t.scrollback_rows() == 0
+    test_feed(mut t, "\r\nc")
+    assert t.first_row() + t.scrollback_rows() == 1
+    assert test_row(t, t.scrollback_rows()) == "b"
+}
+
+test "a scrollback row that wrapped keeps the wrap flag" {
+    let t = test_terminal(5, 2, "abcdefgh\r\n")
+    let row = hist_row(t, 0)
+    assert test_row(t, 0) == "abcde"
+    assert row.flags & ROW_WRAP != 0
+    assert test_screen(t) == "fgh"
+}
+
+test "a scrollback row keeps the foreground color of its text" {
+    let t = test_terminal(5, 1, "\x1b[31mred\x1b[0m\r\nx")
+    let row = hist_row(t, 0)
+    assert t.row_style(row, 0).fg == COLOR_PALETTE | 1
+}
+
+test "a scrollback row keeps the bold attribute of its text" {
+    let t = test_terminal(5, 1, "\x1b[1mB\x1b[0m\r\nx")
+    let row = hist_row(t, 0)
+    assert t.row_style(row, 0).attrs & ATTR_BOLD != 0
+}
+
+test "a wide character in scrollback reads back as one character" {
+    let t = test_terminal(4, 1, "界ab\r\nx")
+    assert test_row(t, 0) == "界ab"
+}
+
+test "a hyperlink in scrollback keeps its target" {
+    let t = test_terminal(3, 1, "\x1b]8;;https://a.example\x1b\\x\x1b]8;;\x1b\\\r\nq")
+    assert hist_uri(t, 0) == "https://a.example"
+}
+
+test "ED 3 clears the scrollback and leaves the screen as it is" {
+    let t = test_terminal(5, 2, "a\r\nb\r\nc\x1b[3J")
+    assert t.scrollback_rows() == 0
+    assert test_screen(t) == "b\nc"
+}
+
+test "RIS clears the scrollback together with the screen" {
+    let t = test_terminal(5, 2, "a\r\nb\r\nc\x1bc")
+    assert t.scrollback_rows() == 0
+    assert test_screen(t) == ""
+}
+
+test "the alternate screen keeps no scrollback" {
+    let t = test_terminal(5, 2, "\x1b[?1049ha\r\nb\r\nc")
+    assert t.is_alternate()
+    assert t.scrollback_rows() == 0
+}
+
+test "the primary scrollback comes back after the alternate screen is left" {
+    let t = test_terminal(5, 2, "a\r\nb\r\nc\x1b[?1049h\x1b[?1049l")
+    assert t.scrollback_rows() == 1
+    assert test_row(t, 0) == "a"
+}
+
+test "rows scrolled inside a region that does not start at the top are not kept" {
+    let t = test_terminal(5, 3, "x\x1b[2;3r\x1b[3;1Ha\r\nb")
+    assert t.scrollback_rows() == 0
+    assert test_screen(t) == "x\na\nb"
+}
+
+test "scrollback_bytes keeps fewer rows than were scrolled off" {
+    let t = Terminal.new(Config { cols: 10, rows: 2, scrollback_bytes: 1 })
+    let input = std.buf.new<u8>()
+    for i in 0..300 {
+        input.push('l')
+        input.push('\r')
+        input.push('\n')
+    }
+    test_feed(mut t, std.text.from_utf8_lossy(input.view_of()))
+    assert t.scrollback_rows() < 300
+}
+
+test "a finished block of the scrollback has no spare room for styles and clusters" {
+    let t = Terminal.new(Config { cols: 3, rows: 1 })
+    // Three clusters and three colors of their own in every row.
+    for i in 0..1100u64 {
+        for j in 0..3u64 { test_feed(mut t, "\x1b[38;2;${j};${i / 256};${i % 256}me\u{301}") }
+        test_feed(mut t, "\r\n")
+    }
+    let .Some(page) = history_drop_page(mut t.screen.history) else { assert false; return }
+    assert std.buf.try_push(mut page.styles, Style {}) is .Err(_)
+    assert std.buf.try_push(mut page.clusters, 0) is .Err(_)
+}
+
+test "clear_scrollback drops the rows above the primary screen, also while the alternate one is shown" {
+    let t = test_terminal(5, 2, "a\r\nb\r\nc\r\nd")
+    assert t.scrollback_rows() == 2
+    t.clear_scrollback()
+    assert t.scrollback_rows() == 0
+    assert test_row(t, 0) == "c"
+    test_feed(mut t, "\r\ne\x1b[?1049hx")
+    t.clear_scrollback()
+    test_feed(mut t, "\x1b[?1049l")
+    assert t.scrollback_rows() == 0
+    assert test_row(t, 1) == "e"
+}
+
+/// Two cells with styles that need the table, which later rows use again.
+priv const HIST_LINKS: str = "\x1b]8;id=1;a\x07a\x1b]8;id=2;b\x07b\x1b]8;;\x07"
+
+test "rows that scroll off after a resize without autowrap keep their links" {
+    let t = test_terminal(3, 2, "\x1b[?7l$HIST_LINKS\r\n$HIST_LINKS\r\n$HIST_LINKS")
+    t.resize(4, 2)
+    test_feed(mut t, "\r\n\r\n")
+    for y in 0..3 { assert hist_uri(t, y) == "a" }
+}
+
+test "rows that scroll off after a resize that cleared the prompt keep their links" {
+    let t = test_terminal(3, 1, "\x1b]133;A;redraw=last\x07$HIST_LINKS\r\n$HIST_LINKS\r\n$$")
+    t.resize(4, 3)
+    test_feed(mut t, "\r\n\r\n\r\n")
+    for y in 0..2 { assert hist_uri(t, y) == "a" }
+}
+
+test "how much a byte limit keeps does not depend on where the output was cut" {
+    let config = Config { cols: 4, rows: 2, scrollback_rows: 16, scrollback_bytes: 1 }
+    let cut = Terminal.new(config)
+    for n in 1..52u64 {
+        test_feed(mut cut, "a\r\n")
+        let whole = Terminal.new(config)
+        test_feed(mut whole, test_repeat("a\r\n", n))
+        assert whole.scrollback_rows() == cut.scrollback_rows()
+    }
+}
+
+test "a full newest block survives a resize and a snapshot under a byte limit" {
+    let config = Config { cols: 2, rows: 1, scrollback_rows: 16, scrollback_bytes: 1 }
+    let t = Terminal.new(config)
+    for _ in 0..16u64 { test_feed(mut t, "A\r\n") }
+    let saved = std.bytes.Bytes.new()
+    t.snapshot(mut saved)
+    let copy = Terminal.new(config)
+    let .Ok(_) = copy.restore(saved.view_of()) else { assert false; return }
+    assert copy.scrollback_rows() == 16
+    for cols in [2u64, 3, 1] {
+        copy.resize(cols, 2)
+        assert copy.scrollback_rows() == 15
+        copy.resize(cols, 1)
+        assert copy.scrollback_rows() == 16
+    }
+    t.resize(2, 2)
+    assert test_screen(t) == "A"
+    assert t.scrollback_rows() == 15
+    // The next row begins a block of its own, and the full one goes.
+    test_feed(mut t, "\r\n\r\n\r\n")
+    assert t.scrollback_rows() < 15
+}
+
+test "a byte limit counts what the rows hold, however the output was cut" {
+    let config = Config { cols: 4, rows: 1, scrollback_rows: 16, scrollback_bytes: 320 }
+    let whole = Terminal.new(config)
+    test_feed(mut whole, test_repeat("aaaa\r\n", 17))
+    let cut = Terminal.new(config)
+    for _ in 0..17u64 { test_feed(mut cut, "aaaa\r\n") }
+    assert whole.scrollback_rows() == 16
+    assert cut.scrollback_rows() == 16
+}

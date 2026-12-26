@@ -1,0 +1,880 @@
+/// OSC 5522 (Kitty clipboard) command decoding, write transactions, and session grants.
+///
+/// `kclip_handle` decides everything that needs no host answer and returns the
+/// reply bytes. A completed write or a read that needs data is returned as a
+/// request; the host answers it and passes the answer to `kclip_write_finish` or
+/// `kclip_read_finish`, which produce the final reply.
+namespace tsvt
+
+priv const KCLIP_MAX_ID_BYTES: u64 = 512
+priv const KCLIP_MAX_PASSWORD_BYTES: u64 = 128
+priv const KCLIP_MAX_MIME_BYTES: u64 = 256
+priv const KCLIP_MAX_NAME_BYTES: u64 = 256
+priv const KCLIP_MAX_WRITE_MIMES: u64 = 64
+priv const KCLIP_MAX_WRITE_ALIASES: u64 = 64
+priv const KCLIP_MAX_GRANTS: u64 = 32
+priv const KCLIP_READ_CHUNK_BYTES: u64 = 4096
+priv const KCLIP_MAX_READ_MIMES: u64 = 4
+priv const KCLIP_DEFAULT_MAX_WRITE_BYTES: u64 = 67108864
+
+/// Operation named by the `type` key.
+@derive(Copy, Eq, Show)
+priv enum KclipOperation {
+    Read,
+    WriteAlias,
+    WriteData,
+    Write,
+}
+
+/// Destination after applying the OSC 5522 default: `loc=primary` selects the primary selection.
+@derive(Copy, Eq, Show)
+pub enum ClipboardLocation {
+    Standard,
+    Primary,
+}
+
+/// Decoded metadata of one command.
+priv struct KclipMetadata {
+    pub operation: KclipOperation,
+    pub location: ClipboardLocation,
+    /// Sanitized request id: at most 512 bytes of ASCII letters, digits, `-`, `_`, `+`, `.`.
+    pub id: str,
+    /// Decoded MIME type, empty when absent.
+    pub mime: str,
+    /// Decoded password, empty when absent or too long to decode.
+    pub password: str,
+    /// Decoded requestor name, empty when absent.
+    pub name: str,
+}
+
+/// Result of decoding metadata.
+priv enum KclipParsed {
+    /// Structurally invalid or an unknown operation; the command is dropped.
+    Ignored,
+    /// A recognized operation with a value that failed validation.
+    Invalid(KclipOperation),
+    Valid(KclipMetadata),
+}
+
+/// One MIME representation of clipboard data.
+pub struct ClipboardContent {
+    pub mime: str,
+    pub data: std.bytes.Bytes,
+}
+
+/// A write transaction that completed and needs the host's decision.
+pub struct ClipboardWrite {
+    pub location: ClipboardLocation,
+    pub id: str,
+    pub password: str,
+    pub name: str,
+    /// MIME mappings in first-arrival order followed by the resolved aliases. Aliases that would take
+    /// the data over 64 MiB in total are left out.
+    pub contents: Vec<ClipboardContent>,
+    /// Whether a matching session grant was consumed for this write.
+    pub granted: bool,
+    /// Whether a successful decision may be remembered as a grant.
+    pub can_remember: bool,
+    pub end: StringEnd,
+}
+
+/// A read that needs the host's data. `mimes` holds at most four requested types.
+pub struct ClipboardRead {
+    pub location: ClipboardLocation,
+    pub id: str,
+    pub password: str,
+    pub name: str,
+    pub mimes: Vec<str>,
+    /// Whether the `.` target asked for the list of available types.
+    pub list: bool,
+    /// Whether a matching session grant was consumed for this read.
+    pub granted: bool,
+    /// Whether a successful decision may be remembered as a grant.
+    pub can_remember: bool,
+    pub end: StringEnd,
+}
+
+/// Host answer to a `ClipboardWrite`.
+@derive(Copy)
+pub enum ClipboardWriteResult {
+    /// The write completed. `remember` asks for a session grant when one was offered.
+    Success(bool),
+    Denied,
+    Unsupported,
+    Busy,
+    InvalidData,
+    Io,
+    /// The host returned without deciding.
+    NoReply,
+}
+
+/// Successful host answer to a `ClipboardRead`.
+pub struct ClipboardReadReply {
+    /// Whether to keep a session grant when one was offered.
+    pub remember: bool,
+    /// Every available MIME type, reported when the request asked for the list.
+    pub available: Vec<str>,
+    /// Data for the requested types; types that are not requested are ignored.
+    pub contents: Vec<ClipboardContent>,
+}
+
+/// Host answer to a `ClipboardRead`.
+pub enum ClipboardReadResult {
+    Success(ClipboardReadReply),
+    Denied,
+    Unsupported,
+    Busy,
+    Io,
+    /// The host returned without deciding.
+    NoReply,
+}
+
+/// What `kclip_handle` decided beyond the reply bytes.
+priv enum KclipNext {
+    Idle,
+    Write(ClipboardWrite),
+    Read(ClipboardRead),
+}
+
+/// Result of one command: the reply bytes to send now, and any host request.
+priv struct KclipOutcome {
+    pub reply: std.bytes.Bytes,
+    pub next: KclipNext,
+}
+
+/// Host capabilities for one command.
+@derive(Copy)
+priv struct KclipCtx {
+    pub read_supported: bool,
+    pub write_supported: bool,
+}
+
+/// Clipboard protocol state for one terminal. An empty state allocates nothing.
+priv struct KclipState {
+    txn_open: bool,
+    txn: KclipTxn,
+    grants: Vec<KclipGrant>,
+    max_write: u64,
+}
+
+/// Empty state with the default write limit.
+fn KclipState.new() -> KclipState {
+    KclipState.with_max_write(KCLIP_DEFAULT_MAX_WRITE_BYTES)
+}
+
+/// Empty state whose write transactions may accumulate at most `max` decoded bytes.
+fn KclipState.with_max_write(max: u64) -> KclipState {
+    KclipState {
+        txn_open: false,
+        txn: kclip_txn_empty(),
+        grants: [],
+        max_write: max,
+    }
+}
+
+@derive(Copy)
+priv enum KclipError {
+    Invalid,
+    TooLarge,
+}
+
+@derive(Copy)
+priv enum KclipStatus {
+    Data,
+    Done,
+    Busy,
+    Invalid,
+    Io,
+    Unsupported,
+    Permission,
+    Ok,
+    TooLarge,
+}
+
+priv struct KclipEntry {
+    mime: str,
+    data: std.bytes.Bytes,
+}
+
+priv struct KclipAlias {
+    alias: str,
+    target: str,
+}
+
+@derive(Copy)
+priv struct KclipDecoder {
+    pending: [u8; 4],
+    pending_len: u64,
+}
+
+priv struct KclipTxn {
+    location: ClipboardLocation,
+    id: str,
+    password: str,
+    name: str,
+    entries: Vec<KclipEntry>,
+    aliases: Vec<KclipAlias>,
+    max_size: u64,
+    decoded_size: u64,
+    current: Option<u64>,
+    decoder: KclipDecoder,
+}
+
+priv struct KclipGrant {
+    password: str,
+    read: bool,
+    write: bool,
+    one_time: bool,
+}
+
+priv fn kclip_txn_empty() -> KclipTxn {
+    KclipTxn {
+        location: .Standard,
+        id: "",
+        password: "",
+        name: "",
+        entries: [],
+        aliases: [],
+        max_size: 0,
+        decoded_size: 0,
+        current: .None,
+        decoder: kclip_decoder_new(),
+    }
+}
+
+priv fn kclip_decoder_new() -> KclipDecoder {
+    KclipDecoder { pending: [0; 4], pending_len: 0 }
+}
+
+priv fn kclip_idle() -> KclipOutcome {
+    KclipOutcome { reply: std.bytes.Bytes.new(), next: .Idle }
+}
+
+priv fn kclip_is_ws(c: u8) -> bool { c == ' ' || (c >= '\t' && c <= '\r') }
+
+/// Splits on ASCII whitespace and drops empty pieces.
+priv fn kclip_split_ws(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < s.len() {
+        while i < s.len() && kclip_is_ws(s.byte(i)) { i += 1 }
+        let start = i
+        while i < s.len() && !kclip_is_ws(s.byte(i)) { i += 1 }
+        if i > start { out.push(s[start..i].clone()) }
+    }
+    out
+}
+
+priv fn kclip_semi_index(body: [u8]) -> u64 {
+    let i: u64 = 0
+    while i < body.len() {
+        if body[i] == ';' { return i }
+        i += 1
+    }
+    body.len()
+}
+
+priv fn kclip_is_id_byte(c: u8) -> bool {
+    (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+        || c == '-' || c == '_' || c == '+' || c == '.'
+}
+
+priv fn kclip_parse_operation(v: [u8]) -> Option<KclipOperation> {
+    let s = std.text.from_utf8_lossy(v)
+    if s == "read" { return .Some(.Read) }
+    if s == "walias" { return .Some(.WriteAlias) }
+    if s == "wdata" { return .Some(.WriteData) }
+    if s == "write" { return .Some(.Write) }
+    .None
+}
+
+/// Whether the encoded form of `value` is longer than the encoding of `max` bytes allows.
+priv fn kclip_may_exceed(value: [u8], max: u64) -> bool {
+    value.len() > (max + 2) / 3 * 4
+}
+
+/// Base64 with its padding, as this protocol wants it.
+priv fn kclip_decode(text: [u8], mut out: std.bytes.Bytes) -> bool {
+    text.len() % 4 == 0 && b64_decode(text, mut out) is .Some(_)
+}
+
+/// Base64 that decodes to valid UTF-8 of at most `max` bytes.
+priv fn kclip_decode_text(value: [u8], max: u64) -> Option<str> {
+    if kclip_may_exceed(value, max) { return .None }
+    let out = std.bytes.Bytes.new()
+    if !kclip_decode(value, mut out) { return .None }
+    if out.len() > max { return .None }
+    let .Ok(s) = try out.into_str() else { return .None }
+    .Some(s)
+}
+
+priv fn kclip_metadata_parse_fields(raw: [u8]) -> Option<KclipRawFields> {
+    let f = KclipRawFields {
+        operation: std.bytes.Bytes.new(),
+        has_operation: false,
+        location: std.bytes.Bytes.new(),
+        id: std.bytes.Bytes.new(),
+        mime: std.bytes.Bytes.new(),
+        password: std.bytes.Bytes.new(),
+        name: std.bytes.Bytes.new(),
+    }
+    let s: u64 = 0
+    while s <= raw.len() {
+        let e = kclip_record_end(raw, s)
+        let rec = raw[s..e]
+        let .Some(q) = kclip_eq_index(rec) else { return .None }
+        let key = std.text.from_utf8_lossy(rec[0..q])
+        let value = rec[q + 1..]
+        if key == "type" {
+            f.has_operation = true
+            f.operation.clear()
+            f.operation.push_bytes(value)
+        } else if key == "loc" {
+            f.location.clear()
+            f.location.push_bytes(value)
+        } else if key == "id" {
+            f.id.clear()
+            f.id.push_bytes(value)
+        } else if key == "mime" {
+            f.mime.clear()
+            f.mime.push_bytes(value)
+        } else if key == "pw" {
+            f.password.clear()
+            f.password.push_bytes(value)
+        } else if key == "name" {
+            f.name.clear()
+            f.name.push_bytes(value)
+        }
+        s = e + 1
+    }
+    .Some(f)
+}
+
+priv struct KclipRawFields {
+    operation: std.bytes.Bytes,
+    has_operation: bool,
+    location: std.bytes.Bytes,
+    id: std.bytes.Bytes,
+    mime: std.bytes.Bytes,
+    password: std.bytes.Bytes,
+    name: std.bytes.Bytes,
+}
+
+priv fn kclip_record_end(raw: [u8], from: u64) -> u64 {
+    let e = from
+    while e < raw.len() && raw[e] != ':' { e += 1 }
+    e
+}
+
+priv fn kclip_eq_index(rec: [u8]) -> Option<u64> {
+    let i: u64 = 0
+    while i < rec.len() {
+        if rec[i] == '=' { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+/// Decodes the metadata of one command, the bytes before its `;`.
+///
+/// Repeated keys keep the last value. A record without `=` makes the whole
+/// metadata `Ignored`.
+priv fn kclip_metadata_parse(raw: [u8]) -> KclipParsed {
+    let .Some(f) = kclip_metadata_parse_fields(raw) else { return .Ignored }
+    if !f.has_operation { return .Ignored }
+    let .Some(operation) = kclip_parse_operation(f.operation.view_of()) else { return .Ignored }
+    let .Some(mime) = kclip_decode_text(f.mime.view_of(), KCLIP_MAX_MIME_BYTES) else { return .Invalid(operation) }
+    let password: str = ""
+    let pw_bytes = f.password.view_of()
+    // A password that is too long matches no grant, so it counts as none.
+    if !kclip_may_exceed(pw_bytes, KCLIP_MAX_PASSWORD_BYTES) {
+        let .Some(pw) = kclip_decode_text(pw_bytes, KCLIP_MAX_PASSWORD_BYTES + 2) else { return .Invalid(operation) }
+        if pw.len() <= KCLIP_MAX_PASSWORD_BYTES { password = pw }
+    }
+    let .Some(name) = kclip_decode_text(f.name.view_of(), KCLIP_MAX_NAME_BYTES) else { return .Invalid(operation) }
+    let id_bytes = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let raw_id = f.id.view_of()
+    while i < raw_id.len() && id_bytes.len() < KCLIP_MAX_ID_BYTES {
+        if kclip_is_id_byte(raw_id[i]) { id_bytes.push_byte(raw_id[i]) }
+        i += 1
+    }
+    let location: ClipboardLocation = if std.text.from_utf8_lossy(f.location.view_of()) == "primary" { .Primary } else { .Standard }
+    .Valid(KclipMetadata {
+        operation: operation,
+        location: location,
+        id: std.text.from_utf8_lossy(id_bytes.view_of()),
+        mime: mime,
+        password: password,
+        name: name,
+    })
+}
+
+priv fn kclip_error_status(e: KclipError) -> KclipStatus {
+    match e {
+        .Invalid => .Invalid,
+        .TooLarge => .TooLarge,
+    }
+}
+
+priv fn kclip_status_text(s: KclipStatus) -> str {
+    match s {
+        .Data => "DATA",
+        .Done => "DONE",
+        .Busy => "EBUSY",
+        .Invalid => "EINVAL",
+        .Io => "EIO",
+        .Unsupported => "ENOSYS",
+        .Permission => "EPERM",
+        .Ok => "OK",
+        .TooLarge => "EFBIG",
+    }
+}
+
+priv fn kclip_operation_text(op: KclipOperation) -> str {
+    match op {
+        .Read => "read",
+        .WriteAlias => "walias",
+        .WriteData => "wdata",
+        .Write => "write",
+    }
+}
+
+/// Appends a single status packet: `ESC ] 5522 ; type=... : status=... [: id=...] terminator`.
+priv fn kclip_status_reply(op: KclipOperation, status: KclipStatus, id: str, end: StringEnd) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("\x1b]5522;type=")
+    out.push_str(kclip_operation_text(op))
+    out.push_str(":status=")
+    out.push_str(kclip_status_text(status))
+    if id.len() > 0 {
+        out.push_str(":id=")
+        out.push_str(id)
+    }
+    end.write(mut out)
+    out
+}
+
+priv fn kclip_status_outcome(op: KclipOperation, status: KclipStatus, id: str, end: StringEnd) -> KclipOutcome {
+    KclipOutcome { reply: kclip_status_reply(op, status, id, end), next: .Idle }
+}
+
+/// Streams base64 with arbitrary chunk boundaries. A padded quartet must end its chunk.
+priv fn kclip_feed(mut d: KclipDecoder, input: [u8], mut out: std.bytes.Bytes) -> Result<(), KclipError> {
+    for i in 0..input.len() {
+        let byte = input[i]
+        let padding = byte == '=' && d.pending_len >= 2
+        if !padding && b64_value(byte) is .None { return .Err(.Invalid) }
+        d.pending[d.pending_len] = byte
+        d.pending_len += 1
+        if d.pending_len == 4 {
+            d.pending_len = 0
+            if b64_decode(d.pending, mut out) is .None || padding && i + 1 != input.len() { return .Err(.Invalid) }
+        }
+    }
+    .Ok(())
+}
+
+/// Fails when a quartet is still incomplete at the end of a MIME representation.
+priv fn kclip_finish_decoder(d: KclipDecoder) -> Result<(), KclipError> {
+    if d.pending_len == 0 { .Ok(()) } else { .Err(.Invalid) }
+}
+
+priv fn kclip_txn_new(move meta: KclipMetadata, max: u64) -> KclipTxn {
+    KclipTxn {
+        location: meta.location,
+        id: meta.id,
+        password: meta.password,
+        name: meta.name,
+        entries: [],
+        aliases: [],
+        max_size: max,
+        decoded_size: 0,
+        current: .None,
+        decoder: kclip_decoder_new(),
+    }
+}
+
+priv fn kclip_find_entry(entries: [KclipEntry], mime: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < entries.len() {
+        if entries[i].mime == mime { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+/// Appends one chunk to the representation named `mime`, starting a new one when the name changes.
+priv fn kclip_txn_data(mut t: KclipTxn, mime: str, payload: [u8]) -> Result<(), KclipError> {
+    if t.current is .Some(c) && t.entries[c].mime != mime {
+        kclip_finish_decoder(t.decoder)?
+        t.decoder = kclip_decoder_new()
+        t.current = .None
+    }
+    if t.current is .None {
+        if kclip_find_entry(t.entries, mime) is .Some(i) {
+            t.decoded_size -= t.entries[i].data.len()
+            t.entries[i].data.clear()
+            t.current = .Some(i)
+        } else {
+            if t.entries.len() >= KCLIP_MAX_WRITE_MIMES { return .Ok(()) }
+            t.entries.push(KclipEntry { mime: mime.clone(), data: std.bytes.Bytes.new() })
+            t.current = .Some(t.entries.len() - 1)
+        }
+    }
+    let c = t.current.unwrap_or(0)
+    let before = t.entries[c].data.len()
+    kclip_feed(mut t.decoder, payload, mut t.entries[c].data)?
+    let decoded = t.entries[c].data.len() - before
+    let room: u64 = if t.max_size > t.decoded_size { t.max_size - t.decoded_size } else { 0 }
+    if decoded > room {
+        t.entries[c].data.truncate(before)
+        return .Err(.TooLarge)
+    }
+    t.decoded_size += decoded
+    .Ok(())
+}
+
+/// Records an alias list: each token names an alias for `target`.
+priv fn kclip_txn_alias(mut t: KclipTxn, target: str, payload: [u8]) -> Result<(), KclipError> {
+    let out = std.bytes.Bytes.new()
+    if !kclip_decode(payload, mut out) { return .Err(.Invalid) }
+    let .Ok(text) = try out.into_str() else { return .Err(.Invalid) }
+    let tokens = kclip_split_ws(text)
+    let i: u64 = 0
+    while i < tokens.len() {
+        let alias = tokens[i].clone()
+        i += 1
+        if alias.len() > KCLIP_MAX_MIME_BYTES { continue }
+        if kclip_find_alias(t.aliases, alias) is .Some(k) {
+            t.aliases[k].target = target.clone()
+        } else {
+            if t.aliases.len() >= KCLIP_MAX_WRITE_ALIASES { return .Ok(()) }
+            t.aliases.push(KclipAlias { alias: alias, target: target.clone() })
+        }
+    }
+    .Ok(())
+}
+
+priv fn kclip_find_alias(aliases: [KclipAlias], alias: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < aliases.len() {
+        if aliases[i].alias == alias { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+/// A committed transaction: the destination, identifiers, and resolved MIME contents.
+priv struct KclipCommitted {
+    location: ClipboardLocation,
+    id: str,
+    password: str,
+    name: str,
+    contents: Vec<ClipboardContent>,
+}
+
+/// Finishes the base64 stream and resolves the aliases against the representations.
+priv fn kclip_txn_commit(move t: KclipTxn) -> Result<KclipCommitted, KclipError> {
+    if t.current is .Some(_) { kclip_finish_decoder(t.decoder)? }
+    let contents: Vec<ClipboardContent> = []
+    let total: u64 = 0
+    for e in move t.entries {
+        total += e.data.len()
+        contents.push(ClipboardContent { mime: e.mime, data: e.data })
+    }
+    for a in move t.aliases {
+        let j = kclip_find_content(contents, a.target)
+        if j is .None { continue }
+        let size = contents[j.unwrap_or(0)].data.len()
+        if total + size > t.max_size { continue }
+        total += size
+        let target_data = contents[j.unwrap_or(0)].data.clone()
+        let k = kclip_find_content(contents, a.alias)
+        if k is .Some(existing) {
+            contents[existing].data = target_data
+        } else {
+            contents.push(ClipboardContent { mime: a.alias, data: target_data })
+        }
+    }
+    .Ok(KclipCommitted {
+        location: t.location,
+        id: t.id,
+        password: t.password,
+        name: t.name,
+        contents: contents,
+    })
+}
+
+priv fn kclip_find_content(contents: [ClipboardContent], mime: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < contents.len() {
+        if contents[i].mime == mime { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+/// Grant lookup that consumes one-time grants, even when the direction does not match.
+priv fn kclip_use_grant(mut g: Vec<KclipGrant>, password: str, read: bool) -> bool {
+    if password.len() == 0 { return false }
+    let found = kclip_find_grant(g, password)
+    let .Some(i) = found else { return false }
+    let allowed = if read { g[i].read } else { g[i].write }
+    if g[i].one_time {
+        let last = g.len() - 1
+        g.swap(i, last)
+        let _ = g.try_pop()
+    }
+    allowed
+}
+
+priv fn kclip_find_grant(g: [KclipGrant], password: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < g.len() {
+        if g[i].password == password { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+/// Records a grant. Persistent use wins over one-time use when both apply to one password.
+priv fn kclip_grant(mut g: Vec<KclipGrant>, password: str, read: bool, one_time: bool) {
+    if password.len() == 0 || password.len() > KCLIP_MAX_PASSWORD_BYTES { return }
+    let index: u64 = 0
+    if kclip_find_grant(g, password) is .Some(i) {
+        g[i].one_time = g[i].one_time && one_time
+        index = i
+    } else {
+        if g.len() >= KCLIP_MAX_GRANTS { let _ = g.try_remove(0) }
+        g.push(KclipGrant { password: password.clone(), read: false, write: false, one_time: one_time })
+        index = g.len() - 1
+    }
+    if read { g[index].read = true } else { g[index].write = true }
+}
+
+/// Parses one OSC 5522 body (the bytes after `5522;`) and decides the reply and any host request.
+priv fn kclip_handle(mut st: KclipState, body: [u8], end: StringEnd, ctx: KclipCtx) -> KclipOutcome {
+    let semi = kclip_semi_index(body)
+    let raw = body[0..semi]
+    let payload = if semi < body.len() { body[semi + 1..] } else { body[0..0] }
+    match kclip_metadata_parse(raw) {
+        .Ignored => kclip_idle(),
+        .Invalid(op) => {
+            if op == .WriteData || op == .WriteAlias {
+                kclip_abort(mut st, .Invalid, end)
+            } else {
+                kclip_idle()
+            }
+        }
+        .Valid(meta) => match meta.operation {
+            .Read => kclip_read_begin(mut st, move meta, payload, end, ctx),
+            .Write => kclip_write_begin(mut st, move meta, end, ctx),
+            .WriteData => kclip_write_data(mut st, move meta, payload, end, ctx),
+            .WriteAlias => kclip_write_alias(mut st, move meta, payload, end),
+        },
+    }
+}
+
+priv fn kclip_read_begin(mut st: KclipState, move meta: KclipMetadata, payload: [u8], end: StringEnd, ctx: KclipCtx) -> KclipOutcome {
+    let decoded = std.bytes.Bytes.new()
+    if !kclip_decode(payload, mut decoded) { return kclip_idle() }
+    let .Ok(text) = try decoded.into_str() else { return kclip_idle() }
+    if !ctx.read_supported {
+        return kclip_status_outcome(.Read, .Permission, meta.id, end)
+    }
+    let mimes: Vec<str> = []
+    let list = false
+    let tokens = kclip_split_ws(text)
+    let i: u64 = 0
+    while i < tokens.len() {
+        if tokens[i] == "." {
+            list = true
+        } else if mimes.len() < KCLIP_MAX_READ_MIMES && tokens[i].len() <= KCLIP_MAX_MIME_BYTES {
+            mimes.push(tokens[i].clone())
+        }
+        i += 1
+    }
+    let password: str = if meta.name.len() == 0 { "" } else { meta.password.clone() }
+    let granted = if mimes.len() == 0 { false } else { kclip_use_grant(mut st.grants, password, true) }
+    KclipOutcome {
+        reply: std.bytes.Bytes.new(),
+        next: .Read(ClipboardRead {
+            location: meta.location,
+            id: meta.id,
+            password: password.clone(),
+            name: meta.name,
+            mimes: mimes,
+            list: list,
+            granted: granted,
+            can_remember: password.len() > 0,
+            end: end,
+        }),
+    }
+}
+
+priv fn kclip_write_begin(mut st: KclipState, move meta: KclipMetadata, end: StringEnd, ctx: KclipCtx) -> KclipOutcome {
+    st.txn_open = false
+    st.txn = kclip_txn_empty()
+    if !ctx.write_supported {
+        return kclip_status_outcome(.Write, .Unsupported, meta.id, end)
+    }
+    st.txn = kclip_txn_new(move meta, st.max_write)
+    st.txn_open = true
+    kclip_idle()
+}
+
+priv fn kclip_write_data(mut st: KclipState, move meta: KclipMetadata, payload: [u8], end: StringEnd, ctx: KclipCtx) -> KclipOutcome {
+    if meta.mime.len() == 0 { return kclip_commit(mut st, end, ctx) }
+    if !st.txn_open { return kclip_idle() }
+    match kclip_txn_data(mut st.txn, meta.mime, payload) {
+        .Ok(_) => kclip_idle(),
+        .Err(e) => kclip_abort(mut st, kclip_error_status(e), end),
+    }
+}
+
+priv fn kclip_write_alias(mut st: KclipState, move meta: KclipMetadata, payload: [u8], end: StringEnd) -> KclipOutcome {
+    if !st.txn_open { return kclip_idle() }
+    if meta.mime.len() == 0 { return kclip_abort(mut st, .Invalid, end) }
+    match kclip_txn_alias(mut st.txn, meta.mime, payload) {
+        .Ok(_) => kclip_idle(),
+        .Err(e) => kclip_abort(mut st, kclip_error_status(e), end),
+    }
+}
+
+/// Ends the open transaction with an error status that names its opening id.
+priv fn kclip_abort(mut st: KclipState, status: KclipStatus, end: StringEnd) -> KclipOutcome {
+    if !st.txn_open { return kclip_idle() }
+    st.txn_open = false
+    let txn = std.mem.replace(mut st.txn, kclip_txn_empty())
+    kclip_status_outcome(.Write, status, txn.id, end)
+}
+
+priv fn kclip_commit(mut st: KclipState, end: StringEnd, ctx: KclipCtx) -> KclipOutcome {
+    if !st.txn_open { return kclip_idle() }
+    st.txn_open = false
+    let opening_id = st.txn.id.clone()
+    let txn = std.mem.replace(mut st.txn, kclip_txn_empty())
+    let .Ok(committed) = kclip_txn_commit(move txn) else {
+        return kclip_status_outcome(.Write, .Invalid, opening_id, end)
+    }
+    if !ctx.write_supported {
+        return kclip_status_outcome(.Write, .Unsupported, opening_id, end)
+    }
+    let password: str = if committed.name.len() == 0 { "" } else { committed.password.clone() }
+    let granted = kclip_use_grant(mut st.grants, password, false)
+    KclipOutcome {
+        reply: std.bytes.Bytes.new(),
+        next: .Write(ClipboardWrite {
+            location: committed.location,
+            id: committed.id,
+            password: password.clone(),
+            name: committed.name,
+            contents: committed.contents,
+            granted: granted,
+            can_remember: password.len() > 0,
+            end: end,
+        }),
+    }
+}
+
+/// Finishes a write the host answered. The reply names the opening id and ends with the commit's terminator.
+priv fn kclip_write_finish(mut st: KclipState, write: ClipboardWrite, result: ClipboardWriteResult) -> std.bytes.Bytes {
+    let status = match result {
+        .Success(remember) => {
+            if remember && write.password.len() > 0 {
+                kclip_grant(mut st.grants, write.password, false, false)
+            }
+            KclipStatus.Done
+        }
+        .Denied | .NoReply => KclipStatus.Permission,
+        .Unsupported => KclipStatus.Unsupported,
+        .Busy => KclipStatus.Busy,
+        .InvalidData => KclipStatus.Invalid,
+        .Io => KclipStatus.Io,
+    }
+    kclip_status_reply(.Write, status, write.id, write.end)
+}
+
+/// Finishes a read the host answered: the OK packet, the optional targets list, one DATA packet
+/// per 4096 bytes of each requested type, then DONE.
+priv fn kclip_read_finish(mut st: KclipState, move read: ClipboardRead, result: ClipboardReadResult) -> std.bytes.Bytes {
+    match result {
+        .Success(reply) => {
+            if reply.remember && read.password.len() > 0 {
+                kclip_grant(mut st.grants, read.password, true, false)
+            }
+            kclip_read_success(move read, reply)
+        }
+        .Denied | .NoReply => kclip_status_reply(.Read, .Permission, read.id, read.end),
+        .Unsupported => kclip_status_reply(.Read, .Unsupported, read.id, read.end),
+        .Busy => kclip_status_reply(.Read, .Busy, read.id, read.end),
+        .Io => kclip_status_reply(.Read, .Io, read.id, read.end),
+    }
+}
+
+priv fn kclip_push_id(mut out: std.bytes.Bytes, id: str) {
+    if id.len() > 0 {
+        out.push_str(":id=")
+        out.push_str(id)
+    }
+}
+
+priv fn kclip_read_success(move read: ClipboardRead, reply: ClipboardReadReply) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("\x1b]5522;type=read:status=OK")
+    if read.location == .Primary { out.push_str(":loc=primary") }
+    kclip_push_id(mut out, read.id)
+    read.end.write(mut out)
+    if read.list { kclip_push_listing(mut out, read.id, reply.available, read.end) }
+    let i: u64 = 0
+    while i < read.mimes.len() {
+        if kclip_find_content(reply.contents, read.mimes[i]) is .Some(j) {
+            kclip_push_data(mut out, read.id, read.mimes[i], reply.contents[j].data.view_of(), read.end)
+        }
+        i += 1
+    }
+    out.push_str("\x1b]5522;type=read:status=DONE")
+    kclip_push_id(mut out, read.id)
+    read.end.write(mut out)
+    out
+}
+
+/// The targets listing: a DATA packet for the `.` type whose payload lists the available types
+/// separated by spaces and terminated by a newline. Types that would overflow one packet are dropped.
+priv fn kclip_push_listing(mut out: std.bytes.Bytes, id: str, available: [str], end: StringEnd) {
+    out.push_str("\x1b]5522;type=read:status=DATA")
+    kclip_push_id(mut out, id)
+    out.push_str(":mime=")
+    b64_encode(b".", mut out)
+    if available.len() > 0 {
+        let listing = std.bytes.Bytes.new()
+        let idx: u64 = 0
+        while idx < available.len() {
+            let sep: u64 = if idx > 0 { 1 } else { 0 }
+            if listing.len() + sep + available[idx].len() + 1 > KCLIP_READ_CHUNK_BYTES { break }
+            if idx > 0 { listing.push_byte(' ') }
+            listing.push_str(available[idx])
+            idx += 1
+        }
+        listing.push_byte('\n')
+        out.push_byte(';')
+        b64_encode(listing.view_of(), mut out)
+    }
+    end.write(mut out)
+}
+
+priv fn kclip_push_data(mut out: std.bytes.Bytes, id: str, mime: str, data: [u8], end: StringEnd) {
+    let off: u64 = 0
+    while off < data.len() {
+        let stop = if data.len() - off > KCLIP_READ_CHUNK_BYTES { off + KCLIP_READ_CHUNK_BYTES } else { data.len() }
+        out.push_str("\x1b]5522;type=read:status=DATA")
+        kclip_push_id(mut out, id)
+        out.push_str(":mime=")
+        b64_encode(std.bytes.of_str(mime), mut out)
+        out.push_byte(';')
+        b64_encode(data[off..stop], mut out)
+        end.write(mut out)
+        off = stop
+    }
+}

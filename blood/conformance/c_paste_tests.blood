@@ -1,0 +1,31 @@
+/// Translated from Ghostty terminal/c/paste.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "c/paste: encode bracketed" {
+    assert input_is(input_paste_encoded(b"hello", true), b"\x1b[200~hello\x1b[201~")
+}
+
+test "c/paste: encode unbracketed no newlines" {
+    assert input_is(input_paste_encoded(b"hello", false), b"hello")
+}
+
+test "c/paste: encode unbracketed newlines" {
+    assert input_is(input_paste_encoded(b"hello\nworld", false), b"hello\rworld")
+}
+
+test "c/paste: encode strip unsafe bytes" {
+    assert input_is(input_paste_encoded(b"hel\x1blo\x00world", true), b"\x1b[200~hel lo world\x1b[201~")
+}
+
+test "c/paste: terminal_paste text and unsafe" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[?2004h")
+    assert input_is(input_paste_encoded(b"hel\x1blo", t.has_mode(tsvt.MODE_BRACKETED_PASTE)), b"\x1b[200~hel lo\x1b[201~")
+}
+
+/// Only the text part: the announcement of a paste (OSC 5522) needs a `terminal_paste` request that tsvt does not offer.
+test "c/paste: terminal_paste event" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[?5522h")
+    assert input_is(input_paste_encoded(b"secret", t.has_mode(tsvt.MODE_BRACKETED_PASTE)), b"secret")
+}

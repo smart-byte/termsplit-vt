@@ -1,0 +1,79 @@
+/// A byte stream fed in pieces that cut escape sequences and a UTF-8 character. After each piece the
+/// rows that changed are read back with their styled runs.
+namespace tsvt_examples.streaming
+
+fn feed(mut t: tsvt.Terminal, bytes: [u8]) {
+    let at: u64 = 0
+    while at < bytes.len() {
+        at += t.write(bytes[at..bytes.len()])
+        if at < bytes.len() { drain(mut t) }
+    }
+}
+
+/// Events and replies are not used here, so they are dropped.
+fn drain(mut t: tsvt.Terminal) {
+    let replies = std.bytes.Bytes.new()
+    t.take_replies(mut replies)
+    while t.next_event() is .Some(_) {}
+}
+
+fn run_text(t: tsvt.Terminal, row: tsvt.Row, from: u64, to: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    for x in from..to {
+        let scalars = std.buf.new<u32>()
+        t.row_scalars(row, x, mut scalars)
+        if scalars.len() == 0 { out.push_byte(' ') }
+        for i in 0..scalars.len() { out.push_scalar(scalars.get(i)) }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+fn style_label(s: tsvt.Style) -> str {
+    let bold = if s.attrs & tsvt.ATTR_BOLD != 0 { "bold " } else { "" }
+    let color = if s.fg & tsvt.COLOR_PALETTE != 0 { "fg${s.fg & 0xFF} " } else { "" }
+    "$bold$color".trim()
+}
+
+/// Lines of the form `row y: [style] "text" ...` for the rows that changed since the last call and
+/// have text.
+fn changed_rows(mut t: tsvt.Terminal, mut frame: tsvt.Frame) -> str {
+    let out = std.bytes.Bytes.new()
+    let _ = t.update(mut frame)
+    for y in 0..t.rows {
+        if !frame.row_changed(y) { continue }
+        let row = tsvt.Row.new()
+        if !t.read_row(t.scrollback_rows() + y, mut row) { continue }
+        if row.used == 0 { continue }
+        out.push_str("row ${y}:")
+        let from: u64 = 0
+        for r in 0..row.runs.len() {
+            let run = row.runs.get(r)
+            out.push_str(" [${style_label(t.run_style(row, run))}] \"${run_text(t, row, from, run.end)}\"")
+            from = run.end
+        }
+        out.push_byte('\n')
+    }
+    frame.drawn()
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The report for the pieces, one block per piece.
+pub fn streaming_report() -> str {
+    let t = tsvt.Terminal.new(tsvt.Config { cols: 16, rows: 3 })
+    let frame = tsvt.Frame.new()
+    let out = std.bytes.Bytes.new()
+    feed(mut t, b"\x1b[")
+    feed(mut t, b"1;31mred")
+    out.push_str(changed_rows(mut t, mut frame))
+    feed(mut t, b"\x1b[0m and ")
+    feed(mut t, b"plain\r\n")
+    feed(mut t, b"\xc3")
+    feed(mut t, b"\xa9t\xc3\xa9")
+    out.push_str(changed_rows(mut t, mut frame))
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(std.bytes.of_str(streaming_report()))?
+    0
+}

@@ -1,0 +1,32 @@
+/// Translated from Ghostty terminal/osc/parsers/clipboard_operation.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "osc/parsers/clipboard_operation: OSC 52: get/set clipboard" {
+    let evs = osc2_events("\x1b]52;s;?\x1b\\", true, false)
+    assert evs.len() == 1
+    assert evs[0] is .ClipboardQuery { kind: 's', end: .St }
+}
+
+test "osc/parsers/clipboard_operation: OSC 52: get clipboard with BEL terminator" {
+    let evs = osc2_events("\x1b]52;c;?\x07", true, false)
+    assert evs.len() == 1
+    assert evs[0] is .ClipboardQuery { kind: 'c', end: .Bel }
+}
+
+test "osc/parsers/clipboard_operation: OSC 52: get/set clipboard (optional parameter)" {
+    let evs = osc2_events("\x1b]52;;?\x1b\\", true, false)
+    assert evs.len() == 1
+    assert evs[0] is .ClipboardQuery { kind: 'c', end: .St }
+}
+
+test "osc/parsers/clipboard_operation: OSC 52: get/set clipboard with allocator" {
+    let evs = osc2_events("\x1b]52;s;?\x1b\\", true, false)
+    assert evs.len() == 1
+    assert evs[0] is .ClipboardQuery { kind: 's', end: .St }
+}
+
+test "osc/parsers/clipboard_operation: OSC 52: clear clipboard" {
+    let evs = osc2_events("\x1b]52;;\x1b\\", false, false)
+    assert evs.len() == 1
+    assert evs[0] is .ClipboardText { kind: 'c', text } && text.len() == 0
+}

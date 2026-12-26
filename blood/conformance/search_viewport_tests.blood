@@ -1,0 +1,44 @@
+/// Translated from Ghostty terminal/search/viewport.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "search/viewport: simple search" {
+    let t = terminal(10, 10)
+    feed(mut t, "Fizz\r\nBuzz\r\nFizz\r\nBang")
+    let s = search_new("Fizz")
+    s.update(t)
+    s.update(t)
+    assert search_is(s.get(0), active_at(t, 0, 0), active_at(t, 3, 0))
+    assert search_is(s.get(1), active_at(t, 0, 2), active_at(t, 3, 2))
+    assert s.get(2) is .None
+}
+
+test "search/viewport: clear screen and search" {
+    let t = terminal(10, 10)
+    feed(mut t, "Fizz\r\nBuzz\r\nFizz\r\nBang")
+    let s = search_new("Fizz")
+    s.update(t)
+    feed(mut t, "\x1b[2J")
+    feed(mut t, "\x1b[H")
+    feed(mut t, "Buzz\r\nFizz\r\nBuzz")
+    s.update(t)
+    assert s.count() == 1
+    assert search_is(s.get(0), active_at(t, 0, 1), active_at(t, 3, 1))
+    assert s.get(1) is .None
+}
+
+test "search/viewport: history search, no active area" {
+    let t = terminal_with(10, 2, 1000)
+    feed(mut t, "Fizz\r\n")
+    feed(mut t, times("\r\n", 300))
+    feed(mut t, "\r\nBuzz\r\nFizz")
+    let s = search_new("Fizz")
+    search_all(mut s, t)
+    // The viewport scrolled to the top shows the first two rows; no other match is among them.
+    let top = t.first_row() + 2
+    let shown: u64 = 0
+    for i in 0..s.count() {
+        if s.get(i) is .Some(m) && m.start.row < top { shown += 1 }
+    }
+    assert shown == 1
+    assert search_is(s.get(0), screen_at(t, 0, 0), screen_at(t, 3, 0))
+}

@@ -1,0 +1,313 @@
+/// Reading the screens and the scrollback.
+///
+/// `cell`, `row_flags` and the like count rows from the top of the screen. `read_row` also reaches
+/// the scrollback: its row zero is the oldest one kept, and the screen follows the newest.
+namespace tsvt
+
+/// Columns of the screen.
+pub fn Terminal.cols(t: Terminal) -> u64 { t.cols }
+
+/// Rows of the screen, without the scrollback.
+pub fn Terminal.rows(t: Terminal) -> u64 { t.rows }
+
+/// Whether the alternate screen is shown.
+pub fn Terminal.is_alternate(t: Terminal) -> bool { t.alternate }
+
+/// The title that the program set last: valid UTF-8 of at most 1,024 bytes. Empty without one.
+pub fn Terminal.title(t: Terminal) -> [u8] { t.title.view_of() }
+
+/// The URI that the program reported last (OSC 7): at most 2,047 bytes, as they were sent. Empty
+/// without one.
+pub fn Terminal.working_directory(t: Terminal) -> [u8] { t.pwd.view_of() }
+
+/// The cursor of the shown screen.
+@derive(Copy, Eq, Show)
+pub struct Cursor {
+    pub x: u64
+    pub y: u64
+    /// The last column was written; the next character starts a new row.
+    pub pending_wrap: bool
+    pub visible: bool
+    pub blinking: bool
+    pub shape: CursorShape
+    /// Whether the program left shape and blinking to the embedder.
+    pub follows_default: bool
+    /// Style of the next character.
+    pub style: Style
+}
+
+/// Where the cursor is and how it should look.
+pub fn Terminal.cursor(t: Terminal) -> Cursor {
+    Cursor {
+        x: t.screen.x
+        y: t.screen.y
+        pending_wrap: t.screen.pending_wrap
+        visible: t.modes & MODE_CURSOR_VISIBLE != 0
+        blinking: t.modes & MODE_CURSOR_BLINK != 0
+        shape: t.screen.cursor_shape
+        follows_default: t.cursor_default
+        style: pen_style(t.screen.pen)
+    }
+}
+
+/// Whether the cursor is at a prompt of the shell or in the command that is typed there. An application
+/// can then close the terminal without a question. False on the alternate screen and without shell
+/// integration (OSC 133).
+pub fn Terminal.cursor_at_prompt(t: Terminal) -> bool {
+    !t.alternate && (t.screen.marks & CELL_SEMANTIC != 0 || line_at(t.screen, t.screen.y) & ROW_PROMPT_MASK != 0)
+}
+
+/// How the shell wants to hear of a click into its prompt, while `cursor_at_prompt` holds. `.Events` wants a
+/// left click as `CSI < 0 ; COLUMN ; ROW M`, counted from 1, also when no mouse mode is on: the rows are those
+/// of the screen (`.Absolute`) or begin with the first one of the prompt (`.Relative`). With `.Keys` the arrow
+/// keys bring the cursor there.
+pub fn Terminal.prompt_click(t: Terminal) -> PromptClick { t.screen.prompt_click }
+
+/// How to encode keys for the program: the modes it set, for `key_encode`. `option_as_alt` and
+/// `macos` are up to the embedder.
+pub fn Terminal.key_options(t: Terminal) -> KeyOptions {
+    KeyOptions {
+        flags: KeyFlags.from_bits(keyboard_flags(t).to_u8()) ?? KeyFlags {}
+        backarrow_key_mode: t.has_mode(MODE_BACKARROW)
+        cursor_key_application: t.has_mode(MODE_CURSOR_KEYS)
+        keypad_key_application: t.has_mode(MODE_KEYPAD)
+        ignore_keypad_with_numlock: t.has_mode(MODE_IGNORE_NUM_LOCK)
+        alt_esc_prefix: t.has_mode(MODE_ALT_ESCAPE)
+        modify_other_keys_state_2: t.modify_other_keys
+    }
+}
+
+/// Forgets the Kitty keyboard flags of the shown screen, for an embedder that sees that the program
+/// which set them is gone.
+pub fn Terminal.drop_key_flags(mut t: Terminal) {
+    t.screen.keyboard = 0
+    t.screen.keyboard_top = 0
+}
+
+/// Which mouse events the program wants, for `mouse_encode`.
+pub fn Terminal.mouse_events(t: Terminal) -> MouseEventMode { t.mouse_events }
+
+/// How the program wants mouse events encoded.
+pub fn Terminal.mouse_format(t: Terminal) -> MouseFormat { t.mouse_format }
+
+/// Whether the program wants shift-clicks itself (XTSHIFTESCAPE), or `None` when it did not say.
+pub fn Terminal.mouse_shift_capture(t: Terminal) -> Option<bool> { t.mouse_shift_capture }
+
+/// Pointer shape the program asked for (OSC 22).
+pub fn Terminal.mouse_shape(t: Terminal) -> MouseShape { t.mouse_shape }
+
+/// A cell of the shown screen or its scrollback. `row` is an absolute number, see
+/// `Terminal.first_row`.
+@derive(Copy, Eq, Show)
+pub struct Point {
+    pub row: u64
+    pub x: u64
+}
+
+/// A range of cells, both ends included. It covers the text between them, or with `rectangle` the
+/// block that they span. The ends may come in either order.
+@derive(Copy, Eq, Show)
+pub struct Selection {
+    pub start: Point
+    pub end: Point
+    pub rectangle: bool = false
+}
+
+/// Rows of the shown screen that scrolled off its top and are kept.
+pub fn Terminal.scrollback_rows(t: Terminal) -> u64 { history_count(t.screen.history) }
+
+/// Absolute number of the row that `read_row` calls zero. A row keeps its absolute number while the
+/// terminal scrolls. A resize that rewraps text and `Terminal.restore` give the rows new numbers.
+@overflow(wrap)
+pub fn Terminal.first_row(t: Terminal) -> u64 { t.screen.scrolled - t.scrollback_rows() }
+
+/// Drops the rows above the primary screen, for an embedder that offers it to its user.
+pub fn Terminal.clear_scrollback(mut t: Terminal) {
+    if t.alternate { history_clear(mut t.other.history, t.rows) } else { history_clear(mut t.screen.history, t.rows) }
+}
+
+/// Counts changes of the size and restored snapshots. Row numbers from before the last one name other
+/// rows now.
+pub fn Terminal.resizes(t: Terminal) -> u64 { t.resizes }
+
+/// A copy of one row. Reuse it for the next, so that its buffers are only allocated once. Styles and
+/// marks that its cells refer to can be read until the terminal changes.
+pub struct Row {
+    /// Only the first `used` cells belong to the row. It is empty from there on, whatever the buffer
+    /// holds.
+    pub cells: buf<u64>
+    pub used: u64 = 0
+    /// `ROW_*` flags.
+    pub flags: u64 = 0
+    /// The cells as stretches that look the same, from the left.
+    pub runs: buf<RowRun>
+    /// Whether a character has marks, so that its cell has the tag `TAG_CLUSTER`.
+    pub marks: bool = false
+    /// Scrollback page whose tables the cells use, plus one; zero for the terminal's own.
+    source: u64 = 0
+}
+
+/// Cells of a row that look the same, up to the column before `end`. `Terminal.run_style` tells how.
+@derive(Copy)
+pub struct RowRun {
+    pub end: u64
+    look: u64
+}
+
+/// An empty row for `Terminal.read_row`.
+pub fn Row.new() -> Row { Row { cells: std.buf.new<u64>(), runs: std.buf.new<RowRun>() } }
+
+/// Copies row `index`. Returns false when there is no such row.
+@overflow(wrap)
+pub fn Terminal.read_row(t: Terminal, index: u64, mut row: Row) -> bool {
+    let kept = t.scrollback_rows()
+    if index >= kept + t.rows { return false }
+    let line = history_line(t.screen.history, index)
+    row.used = row_used(line)
+    row.flags = line & ROW_META
+    row.source = if index < kept { (history_place(t.screen.history, index) >> t.screen.history.shift) + 1 } else { 0 }
+    row.runs.clear()
+    row.marks = false
+    if line & ROW_STORED != 0 {
+        row_unpack(history_page(t.screen.history, index), line, mut row.cells)
+        if line & ROW_TEXT != 0 {
+            if row.used != 0 { row.runs.push(RowRun { end: row.used, look: 0 }) }
+            return true
+        }
+    } else {
+        if row.cells.len() < row.used { row.cells = std.buf.filled<u64>(t.cols, 0) }
+        row.cells.copy_from_slice(0, std.buf.view_of(t.screen.cells), line & ROW_OFFSET, row.used)
+    }
+    row.marks = cells_runs(std.buf.slice(row.cells, 0, row.used), mut row.runs)
+    true
+}
+
+/// Finds the runs of `cells`. Returns whether there is a cluster.
+@overflow(wrap)
+priv fn cells_runs(cells: [u64], mut runs: buf<RowRun>) -> bool {
+    if cells.len() == 0 { return false }
+    let tags: u64 = 0
+    let last = cells.len() - 1
+    let x: u64 = 0
+    while x < last {
+        // Bit `i` is set when cell `x + i` looks different from the one after it.
+        let changes: u64 = 0
+        let next = x + 16
+        if x + 17 <= cells.len() {
+            let window = cells[x..x + 17]
+            let any = window[16]
+            let others = window[16] ^ window[0]
+            for i in 0..16 {
+                any |= window[i]
+                others |= window[i] ^ window[0]
+            }
+            if any & TAG_BG_PALETTE == 0 {
+                tags |= any
+                if others >> 32 != 0 { changes = styles_change(window) }
+            } else {
+                for i in 0..16 { changes |= (if cell_look(window[i]) != cell_look(window[i + 1]) { 1u64 } else { 0 }) << i }
+                for cell in window { tags |= cell & ~(cell >> 1) }
+            }
+        } else {
+            next = last
+            for i in x..last { changes |= (if cell_look(cells[i]) != cell_look(cells[i + 1]) { 1u64 } else { 0 }) << (i - x) }
+            for cell in cells[x..cells.len()] { tags |= cell & ~(cell >> 1) }
+        }
+        while changes != 0 {
+            let i = x + changes.trailing_zeros()
+            changes &= changes - 1
+            runs.push(RowRun { end: i + 1, look: cell_look(cells[i]) })
+        }
+        x = next
+    }
+    if last == 0 { tags = cells[0] & ~(cells[0] >> 1) }
+    runs.push(RowRun { end: last + 1, look: cell_look(cells[last]) })
+    tags & TAG_CLUSTER != 0
+}
+
+/// Bit `i` is set when cells `i` and `i + 1` of 17 have different styles.
+@inline(always)
+@overflow(wrap)
+priv fn styles_change(cells: [u64]) -> u64 {
+    let differs: [u8; 16] = [0; 16]
+    for i in 0..16 { differs[i] = if (cells[i] ^ cells[i + 1]) >> 32 != 0 { 0xFF } else { 0 } }
+    (std.simd.u8x16.from_array(differs) != std.simd.u8x16.splat(0)).bitmask().to_u64()
+}
+
+/// What decides how a cell looks, apart from its text: the style and, if there is no text, the
+/// background.
+@inline(always)
+priv fn cell_look(cell: u64) -> u64 {
+    if cell & TAG_BG_PALETTE != 0 { cell & (0xFFFF_FFFF_0000_0000 | CELL_TAG | CELL_PAYLOAD) } else { cell & 0xFFFF_FFFF_0000_0000 }
+}
+
+/// The scrollback page a copied row came from. Valid until the terminal changes.
+@overflow(wrap)
+priv fn row_page(t: Terminal, row: Row) -> view Page from { t } {
+    if row.source == 0 || row.source > t.screen.history.full.len() { return t.screen.history.page }
+    t.screen.history.full.get(row.source - 1) ?? t.screen.history.page
+}
+
+/// Style of cell `x` of a copied row. The terminal must not have changed since `read_row`.
+pub fn Terminal.row_style(t: Terminal, row: Row, x: u64) -> Style {
+    if x >= row.used { return Style {} }
+    row_word_style(t, row, (row.cells.get(x) >> 32).to_u32())
+}
+
+/// Style of a run of a copied row. For cells that only have a background, that is its `bg`. The
+/// terminal must not have changed since `read_row`.
+pub fn Terminal.run_style(t: Terminal, row: Row, run: RowRun) -> Style {
+    let style = row_word_style(t, row, (run.look >> 32).to_u32())
+    let background = cell_background(run.look)
+    if background != COLOR_NONE { style.bg = background }
+    style
+}
+
+/// Background of a cell that has nothing else, `COLOR_NONE` for any other cell.
+@inline
+priv fn cell_background(cell: u64) -> u32 {
+    match cell & CELL_TAG {
+        TAG_BG_PALETTE => COLOR_PALETTE | (cell & 0xFF).to_u32()
+        TAG_BG_RGB => COLOR_RGB | (cell & 0xFF_FFFF).to_u32()
+        _ => COLOR_NONE
+    }
+}
+
+@inline
+priv fn row_word_style(t: Terminal, row: Row, word: u32) -> Style {
+    if word & WORD_TABLE == 0 { return style_from_inline(word) }
+    if row.source == 0 { t.styles.items.get((word >> 2).to_u64()) } else { row_page(t, row).styles.get((word >> 2).to_u64()) }
+}
+
+/// Appends the scalars of cell `x` of a copied row; an empty cell and a spacer have none. The
+/// terminal must not have changed since `read_row`.
+pub fn Terminal.row_scalars(t: Terminal, row: Row, x: u64, mut out: buf<u32>) {
+    if x >= row.used { return }
+    let cell = row.cells.get(x)
+    let payload = cell & CELL_PAYLOAD
+    if cell & CELL_TAG == 0 {
+        if payload != 0 { out.push(payload.to_u32()) }
+    } else if cell & CELL_TAG == TAG_CLUSTER {
+        cluster_copy(row_page(t, row).clusters, payload, mut out)
+    }
+}
+
+priv fn cluster_copy(clusters: buf<u32>, at: u64, mut out: buf<u32>) {
+    for i in at + 1..at + 1 + clusters.get(at).to_u64() { out.push(clusters.get(i)) }
+}
+
+/// Cell `x` of screen row `y`, zero outside the screen.
+pub fn Terminal.cell(t: Terminal, x: u64, y: u64) -> u64 { if y < t.rows { cell_at(t.screen, x, y) } else { 0 } }
+
+/// `ROW_*` flags of screen row `y`, zero outside the screen.
+pub fn Terminal.row_flags(t: Terminal, y: u64) -> u64 { if y < t.rows { line_at(t.screen, y) & ROW_META } else { 0 } }
+
+/// Style of a cell of the screen. The terminal must not have changed since the cell was read.
+pub fn Terminal.style(t: Terminal, cell: u64) -> Style { t.styles.resolve((cell >> 32).to_u32()) }
+
+/// Scalars of a screen cell whose tag is `TAG_CLUSTER`. The terminal must not have changed since the
+/// cell was read.
+pub fn Terminal.cluster(t: Terminal, cell: u64) -> [u32] {
+    let at = cell & CELL_PAYLOAD
+    std.buf.slice(t.screen.history.page.clusters, at + 1, at + 1 + t.screen.history.page.clusters.get(at).to_u64())
+}

@@ -1,0 +1,100 @@
+/// Strings the parser collected: OSC, DCS and APC payloads.
+namespace tsvt
+
+/// Room beyond what a command may use, so that its parser sees that it is too long.
+priv const STRING_SLACK: u64 = 16
+/// Payload buffers above this size are freed after use.
+priv const STRING_KEEP: u64 = 0x1_0000
+/// XTGETTCAP requests above this size are dropped: replies are up to 112 times as long.
+priv const CAPABILITY_LIMIT: u64 = 0x2000
+priv const TITLE_LIMIT: u64 = 1024
+priv const COMMAND_LINE_LIMIT: u64 = 4096
+
+/// Most payload bytes to keep for the current string, which starts with `head`.
+@overflow(wrap)
+priv fn string_limit(t: Terminal, head: [u8]) -> u64 {
+    match t.parser.state {
+        STATE_OSC_STRING => osc_capture_limit(head) + STRING_SLACK
+        STATE_APC_STRING => {
+            let off = t.config.graphics_bytes == 0 && apc_identify(head).0 is .Kitty
+            (if off { 0 } else { apc_capture_limit(head) }) + STRING_SLACK
+        }
+        _ => t.parser.capture_limit
+    }
+}
+
+/// A device control string begins; its header is complete.
+priv fn dcs_begin(mut t: Terminal, final: u8) {
+    if final == 'q' && t.parser.intermediates == '+' {
+        t.parser.capture_limit = CAPABILITY_LIMIT
+    } else if final == 'q' && t.parser.intermediates == '$' {
+        t.parser.capture_limit = STRING_SLACK
+    } else {
+        t.parser.overflow = true
+    }
+}
+
+/// The current string is complete.
+priv fn string_end(mut t: Terminal, state: u8, end: StringEnd) {
+    if t.parser.overflow { return }
+    let payload = std.mem.replace(mut t.parser.capture, std.bytes.Bytes.new())
+    match state {
+        STATE_OSC_STRING => osc_apply(mut t, osc_parse(payload.view_of(), end), end)
+        STATE_DCS_STRING => {
+            if t.parser.intermediates == '+' {
+                dcs_xtgettcap_replies(payload.view_of(), true, t.host.terminal_name.view_of(), mut t.replies)
+            } else {
+                report_setting(mut t, payload.view_of())
+            }
+        }
+        _ => apc_apply(mut t, payload.view_of())
+    }
+    if payload.cap() <= STRING_KEEP { t.parser.capture = move payload }
+    replies_check(mut t)
+}
+
+priv fn osc_apply(mut t: Terminal, move command: OscCommand, end: StringEnd) {
+    match move command {
+        .None => {}
+        .WindowIcon(_) => {}
+        .WindowTitle(title) => {
+            if !title.view_of().is_valid_utf8() { return }
+            let kept = std.num.min(title.len(), TITLE_LIMIT)
+            while kept < title.len() && title.view_of()[kept] & 0xC0 == 0x80 { kept -= 1 }
+            title.truncate(kept)
+            title_set(mut t, move title)
+        }
+        .ReportPwd(path) => {
+            event_push(mut t, .DirectoryChanged(path.clone()))
+            t.pwd = move path
+        }
+        .MouseShape(name) => if name.len() == 0 { t.mouse_shape = .Text } else if shape_from_name(name.view_of()) is .Some(shape) { t.mouse_shape = shape }
+        .Hyperlink(link) => {
+            match move link {
+                .End => link_close(mut t)
+                .Start { id, uri } => {
+                    match id {
+                        .Some(name) => link_open(mut t, name.view_of(), move uri)
+                        .None => link_open(mut t, b"", move uri)
+                    }
+                }
+            }
+        }
+        .RxvtNotification { title, body } => event_push(mut t, .Notification { title: move title, body: move body })
+        .ProgressReport { state, value } => event_push(mut t, .Progress { state, value })
+        .ColorReset(which) => {
+            match which {
+                .Palette => color_change(mut t, .PaletteAll, 0)
+                .DynamicCursor => color_change(mut t, .Cursor, 0)
+            }
+        }
+        .ColorOperation { requests, end: with } => color_requests(mut t, requests, with)
+        .KittyColor { requests, end: with } => color_kitty_requests(mut t, requests, with)
+        .SemanticPrompt(prompt) => prompt_apply(mut t, prompt)
+        .ClipboardContents { kind, data } => clipboard_contents(mut t, kind, data.view_of(), end)
+        .KittyDnd { raw, end: _ } => drops_run(mut t, raw.view_of(), end)
+        .KittyClipboard { raw, end: _ } => clipboard_run(mut t, raw.view_of(), end)
+        .ProgramStatus { raw, end: _ } => program_run(mut t, raw.view_of(), end)
+        .ProgramResume { raw, end: _ } => program_resume_run(mut t, raw.view_of())
+    }
+}

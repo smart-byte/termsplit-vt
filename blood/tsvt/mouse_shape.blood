@@ -1,0 +1,141 @@
+/// Mouse cursor shapes and the name lookup for their W3C and xterm spellings.
+namespace tsvt
+
+/// Mouse pointer shapes in Ghostty `mouse.Shape` order; the discriminant is the ordinal.
+@derive(Copy, Eq, Show)
+pub enum MouseShape {
+    Default
+    ContextMenu
+    Help
+    Pointer
+    Progress
+    Wait
+    Cell
+    Crosshair
+    Text
+    VerticalText
+    Alias
+    Copy
+    Move
+    NoDrop
+    NotAllowed
+    Grab
+    Grabbing
+    AllScroll
+    ColResize
+    RowResize
+    NResize
+    EResize
+    SResize
+    WResize
+    NeResize
+    NwResize
+    SeResize
+    SwResize
+    EwResize
+    NsResize
+    NeswResize
+    NwseResize
+    ZoomIn
+    ZoomOut
+}
+
+priv const SHAPE_ALL: [MouseShape; 34] = [
+    MouseShape.Default, MouseShape.ContextMenu, MouseShape.Help, MouseShape.Pointer, MouseShape.Progress, MouseShape.Wait,
+    MouseShape.Cell, MouseShape.Crosshair, MouseShape.Text, MouseShape.VerticalText, MouseShape.Alias, MouseShape.Copy,
+    MouseShape.Move, MouseShape.NoDrop, MouseShape.NotAllowed, MouseShape.Grab, MouseShape.Grabbing, MouseShape.AllScroll,
+    MouseShape.ColResize, MouseShape.RowResize, MouseShape.NResize, MouseShape.EResize, MouseShape.SResize, MouseShape.WResize,
+    MouseShape.NeResize, MouseShape.NwResize, MouseShape.SeResize, MouseShape.SwResize, MouseShape.EwResize, MouseShape.NsResize,
+    MouseShape.NeswResize, MouseShape.NwseResize, MouseShape.ZoomIn, MouseShape.ZoomOut,
+]
+
+priv const SHAPE_NAMES: [(str, MouseShape); 56] = [
+    ("default", MouseShape.Default),
+    ("left_ptr", MouseShape.Default),
+    ("context-menu", MouseShape.ContextMenu),
+    ("help", MouseShape.Help),
+    ("question_arrow", MouseShape.Help),
+    ("pointer", MouseShape.Pointer),
+    ("hand", MouseShape.Pointer),
+    ("progress", MouseShape.Progress),
+    ("left_ptr_watch", MouseShape.Progress),
+    ("wait", MouseShape.Wait),
+    ("watch", MouseShape.Wait),
+    ("cell", MouseShape.Cell),
+    ("crosshair", MouseShape.Crosshair),
+    ("cross", MouseShape.Crosshair),
+    ("text", MouseShape.Text),
+    ("xterm", MouseShape.Text),
+    ("vertical-text", MouseShape.VerticalText),
+    ("alias", MouseShape.Alias),
+    ("dnd-link", MouseShape.Alias),
+    ("copy", MouseShape.Copy),
+    ("dnd-copy", MouseShape.Copy),
+    ("move", MouseShape.Move),
+    ("dnd-move", MouseShape.Move),
+    ("no-drop", MouseShape.NoDrop),
+    ("dnd-no-drop", MouseShape.NoDrop),
+    ("not-allowed", MouseShape.NotAllowed),
+    ("crossed_circle", MouseShape.NotAllowed),
+    ("grab", MouseShape.Grab),
+    ("hand1", MouseShape.Grab),
+    ("grabbing", MouseShape.Grabbing),
+    ("all-scroll", MouseShape.AllScroll),
+    ("fleur", MouseShape.AllScroll),
+    ("col-resize", MouseShape.ColResize),
+    ("row-resize", MouseShape.RowResize),
+    ("n-resize", MouseShape.NResize),
+    ("top_side", MouseShape.NResize),
+    ("e-resize", MouseShape.EResize),
+    ("right_side", MouseShape.EResize),
+    ("s-resize", MouseShape.SResize),
+    ("bottom_side", MouseShape.SResize),
+    ("w-resize", MouseShape.WResize),
+    ("left_side", MouseShape.WResize),
+    ("ne-resize", MouseShape.NeResize),
+    ("top_right_corner", MouseShape.NeResize),
+    ("nw-resize", MouseShape.NwResize),
+    ("top_left_corner", MouseShape.NwResize),
+    ("se-resize", MouseShape.SeResize),
+    ("bottom_right_corner", MouseShape.SeResize),
+    ("sw-resize", MouseShape.SwResize),
+    ("bottom_left_corner", MouseShape.SwResize),
+    ("ew-resize", MouseShape.EwResize),
+    ("ns-resize", MouseShape.NsResize),
+    ("nesw-resize", MouseShape.NeswResize),
+    ("nwse-resize", MouseShape.NwseResize),
+    ("zoom-in", MouseShape.ZoomIn),
+    ("zoom-out", MouseShape.ZoomOut),
+]
+
+/// Returns the position of a shape in Ghostty's `mouse.Shape` order.
+pub fn MouseShape.ordinal(shape: MouseShape) -> u8 {
+    for i in 0..SHAPE_ALL.len() {
+        if SHAPE_ALL[i] == shape {
+            return i.to_u8()
+        }
+    }
+    0
+}
+
+/// Looks up an exact, case-sensitive cursor name. Unknown, prefixed, or non-ASCII names give `None`.
+priv fn shape_from_name(name: [u8]) -> Option<MouseShape> {
+    for entry in SHAPE_NAMES {
+        if shape_bytes_eq(name, entry.0) {
+            return .Some(entry.1)
+        }
+    }
+    .None
+}
+
+priv fn shape_bytes_eq(bytes: [u8], s: str) -> bool {
+    if bytes.len() != s.len() {
+        return false
+    }
+    for i in 0..bytes.len() {
+        if bytes[i] != s.byte(i) {
+            return false
+        }
+    }
+    true
+}

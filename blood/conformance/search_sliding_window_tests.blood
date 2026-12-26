@@ -1,0 +1,244 @@
+/// Translated from Ghostty terminal/search/sliding_window.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "search/sliding_window: SlidingWindow empty needle has no matches" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello")
+    let s = search_new("")
+    search_all(mut s, t)
+    assert s.count() == 0
+}
+
+test "search/sliding_window: SlidingWindow single append" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello. boo! hello. boo!")
+    let s = search_new("boo!")
+    s.update(t)
+    assert s.count() == 2
+    assert search_is(s.get(0), active_at(t, 7, 0), active_at(t, 10, 0))
+    assert search_is(s.get(1), active_at(t, 19, 0), active_at(t, 22, 0))
+}
+
+test "search/sliding_window: SlidingWindow single append case insensitive ASCII" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello. boo! hello. boo!")
+    let s = search_new("Boo!")
+    s.update(t)
+    assert s.count() == 2
+    assert search_is(s.get(0), active_at(t, 7, 0), active_at(t, 10, 0))
+    assert search_is(s.get(1), active_at(t, 19, 0), active_at(t, 22, 0))
+}
+
+test "search/sliding_window: SlidingWindow single append single char" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello. boo! hello. boo!")
+    let s = search_new("b")
+    s.update(t)
+    assert s.count() == 2
+    assert search_is(s.get(0), active_at(t, 7, 0), active_at(t, 7, 0))
+    assert search_is(s.get(1), active_at(t, 19, 0), active_at(t, 19, 0))
+}
+
+test "search/sliding_window: SlidingWindow single append no match" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello. boo! hello. boo!")
+    let s = search_new("nope!")
+    s.update(t)
+    assert s.count() == 0
+}
+
+test "search/sliding_window: SlidingWindow two pages" {
+    let t = search_two_pages()
+    let s = search_new("boo!")
+    search_all(mut s, t)
+    assert s.count() == 2
+    assert search_is(s.get(0), active_at(t, 76, 22), active_at(t, 79, 22))
+    assert search_is(s.get(1), active_at(t, 7, 23), active_at(t, 10, 23))
+}
+
+test "search/sliding_window: SlidingWindow two pages single char" {
+    let t = search_two_pages()
+    let s = search_new("b")
+    search_all(mut s, t)
+    assert s.count() == 2
+    assert search_is(s.get(0), active_at(t, 76, 22), active_at(t, 76, 22))
+    assert search_is(s.get(1), active_at(t, 7, 23), active_at(t, 7, 23))
+}
+
+test "search/sliding_window: SlidingWindow two pages match across boundary" {
+    let t = terminal_with(80, 24, 1000)
+    feed(mut t, times("\r\n", 22))
+    feed(mut t, times("x", 76))
+    feed(mut t, "hell")
+    feed(mut t, "o, world!")
+    let s = search_new("hello, world")
+    search_all(mut s, t)
+    assert s.count() == 1
+    assert search_is(s.get(0), active_at(t, 76, 22), active_at(t, 7, 23))
+}
+
+test "search/sliding_window: SlidingWindow two pages no match across boundary with newline" {
+    let t = terminal_with(80, 24, 1000)
+    feed(mut t, times("\r\n", 22))
+    feed(mut t, times("x", 76))
+    feed(mut t, "hell")
+    feed(mut t, "\r\no, world!")
+    let s = search_new("hello, world")
+    search_all(mut s, t)
+    assert s.count() == 0
+}
+
+test "search/sliding_window: SlidingWindow two pages no match across boundary with newline reverse" {
+    let t = terminal_with(80, 24, 1000)
+    feed(mut t, times("\r\n", 22))
+    feed(mut t, times("x", 76))
+    feed(mut t, "hell")
+    feed(mut t, "\r\no, world!")
+    let s = search_new("hello, world")
+    search_all(mut s, t)
+    assert s.count() == 0
+}
+
+test "search/sliding_window: SlidingWindow two pages no match prunes first page" {
+    let t = search_two_pages()
+    let s = search_new("nope!")
+    search_all(mut s, t)
+    assert s.count() == 0
+}
+
+test "search/sliding_window: SlidingWindow two pages no match keeps both pages" {
+    let t = search_two_pages()
+    let s = search_new(times("x", 1920))
+    search_all(mut s, t)
+    assert s.count() == 0
+}
+
+test "search/sliding_window: SlidingWindow single append across circular buffer boundary" {
+    let t = terminal(80, 24)
+    feed(mut t, "XXXXXXXXXXXXXXXXXXXboo!XXXXX")
+    let first_try = search_new("abc")
+    first_try.update(t)
+    assert first_try.count() == 0
+    let s = search_new("boo")
+    s.update(t)
+    assert s.count() == 1
+    assert search_is(s.get(0), active_at(t, 19, 0), active_at(t, 21, 0))
+}
+
+test "search/sliding_window: SlidingWindow single append match on boundary" {
+    let t = terminal(23, 24)
+    feed(mut t, "o!XXXXXXXXXXXXXXXXXXXbo")
+    feed(mut t, "o!")
+    let first_try = search_new("abcd")
+    first_try.update(t)
+    assert first_try.count() == 0
+    let s = search_new("boo!")
+    s.update(t)
+    assert s.count() == 1
+    // Ghostty repeats the page here; this row holds the second copy of the text.
+    assert search_is(s.get(0), active_at(t, 21, 0), active_at(t, 1, 1))
+}
+
+test "search/sliding_window: SlidingWindow single append reversed" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello. boo! hello. boo!")
+    let s = search_new("boo!")
+    s.update(t)
+    assert s.count() == 2
+    assert search_is(search_newest(s, 0), active_at(t, 19, 0), active_at(t, 22, 0))
+    assert search_is(search_newest(s, 1), active_at(t, 7, 0), active_at(t, 10, 0))
+}
+
+test "search/sliding_window: SlidingWindow single append no match reversed" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello. boo! hello. boo!")
+    let s = search_new("nope!")
+    s.update(t)
+    assert s.count() == 0
+}
+
+test "search/sliding_window: SlidingWindow two pages reversed" {
+    let t = search_two_pages()
+    let s = search_new("boo!")
+    search_all(mut s, t)
+    assert s.count() == 2
+    assert search_is(search_newest(s, 0), active_at(t, 7, 23), active_at(t, 10, 23))
+    assert search_is(search_newest(s, 1), active_at(t, 76, 22), active_at(t, 79, 22))
+}
+
+test "search/sliding_window: SlidingWindow two pages match across boundary reversed" {
+    let t = terminal_with(80, 24, 1000)
+    feed(mut t, times("\r\n", 22))
+    feed(mut t, times("x", 76))
+    feed(mut t, "hell")
+    feed(mut t, "o, world!")
+    let s = search_new("hello, world")
+    search_all(mut s, t)
+    assert s.count() == 1
+    assert search_is(search_newest(s, 0), active_at(t, 76, 22), active_at(t, 7, 23))
+}
+
+test "search/sliding_window: SlidingWindow two pages no match prunes first page reversed" {
+    let t = search_two_pages()
+    let s = search_new("nope!")
+    search_all(mut s, t)
+    assert s.count() == 0
+}
+
+test "search/sliding_window: SlidingWindow two pages no match keeps both pages reversed" {
+    let t = search_two_pages()
+    let s = search_new(times("x", 1920))
+    search_all(mut s, t)
+    assert s.count() == 0
+}
+
+test "search/sliding_window: SlidingWindow single append across circular buffer boundary reversed" {
+    let t = terminal(80, 24)
+    feed(mut t, "XXXXXXXXXXXXXXXXXXXboo!XXXXX")
+    let first_try = search_new("abc")
+    first_try.update(t)
+    assert first_try.count() == 0
+    let s = search_new("boo")
+    s.update(t)
+    assert s.count() == 1
+    assert search_is(search_newest(s, 0), active_at(t, 19, 0), active_at(t, 21, 0))
+}
+
+test "search/sliding_window: SlidingWindow single append match on boundary reversed" {
+    let t = terminal(23, 24)
+    feed(mut t, "o!XXXXXXXXXXXXXXXXXXXbo")
+    feed(mut t, "o!")
+    let first_try = search_new("abcd")
+    first_try.update(t)
+    assert first_try.count() == 0
+    let s = search_new("boo!")
+    s.update(t)
+    assert s.count() == 1
+    assert search_is(search_newest(s, 0), active_at(t, 21, 0), active_at(t, 1, 1))
+}
+
+test "search/sliding_window: SlidingWindow single append soft wrapped" {
+    let t = terminal(4, 5)
+    feed(mut t, "A\r\nxxboo!\r\nC")
+    let s = search_new("boo!")
+    s.update(t)
+    assert s.count() == 1
+    assert search_is(s.get(0), active_at(t, 2, 1), active_at(t, 1, 2))
+}
+
+test "search/sliding_window: SlidingWindow single append reversed soft wrapped" {
+    let t = terminal(4, 5)
+    feed(mut t, "A\r\nxxboo!\r\nC")
+    let s = search_new("boo!")
+    s.update(t)
+    assert s.count() == 1
+    assert search_is(search_newest(s, 0), active_at(t, 2, 1), active_at(t, 1, 2))
+}
+
+test "search/sliding_window: SlidingWindow append whitespace only node" {
+    let t = terminal(80, 24)
+    feed(mut t, times(" ", 81))
+    let s = search_new("x")
+    search_all(mut s, t)
+    assert s.count() == 0
+}

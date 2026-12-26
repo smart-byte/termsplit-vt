@@ -1,0 +1,128 @@
+/// What Ghostty's unit tests ask of a terminal, said with the public interface of `tsvt`.
+///
+/// Ghostty's tests call the functions behind an escape sequence directly. Here a program's bytes do
+/// the same: `t.setCursorPos(2, 3)` is `feed(mut t, "\x1b[2;3H")`.
+namespace conformance
+
+/// `Terminal.init(alloc, .{ .cols, .rows })`.
+fn terminal(cols: u64, rows: u64) -> tsvt.Terminal { tsvt.Terminal.new(tsvt.Config { cols, rows }) }
+
+/// The same with `.max_scrollback_bytes = 0`, or with as many rows of scrollback as a test needs.
+fn terminal_with(cols: u64, rows: u64, scrollback_rows: u64) -> tsvt.Terminal {
+    tsvt.Terminal.new(tsvt.Config { cols, rows, scrollback_rows })
+}
+
+/// `Stream.nextSlice`. A resize that the text asks for is not carried out.
+fn feed_bytes(mut t: tsvt.Terminal, input: [u8]) {
+    let at: u64 = 0
+    while at < input.len() {
+        at += t.write(input[at..input.len()])
+        if at < input.len() { while t.next_event() is .Some(_) {} }
+    }
+}
+
+/// `Stream.nextSlice` for text.
+fn feed(mut t: tsvt.Terminal, input: str) { feed_bytes(mut t, std.bytes.of_str(input)) }
+
+/// `Terminal.printString` and `Screen.testWriteString`: a line feed also returns the carriage.
+fn print(mut t: tsvt.Terminal, text: str) { feed(mut t, text.replace("\n", "\r\n")) }
+
+/// `Terminal.print` of one codepoint.
+fn print_scalar(mut t: tsvt.Terminal, scalar: u32) {
+    let out = std.bytes.Bytes.new()
+    out.push_scalar(scalar)
+    feed_bytes(mut t, out.view_of())
+}
+
+/// `count` times `text`.
+fn times(text: str, count: u64) -> str { text.repeat(count) }
+
+/// The cell that Ghostty calls `.{ .screen = .{ .x, .y } }`: counted from the oldest row.
+fn screen_at(t: tsvt.Terminal, x: u64, y: u64) -> tsvt.Point { tsvt.Point { row: t.first_row() + y, x } }
+
+/// The cell that Ghostty calls `.{ .active = .{ .x, .y } }`: counted from the first row a program can write to.
+fn active_at(t: tsvt.Terminal, x: u64, y: u64) -> tsvt.Point {
+    tsvt.Point { row: t.first_row() + t.scrollback_rows() + y, x }
+}
+
+/// What `Selection.init(start, end, rectangle)` and the selecting functions return.
+fn selected(start: tsvt.Point, end: tsvt.Point) -> Option<tsvt.Selection> {
+    .Some(tsvt.Selection { start, end, rectangle: false })
+}
+
+/// The output of a formatter.
+fn formatted(t: tsvt.Terminal, options: tsvt.FormatOptions) -> str {
+    let out = std.bytes.Bytes.new()
+    t.format(options, mut out)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// `Screen.selectionString(.{ .sel, .trim })`.
+fn selection_string(t: tsvt.Terminal, s: tsvt.Selection, trim: bool) -> str {
+    formatted(t, tsvt.FormatOptions { unwrap: true, trim, selection: .Some(s) })
+}
+
+/// `Terminal.plainString`: the rows a program can write to, soft-wrapped lines on rows of their own.
+fn plain_string(t: tsvt.Terminal) -> str { active_string(t, false) }
+
+/// `Terminal.plainStringUnwrapped`.
+fn plain_string_unwrapped(t: tsvt.Terminal) -> str { active_string(t, true) }
+
+fn active_string(t: tsvt.Terminal, unwrap: bool) -> str {
+    let s = tsvt.Selection { start: active_at(t, 0, 0), end: active_at(t, t.cols() - 1, t.rows() - 1), rectangle: false }
+    formatted(t, tsvt.FormatOptions { unwrap, trim: false, selection: .Some(s) })
+}
+
+/// `Screen.dumpStringAlloc(alloc, .{ .screen = .{} })`: scrollback and screen.
+fn screen_string(t: tsvt.Terminal) -> str { formatted(t, tsvt.FormatOptions { trim: false }) }
+
+/// The codepoints of a cell, the first of which Ghostty calls `cell.codepoint()` and the rest its
+/// grapheme. Empty for a cell without text.
+fn codepoints(t: tsvt.Terminal, at: tsvt.Point) -> Vec<u32> {
+    let row = tsvt.Row.new()
+    let scalars = std.buf.new<u32>()
+    if at.row >= t.first_row() && t.read_row(at.row - t.first_row(), mut row) { t.row_scalars(row, at.x, mut scalars) }
+    let out: Vec<u32> = []
+    for i in 0..scalars.len() { out.push(scalars.get(i)) }
+    out
+}
+
+/// The look of a cell.
+fn style_at(t: tsvt.Terminal, at: tsvt.Point) -> tsvt.Style {
+    let row = tsvt.Row.new()
+    let _ = t.read_row(at.row - t.first_row(), mut row)
+    t.row_style(row, at.x)
+}
+
+/// `tsvt.WIDTH_WIDE`, `WIDTH_TAIL` (Ghostty: `spacer_tail`), `WIDTH_HEAD` (`spacer_head`) or zero.
+fn width_at(t: tsvt.Terminal, at: tsvt.Point) -> u64 {
+    let row = tsvt.Row.new()
+    if !t.read_row(at.row - t.first_row(), mut row) || at.x >= row.used { return 0 }
+    row.cells.get(at.x) & tsvt.CELL_WIDTH
+}
+
+/// What the terminal has answered since the last call.
+fn replies(mut t: tsvt.Terminal) -> str {
+    let out = std.bytes.Bytes.new()
+    t.take_replies(mut out)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// What the terminal has reported since the last call.
+fn events(mut t: tsvt.Terminal) -> Vec<tsvt.Event> {
+    let out: Vec<tsvt.Event> = []
+    while t.next_event() is .Some(e) { out.push(e) }
+    out
+}
+
+/// Every match of a search, newest first, as Ghostty's `ScreenSearch.searchAll` and `matches` give them.
+fn matches(t: tsvt.Terminal, needle: str) -> Vec<tsvt.Match> {
+    let s = tsvt.Search.new(std.bytes.of_str(needle))
+    s.update(t)
+    while !s.step(t, 1000) {}
+    let out: Vec<tsvt.Match> = []
+    for i in 0..s.count() {
+        if s.get(s.count() - 1 - i) is .Some(m) { out.push(m) }
+    }
+    out
+}

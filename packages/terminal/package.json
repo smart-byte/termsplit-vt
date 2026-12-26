@@ -1,0 +1,105 @@
+{
+  "name": "@termsplit/terminal",
+  "version": "0.1.0",
+  "description": "WebGPU and Canvas 2D browser terminal widget with a WebAssembly VT engine (TermSplit VT, written in Blood) or a streamed frame protocol.",
+  "keywords": [
+    "blood",
+    "canvas",
+    "terminal",
+    "terminal-emulator",
+    "vt",
+    "wasm",
+    "webgpu",
+    "xterm"
+  ],
+  "license": "MIT",
+  "author": "TermSplit",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/smart-byte/termsplit-vt.git",
+    "directory": "packages/terminal"
+  },
+  "files": [
+    "dist",
+    "docs",
+    "examples",
+    "CONTRIBUTING.md",
+    "LICENSE",
+    "NOTICE",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./frames": {
+      "import": {
+        "types": "./dist/frames.d.ts",
+        "default": "./dist/frames.js"
+      },
+      "require": {
+        "types": "./dist/frames.d.cts",
+        "default": "./dist/frames.cjs"
+      }
+    },
+    "./wasm": {
+      "import": {
+        "types": "./dist/wasm.d.ts",
+        "default": "./dist/wasm.js"
+      },
+      "require": {
+        "types": "./dist/wasm.d.cts",
+        "default": "./dist/wasm.cjs"
+      }
+    },
+    "./surface": {
+      "import": {
+        "types": "./dist/surface.d.ts",
+        "default": "./dist/surface.js"
+      },
+      "require": {
+        "types": "./dist/surface.d.cts",
+        "default": "./dist/surface.cjs"
+      }
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "vite build",
+    "build:wasm": "../../blood/wasm/build.sh lib/generated",
+    "build:all": "../../blood/wasm/build.sh lib/generated && vite build",
+    "verify:wasm": "./scripts/verify-wasm.sh",
+    "test:package": "node ./scripts/test-package.mjs",
+    "dev": "vite build --watch",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@webgpu/types": "^0.1.72",
+    "binaryen": "132.0.0",
+    "happy-dom": "^21.0.4",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.0",
+    "vite-plugin-dts": "^4.5.0",
+    "vitest": "^4.1.11"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "packageManager": "pnpm@10.28.2"
+}

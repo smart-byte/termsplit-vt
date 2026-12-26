@@ -1,0 +1,1916 @@
+/// Translated from Ghostty terminal/Terminal.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "Terminal: eraseChars clearing wrapped wide char marks spacer head row dirty" {
+    let t = terminal(5, 3)
+    feed(mut t, "ABCD字")
+    assert width_at(t, screen_at(t, 4, 0)) == tsvt.WIDTH_HEAD
+    assert t.row_flags(0) & tsvt.ROW_WRAP != 0
+    feed(mut t, "\x1b[2;1H")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[1X")
+    let _ = t.update(mut frame)
+    assert tsvt.Frame.row_changed(frame, 0)
+    assert tsvt.Frame.row_changed(frame, 1)
+    assert !tsvt.Frame.row_changed(frame, 2)
+    assert width_at(t, screen_at(t, 4, 0)) == 0
+}
+
+test "Terminal: reverseIndex" {
+    let t = terminal(2, 5)
+    feed(mut t, "A\r\nB\r\nC\x1bMD\r\n\r\n")
+    assert term2_plain(t) == "A\nBD\nC"
+}
+
+test "Terminal: reverseIndex from the top" {
+    let t = terminal(2, 5)
+    feed(mut t, "A\r\nB\r\n\r\n\x1b[1;1H\x1bMD\r\n\x1b[1;1H\x1bME\r\n")
+    assert term2_plain(t) == "E\nD\nA\nB"
+}
+
+test "Terminal: reverseIndex top of scrolling region" {
+    let t = terminal(2, 10)
+    feed(mut t, "\x1b[2;1HA\r\nB\r\nC\r\nD\r\n\x1b[2;5r\x1b[2;1H\x1bMX")
+    assert term2_plain(t) == "\nX\nA\nB\nC"
+}
+
+test "Terminal: reverseIndex top of screen" {
+    let t = terminal(5, 5)
+    feed(mut t, "A\x1b[2;1HB\x1b[3;1HC\x1b[1;1H\x1bMX")
+    assert term2_plain(t) == "X\nA\nB\nC"
+}
+
+test "Terminal: reverseIndex not top of screen" {
+    let t = terminal(5, 5)
+    feed(mut t, "A\x1b[2;1HB\x1b[3;1HC\x1b[2;1H\x1bMX")
+    assert term2_plain(t) == "X\nB\nC"
+}
+
+test "Terminal: reverseIndex top/bottom margins" {
+    let t = terminal(5, 5)
+    feed(mut t, "A\x1b[2;1HB\x1b[3;1HC\x1b[2;3r\x1b[2;1H\x1bM")
+    assert term2_plain(t) == "A\n\nB"
+}
+
+test "Terminal: reverseIndex outside top/bottom margins" {
+    let t = terminal(5, 5)
+    feed(mut t, "A\x1b[2;1HB\x1b[3;1HC\x1b[2;3r\x1b[1;1H\x1bM")
+    assert term2_plain(t) == "A\nB\nC"
+}
+
+test "Terminal: reverseIndex left/right margins" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABC\r\nDEF\r\nGHI\x1b[?69h\x1b[2;3s\x1b[1;2H\x1bM")
+    assert term2_plain(t) == "A\nDBC\nGEF\n HI"
+}
+
+test "Terminal: reverseIndex outside left/right margins" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABC\r\nDEF\r\nGHI\x1b[?69h\x1b[2;3s\x1b[1;1H\x1bM")
+    assert term2_plain(t) == "ABC\nDEF\nGHI"
+}
+
+test "Terminal: index" {
+    let t = terminal(2, 5)
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1bDA")
+    let _ = t.update(mut frame)
+    assert !tsvt.Frame.row_changed(frame, 0)
+    assert tsvt.Frame.row_changed(frame, 1)
+    assert term2_plain(t) == "\nA"
+}
+
+test "Terminal: index from the bottom" {
+    let t = terminal(2, 5)
+    feed(mut t, "\x1b[5;1HA\x1b[1D")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1bDB")
+    let _ = t.update(mut frame)
+    assert tsvt.Frame.row_changed(frame, 3)
+    assert tsvt.Frame.row_changed(frame, 4)
+    assert term2_plain(t) == "\n\n\nA\nB"
+}
+
+test "Terminal: index scrolling with hyperlink" {
+    let t = terminal(2, 5)
+    feed(mut t, "\x1b[5;1H\x1b]8;;http://example.com\x1b\\A\x1b]8;;\x1b\\\x1b[1D\x1bDB")
+    assert term2_plain(t) == "\n\n\nA\nB"
+    assert term2_link_at(t, 0, 3)
+    assert !term2_link_at(t, 0, 4)
+}
+
+test "Terminal: index outside of scrolling region" {
+    let t = terminal(2, 5)
+    assert t.cursor().y == 0
+    feed(mut t, "\x1b[2;5r")
+    feed(mut t, "\x1bD")
+    assert t.cursor().y == 1
+}
+
+test "Terminal: index from the bottom outside of scroll region" {
+    let t = terminal(2, 5)
+    feed(mut t, "\x1b[1;2r\x1b[5;1HA")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1bDB")
+    let _ = t.update(mut frame)
+    assert tsvt.Frame.row_changed(frame, 4)
+    assert term2_plain(t) == "\n\n\n\nAB"
+}
+
+test "Terminal: index no scroll region, top of screen" {
+    let t = terminal(5, 5)
+    feed(mut t, "A")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1bDX")
+    let _ = t.update(mut frame)
+    assert !tsvt.Frame.row_changed(frame, 0)
+    assert tsvt.Frame.row_changed(frame, 1)
+    assert term2_plain(t) == "A\n X"
+}
+
+test "Terminal: index bottom of primary screen" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[5;1HA")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1bDX")
+    let _ = t.update(mut frame)
+    assert tsvt.Frame.row_changed(frame, 3)
+    assert tsvt.Frame.row_changed(frame, 4)
+    assert term2_plain(t) == "\n\n\nA\n X"
+}
+
+test "Terminal: index bottom of primary screen background sgr" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[5;1HA\x1b[48;2;255;0;0m\x1bD")
+    assert term2_plain(t) == "\n\n\nA"
+    for x in 0..5 { assert term2_bg_at(t, active_at(t, x, 4)) == term2_red_bg() }
+}
+
+test "Terminal: index inside scroll region" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[1;3rA")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1bDX")
+    let _ = t.update(mut frame)
+    assert !tsvt.Frame.row_changed(frame, 0)
+    assert tsvt.Frame.row_changed(frame, 1)
+    assert term2_plain(t) == "A\n X"
+}
+
+test "Terminal: index bottom of scroll region with hyperlinks" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[1;2rA\x1bD\r\x1b]8;;http://example.com\x1b\\B\x1b]8;;\x1b\\\x1bD\rC")
+    assert term2_plain(t) == "B\nC"
+    assert term2_link_at(t, 0, 0)
+    assert !term2_link_at(t, 0, 1)
+}
+
+test "Terminal: index bottom of scroll region clear hyperlinks" {
+    let t = terminal_with(5, 5, 0)
+    feed(mut t, "\x1b[2;3r\x1b[2;1H\x1b]8;;http://example.com\x1b\\A\x1b]8;;\x1b\\\x1bD\rB\x1bD\rC")
+    assert term2_plain(t) == "\nB\nC"
+    for y in 1..3 { assert !term2_link_at(t, 0, y) }
+}
+
+test "Terminal: index bottom of scroll region with background SGR" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[1;3r\x1b[4;1HB\x1b[3;1HA\x1b[48;2;255;0;0m\x1bD")
+    assert term2_plain(t) == "\nA\n\nB"
+    for x in 0..5 { assert term2_bg_at(t, active_at(t, x, 2)) == term2_red_bg() }
+}
+
+test "Terminal: index bottom of primary screen with scroll region" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[1;3r\x1b[3;1HA\x1b[5;1H")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1bD\x1bD\x1bDX")
+    let _ = t.update(mut frame)
+    for y in 0..4 { assert !tsvt.Frame.row_changed(frame, y) }
+    assert tsvt.Frame.row_changed(frame, 4)
+    assert term2_plain(t) == "\n\nA\n\nX"
+}
+
+test "Terminal: index outside left/right margin" {
+    let t = terminal(10, 5)
+    feed(mut t, "\x1b[1;3r\x1b[?69h\x1b[4;6s\x1b[3;3HA\x1b[3;1H")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1bDX")
+    let _ = t.update(mut frame)
+    assert tsvt.Frame.row_changed(frame, 2)
+    assert term2_plain(t) == "\n\nX A"
+}
+
+test "Terminal: index inside left/right margin" {
+    let t = terminal(10, 5)
+    feed(mut t, "AAAAAA\r\nAAAAAA\r\nAAAAAA\x1b[?69h\x1b[1;3r\x1b[1;3s\x1b[3;1H")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1bD")
+    let _ = t.update(mut frame)
+    assert tsvt.Frame.row_changed(frame, 0)
+    assert tsvt.Frame.row_changed(frame, 1)
+    assert tsvt.Frame.row_changed(frame, 2)
+    assert t.cursor().y == 2 && t.cursor().x == 0
+    assert term2_plain(t) == "AAAAAA\nAAAAAA\n   AAA"
+}
+
+test "Terminal: index bottom of scroll region creates scrollback" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[1;3r1\r\n2\r\n3\x1b[4;1HX\x1b[3;1H\x1bDY")
+    assert term2_active(t) == "2\n3\nY\nX"
+    assert term2_screen(t) == "1\n2\n3\nY\nX"
+}
+
+test "Terminal: index bottom of scroll region no scrollback" {
+    let t = terminal_with(5, 5, 0)
+    feed(mut t, "\x1b[1;3r\x1b[4;1HB\x1b[3;1HA\x1bDX")
+    assert term2_plain(t) == "\nA\n X\nB"
+}
+
+test "Terminal: index bottom of scroll region blank line preserves SGR" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[1;3r1\r\n2\r\n3\x1b[4;1HX\x1b[3;1H\x1b[48;2;255;0;0m\x1bD")
+    assert term2_active(t) == "2\n3\n\nX"
+    assert term2_screen(t) == "1\n2\n3\n\nX"
+    for x in 0..5 { assert term2_bg_at(t, active_at(t, x, 2)) == term2_red_bg() }
+}
+
+test "Terminal: index bottom of scroll region with top margin and background SGR" {
+    let t = terminal(5, 5)
+    feed(mut t, "1\r\n2\r\n3\r\n4\r\n5\x1b[2;4r\x1b[4;1H\x1b[48;2;255;0;0m\x1bD")
+    assert term2_plain(t) == "1\n3\n4\n\n5"
+    assert t.cursor().y == 3
+    for x in 0..5 { assert term2_bg_at(t, active_at(t, x, 3)) == term2_red_bg() }
+}
+
+test "Terminal: index bottom of alt screen full region" {
+    let t = terminal(5, 3)
+    feed(mut t, "\x1b[?1049hA\r\nB\r\nC\x1bD\rD")
+    assert term2_plain(t) == "B\nC\nD"
+    assert term2_screen(t) == "B\nC\nD"
+    feed(mut t, "\x1b[?1049l")
+    assert term2_plain(t) == ""
+}
+
+test "Terminal: index bottom of alt screen top region" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?1049h1\r\n2\r\n3\r\n4\r\n5\x1b[1;4r\x1b[4;1H\x1bDX")
+    assert term2_plain(t) == "2\n3\n4\nX\n5"
+    assert term2_screen(t) == "2\n3\n4\nX\n5"
+}
+
+test "Terminal: scrollUp top region no scrollback" {
+    let t = terminal_with(5, 5, 0)
+    feed(mut t, "A\r\nB\r\nC\r\nD\r\nE\x1b[1;3r\x1b[S")
+    assert term2_plain(t) == "B\nC\n\nD\nE"
+    assert term2_screen(t) == "B\nC\n\nD\nE"
+}
+
+test "Terminal: cursorUp basic" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[3;1HA\x1b[10AX")
+    assert term2_plain(t) == " X\n\nA"
+}
+
+test "Terminal: cursorUp below top scroll margin" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[2;4r\x1b[3;1HA\x1b[5AX")
+    assert term2_plain(t) == "\n X\nA"
+}
+
+test "Terminal: cursorUp above top scroll margin" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[3;5r\x1b[3;1HA\x1b[2;1H\x1b[10AX")
+    assert term2_plain(t) == "X\n\nA"
+}
+
+test "Terminal: cursorUp resets wrap" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABCDE")
+    assert t.cursor().pending_wrap
+    feed(mut t, "\x1b[1A")
+    assert !t.cursor().pending_wrap
+    feed(mut t, "X")
+    assert term2_plain(t) == "ABCDX"
+}
+
+test "Terminal: cursorLeft no wrap" {
+    let t = terminal(10, 5)
+    feed(mut t, "A\r\nB\x1b[10D")
+    assert term2_plain(t) == "A\nB"
+}
+
+test "Terminal: cursorLeft stops at left margin" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?69h\x1b[3;5s\x1b[1;4H\x1b[100DX")
+    assert term2_plain(t) == "  X"
+}
+
+test "Terminal: cursorLeft left of left margin" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?69h\x1b[4;5s\x1b[1;3H\x1b[100DX")
+    assert term2_plain(t) == "X"
+}
+
+test "Terminal: backspace at left margin" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?69h\x1b[3;5s\x1b[1;3H\x08X")
+    assert term2_plain(t) == "  X"
+}
+
+test "Terminal: cursorLeft unsets pending wrap state" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABCDE")
+    assert t.cursor().pending_wrap
+    feed(mut t, "\x1b[1D")
+    assert !t.cursor().pending_wrap
+    feed(mut t, "X")
+    assert term2_plain(t) == "ABCXE"
+}
+
+test "Terminal: cursorLeft unsets pending wrap state with longer jump" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABCDE")
+    assert t.cursor().pending_wrap
+    feed(mut t, "\x1b[3D")
+    assert !t.cursor().pending_wrap
+    feed(mut t, "X")
+    assert term2_plain(t) == "AXCDE"
+}
+
+test "Terminal: cursorLeft reverse wrap with pending wrap state" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?7h\x1b[?45hABCDE")
+    assert t.cursor().pending_wrap
+    feed(mut t, "\x1b[1D")
+    assert !t.cursor().pending_wrap
+    feed(mut t, "X")
+    assert term2_plain(t) == "ABCDX"
+}
+
+test "Terminal: cursorLeft reverse wrap with pending wrap above top margin" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?7h\x1b[?45h\x1b[?69h\x1b[1;2sAB\x1b7\x1b[2;5s\x1b[3;5r\x1b8")
+    assert t.cursor().pending_wrap
+    feed(mut t, "\x1b[1D")
+    assert !t.cursor().pending_wrap
+    assert t.cursor().x == 1 && t.cursor().y == 0
+    feed(mut t, "X")
+    assert term2_plain(t) == "AX"
+}
+
+test "Terminal: cursorLeft reverse wrap extended with pending wrap state" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?7h\x1b[?1045hABCDE")
+    assert t.cursor().pending_wrap
+    feed(mut t, "\x1b[1D")
+    assert !t.cursor().pending_wrap
+    feed(mut t, "X")
+    assert term2_plain(t) == "ABCDX"
+}
+
+test "Terminal: cursorLeft reverse wrap" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?7h\x1b[?45hABCDE1\x1b[2DX")
+    assert t.cursor().pending_wrap
+    assert term2_plain(t) == "ABCDX\n1"
+}
+
+test "Terminal: cursorLeft reverse wrap with no soft wrap" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?7h\x1b[?45hABCDE\r\n1\x1b[2DX")
+    assert term2_plain(t) == "ABCDE\nX"
+}
+
+test "Terminal: cursorLeft reverse wrap before left margin" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?7h\x1b[?45h\x1b[3r\x1b[1DX")
+    assert term2_plain(t) == "\n\nX"
+}
+
+test "Terminal: cursorLeft extended reverse wrap" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?7h\x1b[?1045hABCDE\r\n1\x1b[2DX")
+    assert term2_plain(t) == "ABCDX\n1"
+}
+
+test "Terminal: cursorLeft extended reverse wrap bottom wraparound" {
+    let t = terminal(5, 3)
+    feed(mut t, "\x1b[?7h\x1b[?1045hABCDE\r\n1\x1b[7DX")
+    assert term2_plain(t) == "ABCDE\n1\n    X"
+}
+
+test "Terminal: cursorLeft extended reverse wrap is priority if both set" {
+    let t = terminal(5, 3)
+    feed(mut t, "\x1b[?7h\x1b[?45h\x1b[?1045hABCDE\r\n1\x1b[7DX")
+    assert term2_plain(t) == "ABCDE\n1\n    X"
+}
+
+test "Terminal: cursorLeft extended reverse wrap above top scroll region" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?7h\x1b[?1045h\x1b[3r\x1b[2;1H\x1b[1000D")
+    assert t.cursor().x == 0 && t.cursor().y == 0
+}
+
+test "Terminal: cursorLeft reverse wrap on first row" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?7h\x1b[?45h\x1b[3r\x1b[1;2H\x1b[1000D")
+    assert t.cursor().x == 0 && t.cursor().y == 0
+}
+
+test "Terminal: cursorDown basic" {
+    let t = terminal(5, 5)
+    feed(mut t, "A\x1b[10BX")
+    assert term2_plain(t) == "A\n\n\n\n X"
+}
+
+test "Terminal: cursorDown above bottom scroll margin" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[1;3rA\x1b[10BX")
+    assert term2_plain(t) == "A\n\n X"
+}
+
+test "Terminal: cursorDown below bottom scroll margin" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[1;3rA\x1b[4;1H\x1b[10BX")
+    assert term2_plain(t) == "A\n\n\n\nX"
+}
+
+test "Terminal: cursorDown resets wrap" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABCDE")
+    assert t.cursor().pending_wrap
+    feed(mut t, "\x1b[1B")
+    assert !t.cursor().pending_wrap
+    feed(mut t, "X")
+    assert term2_plain(t) == "ABCDE\n    X"
+}
+
+test "Terminal: cursorRight resets wrap" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABCDE")
+    assert t.cursor().pending_wrap
+    feed(mut t, "\x1b[1C")
+    assert !t.cursor().pending_wrap
+    feed(mut t, "X")
+    assert term2_plain(t) == "ABCDX"
+}
+
+test "Terminal: cursorRight to the edge of screen" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[100CX")
+    assert term2_plain(t) == "    X"
+}
+
+test "Terminal: cursorRight left of right margin" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?69h\x1b[1;3s\x1b[100CX")
+    assert term2_plain(t) == "  X"
+}
+
+test "Terminal: cursorRight right of right margin" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?69h\x1b[1;3s\x1b[1;4H\x1b[100CX")
+    assert term2_plain(t) == "    X"
+}
+
+test "Terminal: deleteLines simple" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABC\r\nDEF\r\nGHI\x1b[2;2H")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[1M")
+    let _ = t.update(mut frame)
+    assert !tsvt.Frame.row_changed(frame, 0)
+    for y in 1..4 { assert tsvt.Frame.row_changed(frame, y) }
+    assert term2_plain(t) == "ABC\nGHI"
+}
+
+test "Terminal: deleteLines colors with bg color" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABC\r\nDEF\r\nGHI\x1b[2;2H\x1b[48;2;255;0;0m\x1b[1M")
+    assert term2_plain(t) == "ABC\nGHI"
+    for x in 0..5 { assert term2_bg_at(t, active_at(t, x, 4)) == term2_red_bg() }
+}
+
+test "Terminal: deleteLines across page boundary marks all shifted rows dirty" {
+    let t = terminal(10, 5)
+    feed(mut t, "\n\n\n\n\n\n\n\n\n\n1AAAA\r\n2BBBB\r\n3CCCC\r\n4DDDD\r\n5EEEE\x1b[1;1H")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[1M")
+    let _ = t.update(mut frame)
+    for y in 0..5 { assert tsvt.Frame.row_changed(frame, y) }
+    assert term2_plain(t) == "2BBBB\n3CCCC\n4DDDD\n5EEEE"
+}
+
+test "Terminal: deleteLines hyperlink-dense row crosses page boundary" {
+    let t = terminal(10, 5)
+    feed(mut t, "\n\n\n\n\n\n\n\n\n\n\x1b[1;1H0\x1b[2;1H1\x1b[3;1H2\x1b[5;1H4\x1b[4;1H\x1b]8;;http://example.com/0\x1b\\A\x1b]8;;\x1b\\\x1b]8;;http://example.com/1\x1b\\B\x1b]8;;\x1b\\\x1b]8;;http://example.com/2\x1b\\C\x1b]8;;\x1b\\\x1b]8;;http://example.com/3\x1b\\D\x1b]8;;\x1b\\\x1b]8;;http://example.com/4\x1b\\E\x1b]8;;\x1b\\\x1b]8;;http://example.com/5\x1b\\F\x1b]8;;\x1b\\\x1b]8;;http://example.com/6\x1b\\G\x1b]8;;\x1b\\\x1b]8;;http://example.com/7\x1b\\H\x1b]8;;\x1b\\\x1b]8;;http://example.com/8\x1b\\I\x1b]8;;\x1b\\\x1b]8;;http://example.com/9\x1b\\J\x1b]8;;\x1b\\\x1b[1;1H\x1b[1M")
+    assert term2_plain(t) == "1\n2\nABCDEFGHIJ\n4"
+    let uris = ["http://example.com/0", "http://example.com/1", "http://example.com/2", "http://example.com/3", "http://example.com/4", "http://example.com/5", "http://example.com/6", "http://example.com/7", "http://example.com/8", "http://example.com/9"]
+    for x in 0..10 { assert term2_cell_vt(t, x, 2, tsvt.FORMAT_HYPERLINK).contains(uris[x]) }
+}
+
+test "Terminal: deleteLines (legacy)" {
+    let t = terminal(80, 80)
+    feed(mut t, "A\r\nB\r\nC\r\nD\x1b[2A\x1b[1ME\r\n")
+    assert t.cursor().x == 0 && t.cursor().y == 2
+    assert term2_plain(t) == "A\nE\nD"
+}
+
+test "Terminal: deleteLines with scroll region" {
+    let t = terminal(80, 80)
+    feed(mut t, "A\r\nB\r\nC\r\nD\x1b[1;3r\x1b[1;1H")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[1M")
+    let _ = t.update(mut frame)
+    assert tsvt.Frame.row_changed(frame, 0)
+    assert tsvt.Frame.row_changed(frame, 1)
+    assert tsvt.Frame.row_changed(frame, 2)
+    assert !tsvt.Frame.row_changed(frame, 3)
+    feed(mut t, "E\r\n")
+    assert term2_plain(t) == "E\nC\n\nD"
+}
+
+test "Terminal: deleteLines with scroll region, large count" {
+    let t = terminal(80, 80)
+    feed(mut t, "A\r\nB\r\nC\r\nD\x1b[1;3r\x1b[1;1H")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[5M")
+    let _ = t.update(mut frame)
+    assert tsvt.Frame.row_changed(frame, 0)
+    assert tsvt.Frame.row_changed(frame, 1)
+    assert tsvt.Frame.row_changed(frame, 2)
+    assert !tsvt.Frame.row_changed(frame, 3)
+    feed(mut t, "E\r\n")
+    assert term2_plain(t) == "E\n\n\nD"
+}
+
+test "Terminal: deleteLines with scroll region, cursor outside of region" {
+    let t = terminal(80, 80)
+    feed(mut t, "A\r\nB\r\nC\r\nD\x1b[1;3r\x1b[4;1H")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[1M")
+    let _ = t.update(mut frame)
+    for y in 0..4 { assert !tsvt.Frame.row_changed(frame, y) }
+    assert term2_plain(t) == "A\nB\nC\nD"
+}
+
+test "Terminal: deleteLines resets pending wrap" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABCDE")
+    assert t.cursor().pending_wrap
+    feed(mut t, "\x1b[1M")
+    assert !t.cursor().pending_wrap
+    feed(mut t, "B")
+    assert term2_plain(t) == "B"
+}
+
+test "Terminal: deleteLines resets wrap" {
+    let t = terminal(3, 3)
+    feed(mut t, "1\r\nABCDEF\x1b[1;2r\x1b[1;1H\x1b[1MX")
+    assert term2_plain(t) == "XBC\n\nDEF"
+    for y in 0..3 { assert t.row_flags(y) & tsvt.ROW_WRAP == 0 }
+}
+
+test "Terminal: deleteLines left/right scroll region" {
+    let t = terminal(10, 10)
+    feed(mut t, "ABC123\r\nDEF456\r\nGHI789\x1b[?69h\x1b[2;4s\x1b[2;2H")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[1M")
+    let _ = t.update(mut frame)
+    assert !tsvt.Frame.row_changed(frame, 0)
+    for y in 1..3 { assert tsvt.Frame.row_changed(frame, y) }
+    assert term2_plain(t) == "ABC123\nDHI756\nG   89"
+}
+
+test "Terminal: deleteLines left/right scroll region from top" {
+    let t = terminal(10, 10)
+    feed(mut t, "ABC123\r\nDEF456\r\nGHI789\x1b[?69h\x1b[2;4s\x1b[1;2H")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[1M")
+    let _ = t.update(mut frame)
+    for y in 0..3 { assert tsvt.Frame.row_changed(frame, y) }
+    assert term2_plain(t) == "AEF423\nDHI756\nG   89"
+}
+
+test "Terminal: deleteLines left/right scroll region high count" {
+    let t = terminal(10, 10)
+    feed(mut t, "ABC123\r\nDEF456\r\nGHI789\x1b[?69h\x1b[2;4s\x1b[2;2H")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[100M")
+    let _ = t.update(mut frame)
+    assert !tsvt.Frame.row_changed(frame, 0)
+    for y in 1..3 { assert tsvt.Frame.row_changed(frame, y) }
+    assert term2_plain(t) == "ABC123\nD   56\nG   89"
+}
+
+test "Terminal: deleteLines wide character spacer head" {
+    let t = terminal(5, 3)
+    feed(mut t, "AAAAABBBB😀CCC\x1b[1;1H\x1b[1M")
+    assert term2_plain(t) == "BBBB\n😀CCC"
+    assert term2_plain_unwrapped(t) == "BBBB😀CCC"
+}
+
+test "Terminal: deleteLines wide character spacer head left scroll margin" {
+    let t = terminal(5, 3)
+    feed(mut t, "AAAAABBBB😀CCC\x1b[?69h\x1b[3;5s\x1b[1;3H\x1b[1M")
+    assert term2_plain(t) == "AABB\nBBCCC\n😀"
+    assert term2_plain_unwrapped(t) == "AABB BBCCC😀"
+}
+
+test "Terminal: deleteLines wide character spacer head right scroll margin" {
+    let t = terminal(5, 3)
+    feed(mut t, "AAAAABBBB😀CCC\x1b[?69h\x1b[1;4s\x1b[1;1H\x1b[1M")
+    assert term2_plain(t) == "BBBBA\n😀CC\n    C"
+    assert term2_plain_unwrapped(t) == "BBBBA😀CC     C"
+}
+
+test "Terminal: deleteLines wide character spacer head left and right scroll margin" {
+    let t = terminal(5, 3)
+    feed(mut t, "AAAAABBBB😀CCC\x1b[?69h\x1b[3;4s\x1b[1;3H\x1b[1M")
+    assert term2_plain(t) == "AABBA\nBBCC\n😀  C"
+    assert term2_plain_unwrapped(t) == "AABBABBCC😀  C"
+}
+
+test "Terminal: deleteLines wide character spacer head left (< 2) and right scroll margin" {
+    let t = terminal(5, 3)
+    feed(mut t, "AAAAABBBB😀CCC\x1b[?69h\x1b[2;4s\x1b[1;2H\x1b[1M")
+    assert term2_plain(t) == "ABBBA\nB CC\n    C"
+    assert term2_plain_unwrapped(t) == "ABBBAB CC     C"
+}
+
+test "Terminal: deleteLines wide characters split by left/right scroll region boundaries" {
+    let t = terminal(5, 2)
+    feed(mut t, "AAAAA\r\n😀B😀\x1b[?69h\x1b[2;4s\x1b[1;2H\x1b[1M")
+    assert term2_plain(t) == "A B A"
+}
+
+test "Terminal: default style is empty" {
+    let t = terminal(5, 5)
+    feed(mut t, "A")
+    assert codepoints(t, screen_at(t, 0, 0)) == [65]
+    assert style_at(t, screen_at(t, 0, 0)) == tsvt.Style {}
+}
+
+test "Terminal: bold style" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[1mA")
+    assert codepoints(t, screen_at(t, 0, 0)) == [65]
+    assert style_at(t, screen_at(t, 0, 0)).attrs != 0
+}
+
+test "Terminal: garbage collect overwritten" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[1mA\x1b[1;1H\x1b[0mB")
+    assert codepoints(t, screen_at(t, 0, 0)) == [66]
+    assert style_at(t, screen_at(t, 0, 0)) == tsvt.Style {}
+}
+
+test "Terminal: do not garbage collect old styles in use" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[1mA\x1b[0mB")
+    assert codepoints(t, screen_at(t, 1, 0)) == [66]
+    assert style_at(t, screen_at(t, 1, 0)) == tsvt.Style {}
+}
+
+test "Terminal: DECALN" {
+    let t = terminal(2, 2)
+    feed(mut t, "A\r\nB")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b#8")
+    let _ = t.update(mut frame)
+    assert t.cursor().y == 0 && t.cursor().x == 0
+    for y in 0..2 { assert tsvt.Frame.row_changed(frame, y) }
+    assert term2_plain(t) == "EE\nEE"
+}
+
+test "Terminal: decaln reset margins" {
+    let t = terminal(3, 3)
+    feed(mut t, "\x1b[?6h\x1b[2;3r\x1b#8\x1b[T")
+    assert term2_plain(t) == "\nEEE\nEEE"
+}
+
+test "Terminal: decaln preserves color" {
+    let t = terminal(3, 3)
+    feed(mut t, "\x1b[48;2;255;0;0m\x1b[?6h\x1b[2;3r\x1b#8\x1b[T")
+    assert term2_plain(t) == "\nEEE\nEEE"
+    assert term2_bg_at(t, active_at(t, 0, 0)) == term2_red_bg()
+}
+
+test "Terminal: DECALN resets graphemes with protected mode" {
+    let t = terminal(3, 3)
+    feed(mut t, "\x1bV\x1b[?2027h\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b#8")
+    let _ = t.update(mut frame)
+    assert t.cursor().y == 0 && t.cursor().x == 0
+    assert term2_pen_protected(t)
+    for y in 0..3 { assert tsvt.Frame.row_changed(frame, y) }
+    assert term2_plain(t) == "EEE\nEEE\nEEE"
+}
+
+test "Terminal: insertBlanks" {
+    let t = terminal(5, 2)
+    feed(mut t, "ABC\x1b[1;1H")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[2@")
+    let _ = t.update(mut frame)
+    assert tsvt.Frame.row_changed(frame, 0)
+    assert !tsvt.Frame.row_changed(frame, 1)
+    assert term2_plain(t) == "  ABC"
+}
+
+test "Terminal: insertBlanks pushes off end" {
+    let t = terminal(3, 2)
+    feed(mut t, "ABC\x1b[1;1H")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[2@")
+    let _ = t.update(mut frame)
+    assert tsvt.Frame.row_changed(frame, 0)
+    assert term2_plain(t) == "  A"
+}
+
+test "Terminal: insertBlanks more than size" {
+    let t = terminal(3, 2)
+    feed(mut t, "ABC\x1b[1;1H")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[5@")
+    let _ = t.update(mut frame)
+    assert tsvt.Frame.row_changed(frame, 0)
+    assert term2_plain(t) == ""
+}
+
+test "Terminal: insertBlanks no scroll region, fits" {
+    let t = terminal(10, 10)
+    feed(mut t, "ABC\x1b[1;1H")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[2@")
+    let _ = t.update(mut frame)
+    assert tsvt.Frame.row_changed(frame, 0)
+    assert term2_plain(t) == "  ABC"
+}
+
+test "Terminal: insertBlanks preserves background sgr" {
+    let t = terminal(10, 10)
+    feed(mut t, "ABC\x1b[1;1H\x1b[48;2;255;0;0m\x1b[2@")
+    assert term2_plain(t) == "  ABC"
+    assert term2_bg_at(t, active_at(t, 0, 0)) == term2_red_bg()
+}
+
+test "Terminal: insertBlanks shift off screen" {
+    let t = terminal(5, 10)
+    feed(mut t, "  ABC\x1b[1;3H")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[2@")
+    let _ = t.update(mut frame)
+    assert tsvt.Frame.row_changed(frame, 0)
+    feed(mut t, "X")
+    assert term2_plain(t) == "  X A"
+}
+
+test "Terminal: insertBlanks split multi-cell character" {
+    let t = terminal(5, 10)
+    feed(mut t, "123\u{6a4b}\x1b[1;1H")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[1@")
+    let _ = t.update(mut frame)
+    assert tsvt.Frame.row_changed(frame, 0)
+    assert term2_plain(t) == " 123"
+}
+
+test "Terminal: insertBlanks inside left/right scroll region" {
+    let t = terminal(10, 10)
+    feed(mut t, "\x1b[?69h\x1b[3;5s\x1b[1;3HABC\x1b[1;3H")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[2@")
+    let _ = t.update(mut frame)
+    assert tsvt.Frame.row_changed(frame, 0)
+    feed(mut t, "X")
+    assert term2_plain(t) == "  X A"
+}
+
+test "Terminal: insertBlanks outside left/right scroll region" {
+    let t = terminal(6, 10)
+    feed(mut t, "\x1b[?69h\x1b[3;5s\x1b[1;4HAB\x1b[1;6HC")
+    assert t.cursor().pending_wrap
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[2@")
+    let _ = t.update(mut frame)
+    assert !tsvt.Frame.row_changed(frame, 0)
+    assert !t.cursor().pending_wrap
+    feed(mut t, "X")
+    assert term2_plain(t) == "   ABX"
+}
+
+test "Terminal: insertBlanks left/right scroll region large count" {
+    let t = terminal(10, 10)
+    feed(mut t, "\x1b[?6h\x1b[?69h\x1b[3;5s\x1b[1;1H")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[140@")
+    let _ = t.update(mut frame)
+    assert !tsvt.Frame.row_changed(frame, 0)
+    feed(mut t, "X")
+    assert term2_plain(t) == "  X"
+}
+
+test "Terminal: insertBlanks deleting graphemes" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?2027hABC\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\x1b[1;1H")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[4@")
+    let _ = t.update(mut frame)
+    assert tsvt.Frame.row_changed(frame, 0)
+    assert term2_plain(t) == "    A"
+}
+
+test "Terminal: insertBlanks shift graphemes" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?2027hA\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\x1b[1;1H")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[1@")
+    let _ = t.update(mut frame)
+    assert tsvt.Frame.row_changed(frame, 0)
+    assert term2_plain(t) == " A\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}"
+}
+
+test "Terminal: insertBlanks split multi-cell character from tail" {
+    let t = terminal(5, 10)
+    feed(mut t, "\u{6a4b}123\x1b[1;2H\x1b[1@")
+    assert term2_plain(t) == "   12"
+}
+
+test "Terminal: insertBlanks shifts hyperlinks" {
+    let t = terminal(10, 2)
+    feed(mut t, "\x1b]8;;http://example.com\x1b\\ABC\x1b[1;1H\x1b[2@")
+    assert term2_plain(t) == "  ABC"
+    feed(mut t, "\x1b]8;;\x1b\\")
+    for x in 2..5 { assert term2_link_at(t, x, 0) }
+    for x in 0..2 { assert !term2_link_at(t, x, 0) }
+}
+
+test "Terminal: insertBlanks pushes hyperlink off end completely" {
+    let t = terminal(3, 2)
+    feed(mut t, "\x1b]8;;http://example.com\x1b\\ABC\x1b[1;1H\x1b[3@")
+    assert term2_plain(t) == ""
+    feed(mut t, "\x1b]8;;\x1b\\")
+    for x in 0..3 { assert !term2_link_at(t, x, 0) }
+}
+
+test "Terminal: insertBlanks wide char straddling right margin" {
+    let t = terminal(10, 5)
+    feed(mut t, "\x1b[1;1HABCD\u{6a4b}\x1b[?69h\x1b[1;5s\x1b[1;3H\x1b[1@")
+    assert term2_plain(t) == "AB CD"
+}
+
+test "Terminal: insertBlanks wide char spacer_tail orphaned beyond right margin" {
+    let t = terminal(10, 5)
+    feed(mut t, "\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\x1b[?69h\x1b[1;9sa\x1b[8@")
+    assert term2_plain(t) == "a"
+}
+
+test "Terminal: insert mode with space" {
+    let t = terminal(10, 2)
+    feed(mut t, "hello\x1b[1;2H\x1b[4hX")
+    assert term2_plain(t) == "hXello"
+}
+
+test "Terminal: insert mode doesn't wrap pushed characters" {
+    let t = terminal(5, 2)
+    feed(mut t, "hello\x1b[1;2H\x1b[4hX")
+    assert term2_plain(t) == "hXell"
+}
+
+test "Terminal: insert mode does nothing at the end of the line" {
+    let t = terminal(5, 2)
+    feed(mut t, "hello\x1b[4hX")
+    assert term2_plain(t) == "hello\nX"
+}
+
+test "Terminal: insert mode with wide characters" {
+    let t = terminal(5, 2)
+    feed(mut t, "hello\x1b[1;2H\x1b[4h\u{1F600}")
+    assert term2_plain(t) == "h\u{1F600}el"
+}
+
+test "Terminal: insert mode with wide characters at end" {
+    let t = terminal(5, 2)
+    feed(mut t, "well\x1b[4h\u{1F600}")
+    assert term2_plain(t) == "well\n\u{1F600}"
+}
+
+test "Terminal: insert mode pushing off wide character" {
+    let t = terminal(5, 2)
+    feed(mut t, "123\u{1F600}\x1b[4h\x1b[1;1HX")
+    assert term2_plain(t) == "X123"
+}
+
+test "Terminal: deleteChars" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABCDE\x1b[1;2H")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[2P")
+    let _ = t.update(mut frame)
+    assert tsvt.Frame.row_changed(frame, 0)
+    assert term2_plain(t) == "ADE"
+}
+
+test "Terminal: deleteChars more than half" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABCDE\x1b[1;2H")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[3P")
+    let _ = t.update(mut frame)
+    assert tsvt.Frame.row_changed(frame, 0)
+    assert term2_plain(t) == "AE"
+}
+
+test "Terminal: deleteChars more than line width" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABCDE\x1b[1;2H")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[10P")
+    let _ = t.update(mut frame)
+    assert tsvt.Frame.row_changed(frame, 0)
+    assert term2_plain(t) == "A"
+}
+
+test "Terminal: deleteChars should shift left" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABCDE\x1b[1;2H")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[1P")
+    let _ = t.update(mut frame)
+    assert tsvt.Frame.row_changed(frame, 0)
+    assert term2_plain(t) == "ACDE"
+}
+
+test "Terminal: deleteChars resets pending wrap" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABCDE")
+    assert t.cursor().pending_wrap
+    feed(mut t, "\x1b[1P")
+    assert !t.cursor().pending_wrap
+    feed(mut t, "X")
+    assert term2_plain(t) == "ABCDX"
+}
+
+test "Terminal: deleteChars resets wrap" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABCDE123")
+    assert t.row_flags(0) & tsvt.ROW_WRAP != 0
+    feed(mut t, "\x1b[1;1H\x1b[1P")
+    assert t.row_flags(0) & tsvt.ROW_WRAP == 0
+    feed(mut t, "X")
+    assert term2_plain(t) == "XCDE\n123"
+}
+
+test "Terminal: deleteChars simple operation" {
+    let t = terminal(10, 10)
+    feed(mut t, "ABC123\x1b[1;3H")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[2P")
+    let _ = t.update(mut frame)
+    assert tsvt.Frame.row_changed(frame, 0)
+    assert term2_plain(t) == "AB23"
+}
+
+test "Terminal: deleteChars preserves background sgr" {
+    let t = terminal(10, 10)
+    feed(mut t, "ABC123\x1b[1;3H\x1b[48;2;255;0;0m\x1b[2P")
+    assert term2_plain(t) == "AB23"
+    for x in 8..10 { assert term2_bg_at(t, active_at(t, x, 0)) == term2_red_bg() }
+}
+
+test "Terminal: deleteChars outside scroll region" {
+    let t = terminal(6, 10)
+    feed(mut t, "\x1b[?69h\x1b[3;5s\x1b[1;1HAB\x1b[1;3HC1\x1b[1;5H2\x1b[1;6H3")
+    assert t.cursor().pending_wrap
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[2P")
+    let _ = t.update(mut frame)
+    assert !tsvt.Frame.row_changed(frame, 0)
+    assert t.cursor().pending_wrap
+    assert term2_plain(t) == "ABC123"
+}
+
+test "Terminal: deleteChars inside scroll region" {
+    let t = terminal(6, 10)
+    feed(mut t, "ABC123\x1b[?69h\x1b[3;5s\x1b[1;4H")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[1P")
+    let _ = t.update(mut frame)
+    assert tsvt.Frame.row_changed(frame, 0)
+    assert term2_plain(t) == "ABC2 3"
+}
+
+test "Terminal: deleteChars split wide character from spacer tail" {
+    let t = terminal(6, 10)
+    feed(mut t, "A\u{6a4b}123\x1b[1;3H\x1b[1P")
+    assert term2_plain(t) == "A 123"
+}
+
+test "Terminal: deleteChars split wide character from wide" {
+    let t = terminal(6, 10)
+    feed(mut t, "\u{6a4b}123\x1b[1;1H\x1b[1P")
+    assert width_at(t, screen_at(t, 0, 0)) == 0
+    assert codepoints(t, screen_at(t, 0, 0)) == []
+    assert codepoints(t, screen_at(t, 1, 0)) == [49]
+    assert width_at(t, screen_at(t, 1, 0)) == 0
+}
+
+test "Terminal: deleteChars split wide character from end" {
+    let t = terminal(6, 10)
+    feed(mut t, "A\u{6a4b}123\x1b[1;1H\x1b[1P")
+    assert codepoints(t, screen_at(t, 0, 0)) == [0x6a4b]
+    assert width_at(t, screen_at(t, 0, 0)) == tsvt.WIDTH_WIDE
+    assert width_at(t, screen_at(t, 1, 0)) == tsvt.WIDTH_TAIL
+    assert codepoints(t, screen_at(t, 1, 0)) == []
+}
+
+test "Terminal: deleteChars with a spacer head at the end" {
+    let t = terminal(5, 10)
+    feed(mut t, "0123\u{6a4b}123")
+    assert width_at(t, screen_at(t, 4, 0)) == tsvt.WIDTH_HEAD
+    assert t.row_flags(0) & tsvt.ROW_WRAP != 0
+    feed(mut t, "\x1b[1;1H\x1b[1P")
+    assert codepoints(t, screen_at(t, 3, 0)) == []
+    assert width_at(t, screen_at(t, 3, 0)) == 0
+}
+
+test "Terminal: deleteChars split wide character tail" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[1;4H\u{6a4b}\r\x1b[4P0")
+    assert term2_plain(t) == "0"
+}
+
+test "Terminal: deleteChars wide char boundary conditions" {
+    let t = terminal(8, 1)
+    feed(mut t, "😀a😀b😀")
+    assert term2_plain(t) == "😀a😀b😀"
+    feed(mut t, "\x1b[1;2H\x1b[3P")
+    assert term2_plain(t) == "  b😀"
+}
+
+test "Terminal: deleteChars wide char wrap boundary conditions" {
+    let t = terminal(8, 3)
+    feed(mut t, ".......😀abcde😀......")
+    assert term2_plain(t) == ".......\n😀abcde\n😀......"
+    assert term2_plain_unwrapped(t) == ".......😀abcde😀......"
+    let frame = tsvt.Frame.new()
+    let _ = t.update(mut frame)
+    tsvt.Frame.drawn(mut frame)
+    feed(mut t, "\x1b[2;2H\x1b[3P")
+    let _ = t.update(mut frame)
+    assert tsvt.Frame.row_changed(frame, 0)
+    assert tsvt.Frame.row_changed(frame, 1)
+    assert tsvt.Frame.row_changed(frame, 2)
+    assert term2_plain(t) == ".......\n cde\n😀......"
+    assert term2_plain_unwrapped(t) == ".......  cde\n😀......"
+}
+
+test "Terminal: deleteChars wide char across right margin" {
+    let t = terminal(8, 3)
+    feed(mut t, "123456\u{6a4b}")
+    assert term2_plain(t) == "123456\u{6a4b}"
+    feed(mut t, "\x1b[?69h\x1b[2;7s\x1b[1;2H\x1b[1P")
+    assert term2_plain(t) == "13456"
+}
+
+test "Terminal: insertColumns" {
+    let t = terminal(8, 3)
+    feed(mut t, "abcdefg\r\nABCDEFG\r\nzyxwvut\x1b[2;2H\x1b[2'}")
+    assert t.cursor().x == 1 && t.cursor().y == 1
+    assert term2_plain(t) == "a  bcdef\nA  BCDEF\nz  yxwvu"
+}
+
+test "Terminal: insertColumns with margins" {
+    let t = terminal(8, 4)
+    feed(mut t, "abcdefg\r\nABCDEFG\r\nzyxwvut\r\nZYXWVUT\x1b[?69h\x1b[2;5s\x1b[2;3r\x1b[2;3H\x1b[1'}")
+    assert term2_plain(t) == "abcdefg\nAB CDFG\nzy xwut\nZYXWVUT"
+}
+
+test "Terminal: insertColumns outside scrolling region" {
+    let t = terminal(8, 4)
+    feed(mut t, "abcdefg\r\nABCDEFG\x1b[?69h\x1b[2;5s\x1b[1;1H\x1b[10'}\x1b[3;4r\x1b[1;3H\x1b[10'}")
+    assert term2_plain(t) == "abcdefg\nABCDEFG"
+}
+
+test "Terminal: deleteColumns" {
+    let t = terminal(8, 3)
+    feed(mut t, "abcdefg\r\nABCDEFG\r\nzyxwvut\x1b[2;2H\x1b[2'~")
+    assert t.cursor().x == 1 && t.cursor().y == 1
+    assert term2_plain(t) == "adefg\nADEFG\nzwvut"
+}
+
+test "Terminal: deleteColumns with margins" {
+    let t = terminal(8, 4)
+    feed(mut t, "abcdefg\r\nABCDEFG\r\nzyxwvut\r\nZYXWVUT\x1b[?69h\x1b[2;5s\x1b[2;3r\x1b[2;3H\x1b[99'~")
+    assert term2_plain(t) == "abcdefg\nAB   FG\nzy   ut\nZYXWVUT"
+}
+
+test "Terminal: backIndex moves cursor left" {
+    let t = terminal(8, 3)
+    feed(mut t, "\x1b[2;5H\x1b6")
+    assert t.cursor().x == 3 && t.cursor().y == 1
+    feed(mut t, "\x1b[?69h\x1b[3;5s\x1b[1;2H\x1b6")
+    assert t.cursor().x == 0
+    feed(mut t, "\x1b6")
+    assert t.cursor().x == 0
+}
+
+test "Terminal: backIndex scrolls at left margin" {
+    let t = terminal(8, 5)
+    feed(mut t, " abcde\r\n fghij\r\n klmno\r\n pqrst\r\n uvwxy\x1b[?69h\x1b[3;5s\x1b[2;4r\x1b[3;3H\x1b6")
+    assert t.cursor().x == 2 && t.cursor().y == 2
+    assert term2_plain(t) == " abcde\n f ghj\n k lmo\n p qrt\n uvwxy"
+}
+
+test "Terminal: forwardIndex moves cursor right" {
+    let t = terminal(8, 3)
+    feed(mut t, "\x1b[2;5H\x1b9")
+    assert t.cursor().x == 5 && t.cursor().y == 1
+    feed(mut t, "\x1b[?69h\x1b[3;5s\x1b[1;7H\x1b9")
+    assert t.cursor().x == 7
+    feed(mut t, "\x1b9")
+    assert t.cursor().x == 7
+}
+
+test "Terminal: forwardIndex scrolls at right margin" {
+    let t = terminal(8, 5)
+    feed(mut t, " abcde\r\n fghij\r\n klmno\r\n pqrst\r\n uvwxy\x1b[?69h\x1b[3;5s\x1b[2;4r\x1b[3;5H\x1b9")
+    assert t.cursor().x == 4 && t.cursor().y == 2
+    assert term2_plain(t) == " abcde\n fhi j\n kmn o\n prs t\n uvwxy"
+}
+
+test "Terminal: forwardIndex scrolls whole screen at right edge" {
+    let t = terminal(4, 2)
+    feed(mut t, "abcd")
+    assert t.cursor().pending_wrap
+    feed(mut t, "\x1b9")
+    assert !t.cursor().pending_wrap
+    assert t.cursor().x == 3
+    assert term2_plain(t) == "bcd"
+}
+
+test "Terminal: saveCursor" {
+    let t = terminal(3, 3)
+    feed(mut t, "\x1b[1m\x1b[?6h\x1b7\x1b[0m\x1b[?6l\x1b8X")
+    assert style_at(t, screen_at(t, 0, 0)).attrs != 0
+    assert t.has_mode(tsvt.MODE_ORIGIN)
+}
+
+test "Terminal: saveCursor position" {
+    let t = terminal(10, 5)
+    feed(mut t, "\x1b[1;5HA\x1b7\x1b[1;1HB\x1b8X")
+    assert term2_plain(t) == "B   AX"
+}
+
+test "Terminal: saveCursor pending wrap state" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[1;5HA\x1b7\x1b[1;1HB\x1b8X")
+    assert term2_plain(t) == "B   A\nX"
+}
+
+test "Terminal: saveCursor origin mode" {
+    let t = terminal(10, 5)
+    feed(mut t, "\x1b[?6h\x1b7\x1b[?69h\x1b[3;5s\x1b[2;4r\x1b8X")
+    assert term2_plain(t) == "X"
+}
+
+test "Terminal: saveCursor resize" {
+    let t = terminal(10, 5)
+    feed(mut t, "\x1b[1;10H\x1b7")
+    t.resize(5, 5)
+    feed(mut t, "\x1b8X")
+    assert term2_plain(t) == "    X"
+}
+
+test "Terminal: saveCursor protected pen" {
+    let t = terminal(10, 5)
+    feed(mut t, "\x1bV")
+    assert term2_pen_protected(t)
+    feed(mut t, "\x1b[1;10H\x1b7\x1bW")
+    assert !term2_pen_protected(t)
+    feed(mut t, "\x1b8")
+    assert term2_pen_protected(t)
+}
+
+test "Terminal: saveCursor doesn't modify hyperlink state" {
+    let t = terminal(3, 3)
+    feed(mut t, "\x1b]8;;http://example.com\x1b\\A\x1b7\x1b8B")
+    assert term2_link_at(t, 0, 0)
+    assert term2_link_at(t, 1, 0)
+}
+
+test "Terminal: setProtectedMode" {
+    let t = terminal(3, 3)
+    assert !term2_pen_protected(t)
+    feed(mut t, "\x1bW")
+    assert !term2_pen_protected(t)
+    feed(mut t, "\x1bV")
+    assert term2_pen_protected(t)
+    feed(mut t, "\x1b[1\x22q")
+    assert term2_pen_protected(t)
+    feed(mut t, "\x1bW")
+    assert !term2_pen_protected(t)
+}
+
+test "Terminal: eraseLine simple erase right" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABCDE\x1b[1;3H")
+    let frame = tsvt.Frame.new()
+    term2_clean(mut t, mut frame)
+    feed(mut t, "\x1b[0K")
+    let _ = t.update(mut frame)
+    assert tsvt.Frame.row_changed(frame, 0)
+    assert term2_plain(t) == "AB"
+}
+
+test "Terminal: eraseLine resets pending wrap" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABCDE")
+    assert t.cursor().pending_wrap
+    feed(mut t, "\x1b[0K")
+    assert !t.cursor().pending_wrap
+    feed(mut t, "B")
+    assert term2_plain(t) == "ABCDB"
+}
+
+test "Terminal: eraseLine resets wrap" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABCDE123")
+    assert (t.row_flags(0) & tsvt.ROW_WRAP) != 0
+    feed(mut t, "\x1b[1;1H\x1b[0K")
+    assert (t.row_flags(0) & tsvt.ROW_WRAP) == 0
+    feed(mut t, "X")
+    assert plain_string(t) == "X\n123"
+}
+
+test "Terminal: eraseLine right preserves background sgr" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABCDE\x1b[1;2H\x1b[48;2;255;0;0m\x1b[0K")
+    assert plain_string(t) == "A"
+    for x in 1..5 { assert term3_bg(t, x, 0) == (tsvt.COLOR_RGB | 0xFF0000) }
+}
+
+test "Terminal: eraseLine right wide character" {
+    let t = terminal(10, 5)
+    feed(mut t, "AB\u{6a4b}DE\x1b[1;4H")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[0K")
+    assert term3_dirty(mut t, mut frame, 0)
+    assert plain_string(t) == "AB"
+}
+
+test "Terminal: eraseLine right protected attributes respected with iso" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1bVABC\x1b[1;1H")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[0K")
+    assert !term3_dirty(mut t, mut frame, 0)
+    assert plain_string(t) == "ABC"
+}
+
+test "Terminal: eraseLine right protected attributes ignored with dec most recent" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1bVABC\x1b[1\"q\x1b[0\"q\x1b[1;2H")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[0K")
+    assert term3_dirty(mut t, mut frame, 0)
+    assert plain_string(t) == "A"
+}
+
+test "Terminal: eraseLine right protected attributes ignored with dec set" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[1\"qABC\x1b[1;2H")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[0K")
+    assert term3_dirty(mut t, mut frame, 0)
+    assert plain_string(t) == "A"
+}
+
+test "Terminal: eraseLine right protected requested" {
+    let t = terminal(10, 5)
+    feed(mut t, "12345678\x1b[1;6H\x1b[1\"qX\x1b[1;4H")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[?0K")
+    assert term3_dirty(mut t, mut frame, 0)
+    assert plain_string(t) == "123  X"
+}
+
+test "Terminal: eraseLine simple erase left" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABCDE\x1b[1;3H")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[1K")
+    assert term3_dirty(mut t, mut frame, 0)
+    assert plain_string(t) == "   DE"
+}
+
+test "Terminal: eraseLine left resets wrap" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABCDE")
+    assert t.cursor().pending_wrap
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[1K")
+    assert term3_dirty(mut t, mut frame, 0)
+    assert !t.cursor().pending_wrap
+    feed(mut t, "B")
+    assert plain_string(t) == "    B"
+}
+
+test "Terminal: eraseLine left preserves background sgr" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABCDE\x1b[1;2H\x1b[48;2;255;0;0m\x1b[1K")
+    assert plain_string(t) == "  CDE"
+    for x in 0..2 { assert term3_bg(t, x, 0) == (tsvt.COLOR_RGB | 0xFF0000) }
+}
+
+test "Terminal: eraseLine left wide character" {
+    let t = terminal(10, 5)
+    feed(mut t, "AB\u{6a4b}DE\x1b[1;3H")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[1K")
+    assert term3_dirty(mut t, mut frame, 0)
+    assert plain_string(t) == "    DE"
+}
+
+test "Terminal: eraseLine left protected attributes respected with iso" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1bVABC\x1b[1;1H")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[1K")
+    assert !term3_dirty(mut t, mut frame, 0)
+    assert plain_string(t) == "ABC"
+}
+
+test "Terminal: eraseLine left protected attributes ignored with dec most recent" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1bVABC\x1b[1\"q\x1b[0\"q\x1b[1;2H")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[1K")
+    assert term3_dirty(mut t, mut frame, 0)
+    assert plain_string(t) == "  C"
+}
+
+test "Terminal: eraseLine left protected attributes ignored with dec set" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[1\"qABC\x1b[1;2H")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[1K")
+    assert term3_dirty(mut t, mut frame, 0)
+    assert plain_string(t) == "  C"
+}
+
+test "Terminal: eraseLine left protected requested" {
+    let t = terminal(10, 5)
+    feed(mut t, "123456789\x1b[1;6H\x1b[1\"qX\x1b[1;8H")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[?1K")
+    assert term3_dirty(mut t, mut frame, 0)
+    assert plain_string(t) == "     X  9"
+}
+
+test "Terminal: eraseLine complete preserves background sgr" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABCDE\x1b[1;2H\x1b[48;2;255;0;0m\x1b[2K")
+    assert plain_string(t) == ""
+    for x in 0..5 { assert term3_bg(t, x, 0) == (tsvt.COLOR_RGB | 0xFF0000) }
+}
+
+test "Terminal: eraseLine complete resets wrap" {
+    let t = terminal(5, 5)
+    feed(mut t, "ABCDE123")
+    assert (t.row_flags(0) & tsvt.ROW_WRAP) != 0
+    feed(mut t, "\x1b[1;1H\x1b[2K")
+    assert (t.row_flags(0) & tsvt.ROW_WRAP) == 0
+    feed(mut t, "X")
+    t.resize(10, 5)
+    assert plain_string(t) == "X\n123"
+}
+
+test "Terminal: eraseLine complete clears kitty placeholder flag" {
+    let t = terminal(5, 5)
+    feed(mut t, "\u{10EEEE}")
+    assert (t.row_flags(0) & tsvt.ROW_PLACEHOLDER) != 0
+    feed(mut t, "\x1b[2K")
+    assert (t.row_flags(0) & tsvt.ROW_PLACEHOLDER) == 0
+}
+
+test "Terminal: eraseLine complete protected attributes respected with iso" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1bVABC\x1b[1;1H")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[2K")
+    assert !term3_dirty(mut t, mut frame, 0)
+    assert plain_string(t) == "ABC"
+}
+
+test "Terminal: eraseLine complete protected attributes ignored with dec most recent" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1bVABC\x1b[1\"q\x1b[0\"q\x1b[1;2H")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[2K")
+    assert term3_dirty(mut t, mut frame, 0)
+    assert plain_string(t) == ""
+}
+
+test "Terminal: eraseLine complete protected attributes ignored with dec set" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[1\"qABC\x1b[1;2H")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[2K")
+    assert term3_dirty(mut t, mut frame, 0)
+    assert plain_string(t) == ""
+}
+
+test "Terminal: eraseLine complete protected requested" {
+    let t = terminal(10, 5)
+    feed(mut t, "123456789\x1b[1;6H\x1b[1\"qX\x1b[1;8H")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[?2K")
+    assert term3_dirty(mut t, mut frame, 0)
+    assert plain_string(t) == "     X"
+}
+
+test "Terminal: tabClear single" {
+    let t = terminal(30, 5)
+    let frame = term3_frame(mut t)
+    feed(mut t, "\t\x1b[0g")
+    assert !term3_dirty(mut t, mut frame, 0)
+    feed(mut t, "\x1b[1;1H\t")
+    assert t.cursor().x == 16
+}
+
+test "Terminal: tabClear all" {
+    let t = terminal(30, 5)
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[3g")
+    assert !term3_dirty(mut t, mut frame, 0)
+    feed(mut t, "\x1b[1;1H\t")
+    assert t.cursor().x == 29
+}
+
+test "Terminal: printRepeat simple" {
+    let t = terminal(5, 5)
+    feed(mut t, "A")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[1b")
+    assert term3_dirty(mut t, mut frame, 0)
+    assert plain_string(t) == "AA"
+}
+
+test "Terminal: printRepeat wrap" {
+    let t = terminal(5, 5)
+    feed(mut t, "    A")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[1b")
+    assert term3_dirty(mut t, mut frame, 0)
+    assert plain_string(t) == "    A\nA"
+}
+
+test "Terminal: printRepeat no previous character" {
+    let t = terminal(5, 5)
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[1b")
+    assert !term3_dirty(mut t, mut frame, 0)
+    assert plain_string(t) == ""
+}
+
+test "Terminal: printSlice simple ascii" {
+    let t = terminal(10, 3)
+    let frame = term3_frame(mut t)
+    feed(mut t, "hello")
+    assert t.cursor().x == 5
+    assert term3_dirty(mut t, mut frame, 0)
+    assert plain_string(t) == "hello"
+    feed(mut t, "\x1b[b")
+    assert plain_string(t) == "helloo"
+}
+
+test "Terminal: printSlice charset batched fill" {
+    let t = terminal(5, 2)
+    feed(mut t, "\x1b)0\x0e\x1b[?2027h\x1b[41m\x1b[2J")
+    for attr in ["\x1b[0m", "\x1b[0m", "\x1b[1m", "\x1b[1m", "\x1b[0m"] {
+        feed(mut t, "\x1b[1;1H")
+        feed(mut t, attr)
+        feed(mut t, "lqqqkmqqqj")
+        assert plain_string(t) == "┌───┐\n└───┘"
+        assert t.cursor().pending_wrap
+        for y in 0..2 {
+            for x in 0..5 { assert style_at(t, active_at(t, x, y)) == t.cursor().style }
+        }
+    }
+}
+
+test "Terminal: printSlice charset single shift and repeat" {
+    let t = terminal(10, 2)
+    feed(mut t, "\x1b(0\x1b*A\x1bN#q\x1b[2b\x1b(B\x1b[2b")
+    assert plain_string(t) == "£───qq"
+}
+
+test "Terminal: printSlice wraps and scrolls" {
+    let t = terminal(5, 2)
+    feed(mut t, "abcdefghijkl")
+    assert plain_string(t) == "fghij\nkl"
+    assert t.cursor().x == 2
+    assert !t.cursor().pending_wrap
+}
+
+test "Terminal: printSlice pending wrap state" {
+    let t = terminal(5, 2)
+    feed(mut t, "abcde")
+    assert t.cursor().x == 4
+    assert t.cursor().pending_wrap
+    assert plain_string(t) == "abcde"
+}
+
+test "Terminal: printSlice width transition at a pending wrap" {
+    let t = terminal(4, 2)
+    feed(mut t, "\x1b[?2027habcd\u{4e00}")
+    assert plain_string(t) == "abcd\n\u{4e00}"
+    assert t.cursor().x == 2
+}
+
+test "Terminal: printAttributes" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[38;2;1;2;3m")
+    assert term3_sgr(mut t) == "\x1bP1$$r0;38:2::1:2:3m\x1b\\"
+    feed(mut t, "\x1b[0m\x1b[1m\x1b[48;2;1;2;3m")
+    assert term3_sgr(mut t) == "\x1bP1$$r0;1;48:2::1:2:3m\x1b\\"
+    feed(mut t, "\x1b[0m\x1b[1m\x1b[2m\x1b[3m\x1b[4m\x1b[5m\x1b[7m\x1b[8m\x1b[9m\x1b[53m\x1b[38;2;100;200;255m\x1b[48;2;101;102;103m")
+    assert term3_sgr(mut t) == "\x1bP1$$r0;1;2;3;4;53;5;7;8;9;38:2::100:200:255;48:2::101:102:103m\x1b\\"
+    feed(mut t, "\x1b[0m")
+    for (seq, expected) in [("\x1b[4m", "\x1bP1$$r0;4m\x1b\\"), ("\x1b[4:2m", "\x1bP1$$r0;4:2m\x1b\\"), ("\x1b[4:3m", "\x1bP1$$r0;4:3m\x1b\\"), ("\x1b[4:4m", "\x1bP1$$r0;4:4m\x1b\\"), ("\x1b[4:5m", "\x1bP1$$r0;4:5m\x1b\\")] {
+        feed(mut t, seq)
+        assert term3_sgr(mut t) == expected
+    }
+    feed(mut t, "\x1b[0m")
+    assert term3_sgr(mut t) == "\x1bP1$$r0m\x1b\\"
+}
+
+test "Terminal: modifyOtherKeysReport" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[?4m")
+    assert replies(mut t) == "\x1b[>4;1m"
+    feed(mut t, "\x1b[>4;2m\x1b[?4m")
+    assert replies(mut t) == "\x1b[>4;2m"
+    feed(mut t, "\x1b[>4;1m\x1b[?4m")
+    assert replies(mut t) == "\x1b[>4;1m"
+}
+
+test "Terminal: eraseDisplay complete then wide char at right edge" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[2J\x1b[1;5H\u{6f22}\x1b[2J")
+    assert width_at(t, active_at(t, 4, 0)) == 0
+    feed(mut t, "\x1b[1;5H\u{263a}\u{fe0f}\x1b[2J")
+}
+
+test "Terminal: eraseDisplay complete twice leaves blank rows undirtied" {
+    let t = terminal(5, 3)
+    feed(mut t, "ABC\x1b[2J")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[2J")
+    assert !term3_dirty(mut t, mut frame, 0)
+    assert t.update(mut frame) == tsvt.Damage.Nothing
+}
+
+test "Terminal: blank bit with colored blank cells" {
+    let t = terminal(5, 3)
+    feed(mut t, "\x1b[2J\x1b[48;2;255;0;0m\x1b[1;2H\x1b[2X")
+    assert term3_bg(t, 1, 0) == (tsvt.COLOR_RGB | 0xFF0000)
+    assert term3_bg(t, 2, 0) == (tsvt.COLOR_RGB | 0xFF0000)
+    feed(mut t, "\x1b[2;1H\x1b[2K")
+    assert term3_bg(t, 0, 1) == (tsvt.COLOR_RGB | 0xFF0000)
+    feed(mut t, "\x1b[0m\x1b[2K")
+    assert term3_bg(t, 0, 1) == tsvt.COLOR_NONE
+    assert plain_string(t) == ""
+}
+
+test "Terminal: eraseDisplay below skips blank rows" {
+    let t = terminal(5, 3)
+    feed(mut t, "\x1b[2J\x1b[1;1HABC")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[1;1H\x1b[0J")
+    let _ = t.update(mut frame)
+    assert frame.row_changed(0)
+    assert !frame.row_changed(1)
+    assert plain_string(t) == ""
+}
+
+test "Terminal: protected eraseDisplay leaves blank rows alone" {
+    let t = terminal(5, 3)
+    feed(mut t, "\x1b[2J")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[?2J")
+    assert !term3_dirty(mut t, mut frame, 1)
+}
+
+test "Terminal: blank bit moves with rows" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[2J\x1b[3;1HA\x1b[2;4r\x1b[4;1H\x1bD")
+    assert codepoints(t, active_at(t, 0, 1)) == [65]
+    assert codepoints(t, active_at(t, 0, 0)).len() == 0
+    feed(mut t, "\x1b[r\x1b[1;1H\x1b[1L")
+    assert codepoints(t, active_at(t, 0, 2)) == [65]
+    feed(mut t, "\x1b[1M")
+    assert codepoints(t, active_at(t, 0, 1)) == [65]
+    assert codepoints(t, active_at(t, 0, 0)).len() == 0
+    assert codepoints(t, active_at(t, 0, 2)).len() == 0
+}
+
+test "Terminal: eraseLine on a blank row keeps it blank" {
+    for seq in ["\x1b[0K", "\x1b[1K", "\x1b[2K"] {
+        let t = terminal(5, 3)
+        feed(mut t, "\x1b[2J\x1b[2;3H")
+        let frame = term3_frame(mut t)
+        feed(mut t, seq)
+        let _ = t.update(mut frame)
+        assert !frame.row_changed(1)
+        assert !frame.row_changed(0) && !frame.row_changed(2)
+        assert plain_string(t) == ""
+    }
+}
+
+test "Terminal: eraseDisplay simple erase below" {
+    let t = terminal(5, 5)
+    print(mut t, "ABC\nDEF\nGHI")
+    feed(mut t, "\x1b[2;2H")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[0J")
+    assert !term3_dirty(mut t, mut frame, 0)
+    assert term3_dirty(mut t, mut frame, 1)
+    assert term3_dirty(mut t, mut frame, 2)
+    assert plain_string(t) == "ABC\nD"
+}
+
+test "Terminal: eraseDisplay erase below preserves SGR bg" {
+    let t = terminal(5, 5)
+    print(mut t, "ABC\nDEF\nGHI")
+    feed(mut t, "\x1b[2;2H\x1b[48;2;255;0;0m\x1b[0J")
+    assert plain_string(t) == "ABC\nD"
+    for x in 1..5 { assert term3_bg(t, x, 1) == (tsvt.COLOR_RGB | 0xFF0000) }
+}
+
+test "Terminal: eraseDisplay below split multi-cell" {
+    let t = terminal(5, 5)
+    print(mut t, "AB\u{6a4b}C\nDE\u{6a4b}F\nGH\u{6a4b}I")
+    feed(mut t, "\x1b[2;4H\x1b[0J")
+    assert plain_string(t) == "AB\u{6a4b}C\nDE"
+}
+
+test "Terminal: eraseDisplay below protected attributes respected with iso" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1bV")
+    print(mut t, "ABC\nDEF\nGHI")
+    feed(mut t, "\x1b[2;2H\x1b[0J")
+    assert plain_string(t) == "ABC\nDEF\nGHI"
+}
+
+test "Terminal: eraseDisplay below protected attributes ignored with dec most recent" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1bV")
+    print(mut t, "ABC\nDEF\nGHI")
+    feed(mut t, "\x1b[1\"q\x1b[0\"q\x1b[2;2H\x1b[0J")
+    assert plain_string(t) == "ABC\nD"
+}
+
+test "Terminal: eraseDisplay below protected attributes ignored with dec set" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[1\"q")
+    print(mut t, "ABC\nDEF\nGHI")
+    feed(mut t, "\x1b[2;2H\x1b[0J")
+    assert plain_string(t) == "ABC\nD"
+}
+
+test "Terminal: eraseDisplay below protected attributes respected with force" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[1\"q")
+    print(mut t, "ABC\nDEF\nGHI")
+    feed(mut t, "\x1b[2;2H\x1b[?0J")
+    assert plain_string(t) == "ABC\nDEF\nGHI"
+}
+
+test "Terminal: eraseDisplay simple erase above" {
+    let t = terminal(5, 5)
+    print(mut t, "ABC\nDEF\nGHI")
+    feed(mut t, "\x1b[2;2H")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[1J")
+    assert term3_dirty(mut t, mut frame, 0)
+    assert term3_dirty(mut t, mut frame, 1)
+    assert !term3_dirty(mut t, mut frame, 2)
+    assert plain_string(t) == "\n  F\nGHI"
+}
+
+test "Terminal: eraseDisplay erase above preserves SGR bg" {
+    let t = terminal(5, 5)
+    print(mut t, "ABC\nDEF\nGHI")
+    feed(mut t, "\x1b[2;2H\x1b[48;2;255;0;0m\x1b[1J")
+    assert plain_string(t) == "\n  F\nGHI"
+    for x in 0..2 { assert term3_bg(t, x, 1) == (tsvt.COLOR_RGB | 0xFF0000) }
+}
+
+test "Terminal: eraseDisplay above split multi-cell" {
+    let t = terminal(5, 5)
+    print(mut t, "AB\u{6a4b}C\nDE\u{6a4b}F\nGH\u{6a4b}I")
+    feed(mut t, "\x1b[2;3H\x1b[1J")
+    assert plain_string(t) == "\n    F\nGH\u{6a4b}I"
+}
+
+test "Terminal: eraseDisplay above protected attributes respected with iso" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1bV")
+    print(mut t, "ABC\nDEF\nGHI")
+    feed(mut t, "\x1b[2;2H\x1b[1J")
+    assert plain_string(t) == "ABC\nDEF\nGHI"
+}
+
+test "Terminal: eraseDisplay above protected attributes ignored with dec most recent" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1bV")
+    print(mut t, "ABC\nDEF\nGHI")
+    feed(mut t, "\x1b[1\"q\x1b[0\"q\x1b[2;2H\x1b[1J")
+    assert plain_string(t) == "\n  F\nGHI"
+}
+
+test "Terminal: eraseDisplay above protected attributes ignored with dec set" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[1\"q")
+    print(mut t, "ABC\nDEF\nGHI")
+    feed(mut t, "\x1b[2;2H\x1b[1J")
+    assert plain_string(t) == "\n  F\nGHI"
+}
+
+test "Terminal: eraseDisplay above protected attributes respected with force" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[1\"q")
+    print(mut t, "ABC\nDEF\nGHI")
+    feed(mut t, "\x1b[2;2H\x1b[?1J")
+    assert plain_string(t) == "ABC\nDEF\nGHI"
+}
+
+test "Terminal: eraseDisplay protected complete" {
+    let t = terminal(10, 5)
+    feed(mut t, "A\r\n123456789\x1b[2;6H\x1b[1\"qX\x1b[2;4H")
+    let frame = term3_frame(mut t)
+    feed(mut t, "\x1b[?2J")
+    for y in 0..5 { assert term3_dirty(mut t, mut frame, y) == (y < 2) }
+    assert plain_string(t) == "\n     X"
+}
+
+test "Terminal: eraseDisplay protected below" {
+    let t = terminal(10, 5)
+    feed(mut t, "A\r\n123456789\x1b[2;6H\x1b[1\"qX\x1b[2;4H\x1b[?0J")
+    assert plain_string(t) == "A\n123  X"
+}
+
+test "Terminal: eraseDisplay scroll complete" {
+    let t = terminal(10, 5)
+    feed(mut t, "A\r\n\x1b[22J")
+    assert plain_string(t) == ""
+}
+
+test "Terminal: eraseDisplay protected above" {
+    let t = terminal(10, 3)
+    feed(mut t, "A\r\n123456789\x1b[2;6H\x1b[1\"qX\x1b[2;8H\x1b[?1J")
+    assert plain_string(t) == "\n     X  9"
+}
+
+test "Terminal: eraseDisplay complete preserves cursor" {
+    let t = terminal(5, 5)
+    feed(mut t, "\x1b[1mAAAA")
+    assert (t.cursor().style.attrs & tsvt.ATTR_BOLD) != 0
+    feed(mut t, "\x1b[2J")
+    assert (t.cursor().style.attrs & tsvt.ATTR_BOLD) != 0
+}
+
+test "Terminal: semantic prompt" {
+    let t = terminal(10, 5)
+    feed(mut t, "\x1b]133;A\x07hello")
+    assert t.cursor().x == 5 && t.cursor().y == 0
+    assert (t.row_flags(0) & tsvt.ROW_PROMPT_MASK) == tsvt.ROW_PROMPT
+    assert (t.cell(4, 0) & tsvt.CELL_SEMANTIC) == tsvt.SEMANTIC_PROMPT
+    feed(mut t, "\x1b]133;I\x07\r\n")
+    assert t.cursor().y == 1 && t.cursor().x == 0
+    feed(mut t, "world")
+    assert (t.cell(4, 1) & tsvt.CELL_SEMANTIC) == 0
+    assert (t.row_flags(1) & tsvt.ROW_PROMPT_MASK) == 0
+}
+
+test "Terminal: semantic prompt continuations" {
+    let t = terminal(10, 5)
+    feed(mut t, "\x1b]133;A\x07hello")
+    assert t.cursor().x == 5 && t.cursor().y == 0
+    assert (t.row_flags(0) & tsvt.ROW_PROMPT_MASK) == tsvt.ROW_PROMPT
+    assert (t.cell(4, 0) & tsvt.CELL_SEMANTIC) == tsvt.SEMANTIC_PROMPT
+    feed(mut t, "\r\n\x1b]133;P;k=c\x07")
+    assert t.cursor().y == 1 && t.cursor().x == 0
+    feed(mut t, "world")
+    assert (t.cell(4, 1) & tsvt.CELL_SEMANTIC) == tsvt.SEMANTIC_PROMPT
+    assert (t.row_flags(1) & tsvt.ROW_PROMPT_MASK) == tsvt.ROW_PROMPT_CONT
+}
+
+test "Terminal: index in prompt mode marks new row as prompt continuation" {
+    let t = terminal(10, 5)
+    feed(mut t, "\x1b]133;A\x07hello")
+    assert (t.row_flags(0) & tsvt.ROW_PROMPT_MASK) == tsvt.ROW_PROMPT
+    feed(mut t, "\r\n")
+    assert (t.row_flags(1) & tsvt.ROW_PROMPT_MASK) == tsvt.ROW_PROMPT_CONT
+    feed(mut t, "x")
+    assert (t.cell(0, 1) & tsvt.CELL_SEMANTIC) == tsvt.SEMANTIC_PROMPT
+}
+
+test "Terminal: index in input mode does not mark new row as prompt" {
+    let t = terminal(10, 5)
+    feed(mut t, "\x1b]133;A\x07$$ \x1b]133;B\x07echo \\\r\n")
+    assert (t.row_flags(1) & tsvt.ROW_PROMPT_MASK) == tsvt.ROW_PROMPT_CONT
+    feed(mut t, "x")
+    assert (t.cell(0, 1) & tsvt.CELL_SEMANTIC) == tsvt.SEMANTIC_INPUT
+}
+
+test "Terminal: index in output mode does not mark new row as prompt" {
+    let t = terminal(10, 5)
+    feed(mut t, "\x1b]133;A\x07$$ \x1b]133;B\x07ls\x1b]133;C\x07\r\n")
+    assert (t.row_flags(1) & tsvt.ROW_PROMPT_MASK) == 0
+}
+
+test "Terminal: OSC133C at x=0 on prompt row clears prompt mark" {
+    let t = terminal(10, 5)
+    feed(mut t, "\x1b]133;A\x07$$ echo \\\r\n")
+    assert (t.row_flags(1) & tsvt.ROW_PROMPT_MASK) == tsvt.ROW_PROMPT_CONT
+    assert t.cursor().x == 0
+    feed(mut t, "\x1b]133;C\x07")
+    assert (t.row_flags(1) & tsvt.ROW_PROMPT_MASK) == 0
+}
+
+test "Terminal: OSC133C at x>0 on prompt row does not clear prompt mark" {
+    let t = terminal(10, 5)
+    feed(mut t, "\x1b]133;A\x07$$ \r\n\x1b]133;P;k=c\x07> ")
+    assert (t.row_flags(1) & tsvt.ROW_PROMPT_MASK) == tsvt.ROW_PROMPT_CONT
+    assert t.cursor().x > 0
+    feed(mut t, "\x1b]133;C\x07")
+    assert (t.row_flags(1) & tsvt.ROW_PROMPT_MASK) == tsvt.ROW_PROMPT_CONT
+}
+
+test "Terminal: multiple newlines in prompt mode marks all rows" {
+    let t = terminal(10, 5)
+    feed(mut t, "\x1b]133;A\x07line1\r\nline2\r\nline3")
+    assert (t.row_flags(0) & tsvt.ROW_PROMPT_MASK) == tsvt.ROW_PROMPT
+    assert (t.row_flags(1) & tsvt.ROW_PROMPT_MASK) == tsvt.ROW_PROMPT_CONT
+    assert (t.row_flags(2) & tsvt.ROW_PROMPT_MASK) == tsvt.ROW_PROMPT_CONT
+}
+
+test "Terminal: printSlice with hyperlink matches print" {
+    let parts = ["h", "e", "l", "l", "o", " ", "w", "o", "r", "l", "d", "!", "a", "b", "c"]
+    let whole = terminal(7, 3)
+    feed(mut whole, "\x1b]8;;http://example.com\x1b\\hello world!abc")
+    let split = terminal(7, 3)
+    feed(mut split, "\x1b]8;;http://example.com\x1b\\")
+    for i in 0..parts.len() { feed(mut split, parts[i]) }
+    assert format_vt(whole, tsvt.FORMAT_HYPERLINK) == format_vt(split, tsvt.FORMAT_HYPERLINK)
+    let wide = ["一", "二", "三", "四", "五", "六", "あ", "ア"]
+    let wide_whole = terminal(7, 3)
+    feed(mut wide_whole, "\x1b]8;;http://example.com\x1b\\一二三四五六あア")
+    let wide_split = terminal(7, 3)
+    feed(mut wide_split, "\x1b]8;;http://example.com\x1b\\")
+    for i in 0..wide.len() { feed(mut wide_split, wide[i]) }
+    assert format_vt(wide_whole, tsvt.FORMAT_HYPERLINK) == format_vt(wide_split, tsvt.FORMAT_HYPERLINK)
+}

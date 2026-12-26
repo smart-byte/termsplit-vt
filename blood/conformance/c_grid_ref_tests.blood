@@ -1,0 +1,17 @@
+/// Translated from Ghostty terminal/c/grid_ref.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "c/grid_ref: grid_ref_hyperlink_uri no hyperlink" {
+    let t = terminal(80, 24)
+    feed(mut t, "hello")
+    assert style_at(t, active_at(t, 0, 0)).link == 0
+}
+
+test "c/grid_ref: grid_ref_hyperlink_uri with hyperlink" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\")
+    let link = style_at(t, active_at(t, 0, 0)).link
+    assert link != 0
+    let .Some(l) = t.link(link) else { assert false }
+    assert l.uri.view_of() == b"https://example.com"
+}

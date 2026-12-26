@@ -1,0 +1,534 @@
+/// The terminal engine for browsers: a table of terminals that JavaScript reaches by number.
+///
+/// JavaScript owns the memory that passes between the two sides (`blood_alloc`), so nothing here
+/// returns a pointer. `js/termsplit_vt_wasm.js` is the other side.
+namespace tsvt_wasm
+
+/// Every exported call but `tsvt_open` and `tsvt_encode_key` begins with the table, in two halves
+/// because JavaScript has no cheap 64-bit integers, and most go on with the number of a terminal.
+priv struct Table {
+    /// Every slot holds one terminal or, after it was freed, none.
+    slots: Vec<Vec<Browser>>
+    free: Vec<u32>
+    /// `Browser.serial` of the newest terminal.
+    serial: u64 = 0
+    /// Buffers that calls reuse.
+    row: tsvt.Row
+    scalars: buf<u32>
+    key: std.crypto.SipKey
+    seed: u64
+    /// Views as `slots`, and what they share.
+    views: Vec<Vec<View>>
+    free_views: Vec<u32>
+    tiles: Tiles
+    /// Surfaces as `slots`.
+    surfaces: Vec<Vec<Surface>>
+}
+
+/// Creates the table. `seed` has 16 random bytes; they protect the hash tables against link targets
+/// and cells that were chosen to collide.
+@export("tsvt_open")
+pub fn tsvt_open(seed: [u8]) -> u64 { std.hot.box_new<Vec<Table>>([table_new(seed)]) }
+
+priv fn table_new(seed: [u8]) -> Table {
+    let bytes = [0u8; 16]
+    for i in 0..16 { bytes[i] = seed[i] }
+    let key = std.crypto.SipKey.from_bytes(bytes)
+    Table {
+        slots: []
+        free: []
+        row: tsvt.Row.new()
+        scalars: std.buf.new<u32>()
+        key
+        seed: std.bytes.load_u64_le(seed, 0)
+        views: []
+        free_views: []
+        tiles: tiles_new(key)
+        surfaces: []
+    }
+}
+
+/// Identifies the type behind the handle. As a constant it is not computed again on every call.
+priv const TABLE: std.hot.BoxKey<Vec<Table>> = std.hot.box_key<Vec<Table>>()
+
+/// The table, to be given back with `std.hot.box_restore`. A call that trapped never gives it back,
+/// so that every later one traps here.
+@inline(always)
+priv fn open(low: u32, high: u32) -> (std.hot.BoxLease<Vec<Table>>, Vec<Table>) {
+    loop {
+        match std.hot.try_box_lease<Vec<Table>>((high.to_u64() << 32) | low.to_u64(), TABLE) {
+            .Claimed(table) => return move table
+            .Invalid => assert false
+            .Busy => assert false
+        }
+    }
+}
+
+/// Creates a terminal and returns its number. Colors are `0xRRGGBB`; `NO_COLOR` keeps the default,
+/// also in `palette`, which replaces the first entries.
+@export("tsvt_new")
+pub fn tsvt_new(
+    low: u32, high: u32, cols: u32, rows: u32, scrollback: u32, foreground: u32, background: u32, cursor: u32, palette: [u32],
+    version: [u8],
+) -> u32 {
+    let slot: Vec<Browser> = std.Vec.with_capacity<Browser>(1)
+    slot.push(browser_new(cols, rows, scrollback, foreground, background, cursor, palette, version))
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    slot[0].serial = table_serial(mut tables[0])
+    if tables[0].free.try_pop() is .Some(index) {
+        tables[0].slots[index.to_u64()] = move slot
+        return index
+    }
+    tables[0].slots.push(move slot)
+    (tables[0].slots.len() - 1).to_u32()
+}
+
+priv fn table_serial(mut table: Table) -> u64 {
+    table.serial += 1
+    table.serial
+}
+
+@export("tsvt_free")
+pub fn tsvt_free(low: u32, high: u32, index: u32) {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    tables[0].slots[index.to_u64()] = []
+    tables[0].free.push(index)
+}
+
+/// Applies terminal output. Events that a page has no use for are dropped.
+@export("tsvt_write")
+pub fn tsvt_write(low: u32, high: u32, index: u32, input: [u8]) {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    browser_write(mut tables[0].slots[index.to_u64()][0], input)
+}
+
+@export("tsvt_resize")
+pub fn tsvt_resize(low: u32, high: u32, index: u32, cols: u32, rows: u32) {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    browser_resize(mut tables[0].slots[index.to_u64()][0], cols.to_u64(), rows.to_u64())
+}
+
+/// Sets the size of a cell in pixels, for programs that ask for it.
+@export("tsvt_set_cell_size")
+pub fn tsvt_set_cell_size(low: u32, high: u32, index: u32, width: u32, height: u32) {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    browser_set_cell_size(mut tables[0].slots[index.to_u64()][0], width, height)
+}
+
+/// Replaces the default colors; the arguments are those of `tsvt_new`.
+@export("tsvt_set_colors")
+pub fn tsvt_set_colors(low: u32, high: u32, index: u32, foreground: u32, background: u32, cursor: u32, palette: [u32]) {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    browser_set_colors(mut tables[0].slots[index.to_u64()][0], foreground, background, cursor, palette)
+}
+
+/// Columns in the low half, rows in the high half, as set by `tsvt_resize`.
+@export("tsvt_size")
+pub fn tsvt_size(low: u32, high: u32, index: u32) -> u32 {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    let t = tables[0].slots[index.to_u64()][0].t
+    (t.rows().to_u32() << 16) | t.cols().to_u32()
+}
+
+/// Brings the row revisions up to date. Returns 0 when nothing has to be drawn, 1 when the rows for
+/// which `tsvt_row_dirty` is true have to be, and 2 when everything has to be or rows have moved.
+@export("tsvt_update")
+pub fn tsvt_update(low: u32, high: u32, index: u32) -> u32 {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    browser_update(mut tables[0].slots[index.to_u64()][0])
+}
+
+@export("tsvt_mark_clean")
+pub fn tsvt_mark_clean(low: u32, high: u32, index: u32) {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    tables[0].slots[index.to_u64()][0].frame.drawn()
+}
+
+/// Rows count from the last update, which may be older than the last resize.
+@export("tsvt_row_dirty")
+pub fn tsvt_row_dirty(low: u32, high: u32, index: u32, row: u32) -> bool {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    let frame = tables[0].slots[index.to_u64()][0].frame
+    row.to_u64() < frame.rows() && frame.row_changed(row.to_u64())
+}
+
+@export("tsvt_row_revision")
+pub fn tsvt_row_revision(low: u32, high: u32, index: u32, row: u32) -> f64 {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    let frame = tables[0].slots[index.to_u64()][0].frame
+    if row.to_u64() < frame.rows() { frame.row_revision(row.to_u64()).to_f64() } else { 0.0 }
+}
+
+@export("tsvt_row_wrapped")
+pub fn tsvt_row_wrapped(low: u32, high: u32, index: u32, row: u32) -> bool {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    let t = tables[0].slots[index.to_u64()][0].t
+    row.to_u64() < t.rows() && t.row_flags(row.to_u64()) & tsvt.ROW_CONTINUED != 0
+}
+
+/// `STATE_*` flags.
+@export("tsvt_state")
+pub fn tsvt_state(low: u32, high: u32, index: u32) -> u32 {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    browser_state(tables[0].slots[index.to_u64()][0])
+}
+
+/// Column of the cursor in the low half, its row in the high half.
+@export("tsvt_cursor")
+pub fn tsvt_cursor(low: u32, high: u32, index: u32) -> u32 {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    let cursor = tables[0].slots[index.to_u64()][0].t.cursor()
+    (cursor.y.to_u32() << 16) | cursor.x.to_u32()
+}
+
+priv const NO_COLOR: u32 = 0xFFFF_FFFF
+
+/// Effective color: `which` is 0 for the foreground, 1 for the background and 2 for the cursor,
+/// whose result is `NO_COLOR` when it has none of its own.
+@export("tsvt_color")
+pub fn tsvt_color(low: u32, high: u32, index: u32, which: u32) -> u32 {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    let t = tables[0].slots[index.to_u64()][0].t
+    if which != 2 {
+        default_color(t, which == 0)
+    } else if t.color(.Cursor) is .Some(c) {
+        rgb_pack(c)
+    } else {
+        NO_COLOR
+    }
+}
+
+/// Whether a mode is on. Of the mouse modes that is the one in effect: each one that is set or reset ends the
+/// others, though their bits stay as the program left them.
+@export("tsvt_mode")
+pub fn tsvt_mode(low: u32, high: u32, index: u32, number: u32, ansi: bool) -> bool {
+    let mode: u64 = if number > 0xFFFF { 0 } else { tsvt.mode_from_number(number.to_u16(), ansi) }
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    let b = tables[0].slots[index.to_u64()]
+    match mode {
+        0 => false
+        tsvt.MODE_MOUSE_X10 => b[0].t.mouse_events() is .X10
+        tsvt.MODE_MOUSE_NORMAL => b[0].t.mouse_events() is .Normal
+        tsvt.MODE_MOUSE_BUTTON => b[0].t.mouse_events() is .Button
+        tsvt.MODE_MOUSE_ANY => b[0].t.mouse_events() is .Any
+        tsvt.MODE_MOUSE_UTF8 => b[0].t.mouse_format() is .Utf8
+        tsvt.MODE_MOUSE_SGR => b[0].t.mouse_format() is .Sgr
+        tsvt.MODE_MOUSE_URXVT => b[0].t.mouse_format() is .Urxvt
+        tsvt.MODE_MOUSE_PIXELS => b[0].t.mouse_format() is .SgrPixels
+        _ => b[0].t.has_mode(mode)
+    }
+}
+
+@export("tsvt_scrollback_rows")
+pub fn tsvt_scrollback_rows(low: u32, high: u32, index: u32) -> u32 {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    tables[0].slots[index.to_u64()][0].t.scrollback_rows().to_u32()
+}
+
+/// Absolute number of the oldest kept row, see `tsvt.Terminal.first_row`.
+@export("tsvt_first_row")
+pub fn tsvt_first_row(low: u32, high: u32, index: u32) -> f64 {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    tables[0].slots[index.to_u64()][0].t.first_row().to_f64()
+}
+
+/// Writes the cells of a row to `out`, six words each, and returns how many there are; zero when
+/// there is no such row. Writes nothing when `out` is too small. Rows of the scrollback count from
+/// its oldest.
+@export("tsvt_pack_row")
+pub fn tsvt_pack_row(low: u32, high: u32, index: u32, row: u32, scrollback: bool, mut out: [u32]) -> u32 {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    let len = out.len()
+    table_pack(mut tables[0], index.to_u64(), row, scrollback, mut out[0..len])
+}
+
+priv fn table_pack(mut table: Table, i: u64, row: u32, scrollback: bool, mut out: [u32]) -> u32 {
+    let found = read_row(table.slots[i][0].t, row, scrollback, mut table.row)
+    if scrollback { table.slots[i][0].scrollback_wrapped = found && table.row.flags & tsvt.ROW_CONTINUED != 0 }
+    if !found { return 0 }
+    pack(mut table.slots[i][0], table.row, table.key, mut table.scalars, mut out)
+}
+
+priv fn read_row(t: tsvt.Terminal, row: u32, scrollback: bool, mut out: tsvt.Row) -> bool {
+    let kept = t.scrollback_rows()
+    if row.to_u64() >= (if scrollback { kept } else { t.rows() }) { return false }
+    t.read_row(row.to_u64() + (if scrollback { 0 } else { kept }), mut out)
+}
+
+/// Whether the scrollback row packed last continues the line above. False after a missing row.
+@export("tsvt_scrollback_wrapped")
+pub fn tsvt_scrollback_wrapped(low: u32, high: u32, index: u32) -> bool {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    tables[0].slots[index.to_u64()][0].scrollback_wrapped
+}
+
+/// The prompt mark of a row: 0 for none, 1 for a prompt, 2 for the continuation of one. Rows of the
+/// scrollback count from its oldest.
+@export("tsvt_row_semantic")
+pub fn tsvt_row_semantic(low: u32, high: u32, index: u32, row: u32, scrollback: bool) -> u32 {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    table_semantic(mut tables[0], index.to_u64(), row, scrollback)
+}
+
+priv fn table_semantic(mut table: Table, i: u64, row: u32, scrollback: bool) -> u32 {
+    let flags = if scrollback {
+        if !read_row(table.slots[i][0].t, row, true, mut table.row) { return 0 }
+        table.row.flags
+    } else {
+        table.slots[i][0].t.row_flags(row.to_u64())
+    }
+    if flags & tsvt.ROW_PROMPT != 0 { 1 } else if flags & tsvt.ROW_PROMPT_CONT != 0 { 2 } else { 0 }
+}
+
+/// The color of the OSC 12 override, or `NO_COLOR` when there is none.
+@export("tsvt_cursor_override")
+pub fn tsvt_cursor_override(low: u32, high: u32, index: u32) -> u32 {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    browser_cursor_override(tables[0].slots[index.to_u64()][0])
+}
+
+@export("tsvt_kitty_flags")
+pub fn tsvt_kitty_flags(low: u32, high: u32, index: u32) -> u32 {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    browser_kitty_flags(tables[0].slots[index.to_u64()][0])
+}
+
+@export("tsvt_take_bells")
+pub fn tsvt_take_bells(low: u32, high: u32, index: u32) -> u32 {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    browser_take_bells(mut tables[0].slots[index.to_u64()][0])
+}
+
+/// Copies the oldest waiting title to `out`, see `browser_take_title`.
+@export("tsvt_take_title")
+pub fn tsvt_take_title(low: u32, high: u32, index: u32, mut out: [u8]) -> u32 {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    let len = out.len()
+    browser_take_title(mut tables[0].slots[index.to_u64()][0], mut out[0..len])
+}
+
+/// Copies the Unicode version of the width tables to `out` and returns its length.
+@export("tsvt_unicode_version")
+pub fn tsvt_unicode_version(mut out: [u8]) -> u32 {
+    let len = out.len()
+    copy_out(std.bytes.of_str(tsvt.UNICODE_VERSION), mut out[0..len])
+}
+
+/// The scalars of a cell, at most `out.len()`. Returns how many there are.
+@export("tsvt_scalars")
+pub fn tsvt_scalars(low: u32, high: u32, index: u32, row: u32, column: u32, scrollback: bool, mut out: [u32]) -> u32 {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    let len = out.len()
+    table_scalars(mut tables[0], index.to_u64(), row, column.to_u64(), scrollback, mut out[0..len])
+}
+
+priv fn table_scalars(mut table: Table, i: u64, row: u32, column: u64, scrollback: bool, mut out: [u32]) -> u32 {
+    if !read_row(table.slots[i][0].t, row, scrollback, mut table.row) { return 0 }
+    table.scalars.clear()
+    table.slots[i][0].t.row_scalars(table.row, column, mut table.scalars)
+    let count = std.num.min(table.scalars.len(), out.len())
+    for k in 0..count { out[k] = table.scalars.get(k) }
+    count.to_u32()
+}
+
+/// Copies a link target and returns its length; nothing is copied when `out` is too small.
+@export("tsvt_link")
+pub fn tsvt_link(low: u32, high: u32, index: u32, number: u32, mut out: [u8]) -> u32 {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    let links = tables[0].slots[index.to_u64()][0].links
+    if number == 0 || links.len() == 0 || number.to_u64() > links[0].len() { return 0 }
+    let len = out.len()
+    copy_out(std.bytes.of_str(links[0].keys_view()[(number - 1).to_u64()]), mut out[0..len])
+}
+
+/// Moves replies for the program to `out`. Returns how many bytes that are.
+@export("tsvt_replies")
+pub fn tsvt_replies(low: u32, high: u32, index: u32, mut out: [u8]) -> u32 {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    let len = out.len()
+    browser_replies(mut tables[0].slots[index.to_u64()][0], mut out[0..len])
+}
+
+/// Copies nothing when `out` is too small. Returns the length of `from`.
+priv fn copy_out(from: [u8], mut out: [u8]) -> u32 {
+    if from.len() <= out.len() {
+        for i in 0..from.len() { out[i] = from[i] }
+    }
+    from.len().to_u32()
+}
+
+priv const ENCODE_INVALID_KEY: i32 = -1
+priv const ENCODE_INVALID_ACTION: i32 = -2
+priv const ENCODE_INVALID_MODIFIERS: i32 = -3
+priv const ENCODE_FAILED: i32 = -4
+
+/// How the program of a terminal wants its keys: the `options` for `tsvt_encode_key`.
+@export("tsvt_key_options")
+pub fn tsvt_key_options(low: u32, high: u32, index: u32) -> u32 {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    let o = tables[0].slots[index.to_u64()][0].t.key_options()
+    (if o.cursor_key_application { 1u32 } else { 0 }) | (if o.keypad_key_application { 2u32 } else { 0 })
+        | (if o.ignore_keypad_with_numlock { 4u32 } else { 0 }) | (if o.alt_esc_prefix { 8u32 } else { 0 })
+        | (if o.modify_other_keys_state_2 { 16u32 } else { 0 }) | (if o.backarrow_key_mode { 64u32 } else { 0 })
+        | (browser_kitty_flags(tables[0].slots[index.to_u64()][0]) << 8)
+}
+
+/// Encodes a key event into `out` and returns its length or `ENCODE_*`. Bit `n` of `options` is the
+/// option `n` of `KeyEncoderOption` in the package; the Kitty flags begin at bit 8.
+@export("tsvt_encode_key")
+pub fn tsvt_encode_key(
+    options: u32, action: u32, key: u32, modifiers: u32, consumed: u32, composing: bool, unshifted_codepoint: u32, text: [u8],
+    mut out: [u8],
+) -> i32 {
+    let event = tsvt.KeyEvent {
+        action: tsvt.KeyAction.from_u8(std.num.min(action, 0xFF).to_u8()) ?? return ENCODE_INVALID_ACTION
+        key: tsvt.Key.from_u16(std.num.min(key, 0xFFFF).to_u16()) ?? return ENCODE_INVALID_KEY
+        modifiers: tsvt.KeyMods.from_bits(std.num.min(modifiers, 0xFFFF).to_u16()) ?? return ENCODE_INVALID_MODIFIERS
+        consumed: tsvt.KeyMods.from_bits(std.num.min(consumed, 0xFFFF).to_u16()) ?? return ENCODE_INVALID_MODIFIERS
+        composing
+        unshifted_codepoint
+    }
+    let settings = tsvt.KeyOptions {
+        flags: tsvt.KeyFlags.from_bits(((options >> 8) & 0x1F).to_u8()) ?? tsvt.KeyFlags {}
+        cursor_key_application: options & 1 != 0
+        keypad_key_application: options & 2 != 0
+        ignore_keypad_with_numlock: options & 4 != 0
+        alt_esc_prefix: options & 8 != 0
+        modify_other_keys_state_2: options & 16 != 0
+        backarrow_key_mode: options & 64 != 0
+    }
+    let bytes = std.bytes.Bytes.new()
+    if tsvt.key_encode(event, text, settings, mut bytes) is .Err(_) || bytes.len() > out.len() { return ENCODE_FAILED }
+    copy_out(bytes.view_of(), mut out).to_i32()
+}
+
+/// Saves the terminal to `out` and returns the length; nothing is copied when `out` is too small.
+@export("tsvt_snapshot")
+pub fn tsvt_snapshot(low: u32, high: u32, index: u32, mut out: [u8]) -> u32 {
+    let saved = std.bytes.Bytes.new()
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    tables[0].slots[index.to_u64()][0].t.snapshot(mut saved)
+    let len = out.len()
+    copy_out(saved.view_of(), mut out[0..len])
+}
+
+/// Columns of the terminal in a snapshot, or with `rows` its rows. Zero for something that is not a snapshot.
+@export("tsvt_snapshot_side")
+pub fn tsvt_snapshot_side(data: [u8], rows: bool) -> u32 {
+    let .Some(size) = tsvt.snapshot_size(data) else { return 0 }
+    (if rows { size.1 } else { size.0 }).to_u32()
+}
+
+/// Returns false for something that is not a snapshot; the terminal is unchanged then.
+@export("tsvt_restore")
+pub fn tsvt_restore(low: u32, high: u32, index: u32, data: [u8]) -> bool {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    tables[0].slots[index.to_u64()][0].t.restore(data) is .Ok(_)
+}
+
+/// Creates a view for `tsvt_view_pack` and returns its number.
+@export("tsvt_view_new")
+pub fn tsvt_view_new(low: u32, high: u32) -> u32 {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    if tables[0].free_views.try_pop() is .Some(number) {
+        tables[0].views[number.to_u64()] = [view_new()]
+        return number
+    }
+    tables[0].views.push([view_new()])
+    (tables[0].views.len() - 1).to_u32()
+}
+
+@export("tsvt_view_free")
+pub fn tsvt_view_free(low: u32, high: u32, number: u32) {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    tables[0].views[number.to_u64()] = []
+    tables[0].free_views.push(number)
+}
+
+/// Packs the rows of a terminal that a view does not have yet for the GPU. `picture` has `VIEW_*` words and `out` gets `OUT_*`.
+/// Returns false, and writes nothing, when they don't fit the terminal, which has to be up to date with `tsvt_update`.
+///
+/// When `out` counts words of requests, nothing was packed: take them with `tsvt_tile_requests`, answer them and pack again.
+@export("tsvt_view_pack")
+pub fn tsvt_view_pack(low: u32, high: u32, number: u32, index: u32, picture: [u32], mut out: [u32]) -> bool {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    let len = out.len()
+    table_view_pack(mut tables[0], number.to_u64(), index.to_u64(), picture, mut out[0..len])
+}
+
+priv fn table_view_pack(mut table: Table, number: u64, index: u64, picture: [u32], mut out: [u32]) -> bool {
+    view_pack(mut table.views[number][0], mut table.slots[index][0], mut table.tiles, mut table.row, mut table.scalars, table.key, picture, mut out)
+}
+
+/// Copies the requests of the last `tsvt_view_pack`, `REQUEST_WORDS` and scalars each.
+@export("tsvt_tile_requests")
+pub fn tsvt_tile_requests(low: u32, high: u32, mut out: [u32]) {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    let requests = tables[0].tiles.requests
+    for i in 0..std.num.min(out.len(), requests.len()) { out[i] = requests.get(i) }
+}
+
+/// Takes the answer to request `at`: `ANSWER_*` with the first two words of the tile, its page and whether it has no color of its
+/// own, or the grey for `ASK_GREY`.
+@export("tsvt_tile_answer")
+pub fn tsvt_tile_answer(low: u32, high: u32, at: u32, answer: u32, place: u32, extent: u32, page: u32, tint: bool) {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    tiles_answer(mut tables[0].tiles, at.to_u64(), answer, tile_new(place, extent, page, tint))
+}
+
+priv fn tile_new(place: u32, extent: u32, page: u32, tint: bool) -> Tile {
+    let paint = ((page & 63) << GPU_PAGE_SHIFT).to_u64() | (if tint { GPU_TINT.to_u64() << 32 } else { 0 })
+    Tile { place: place.to_u64() | (extent.to_u64() << 32), paint }
+}
+
+/// Says by which rule the browser chooses greys: 1 for the upper two bits of each channel, 2 for quarters of the lightness.
+@export("tsvt_tile_rule")
+pub fn tsvt_tile_rule(low: u32, high: u32, rule: u32) {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    tiles_rule(mut tables[0].tiles, rule)
+}
+
+/// Forgets the tiles of page `page` of the glyph atlas, which is gone.
+@export("tsvt_tile_drop")
+pub fn tsvt_tile_drop(low: u32, high: u32, page: u32) {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    tiles_drop(mut tables[0].tiles, page)
+}

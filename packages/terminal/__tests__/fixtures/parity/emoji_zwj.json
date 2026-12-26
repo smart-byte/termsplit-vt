@@ -1,0 +1,2947 @@
+{
+  "name": "emoji_zwj",
+  "cols": 40,
+  "rows": 8,
+  "input": [
+    240, 159, 145, 168, 226, 128, 141, 240, 159, 145, 169, 226, 128, 141, 240, 159, 145, 167, 32,
+    240, 159, 135, 186, 240, 159, 135, 184, 13, 10
+  ],
+  "frame": {
+    "sequence": 1,
+    "cursor": {
+      "x": 0,
+      "y": 1,
+      "visible": true,
+      "blinking": false,
+      "shape": "Block"
+    },
+    "modes": 131072,
+    "payload": {
+      "Full": [
+        {
+          "cells": [
+            {
+              "codepoint": 128104,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 2,
+              "hyperlink_id": 0,
+              "grapheme_idx": 1
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 0,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 128105,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 2,
+              "hyperlink_id": 0,
+              "grapheme_idx": 2
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 0,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 128103,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 2,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 0,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 32,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 127482,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 2,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 0,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 127480,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 2,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 0,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            }
+          ],
+          "wrapped": false
+        },
+        {
+          "cells": [
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            }
+          ],
+          "wrapped": false
+        },
+        {
+          "cells": [
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            }
+          ],
+          "wrapped": false
+        },
+        {
+          "cells": [
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            }
+          ],
+          "wrapped": false
+        },
+        {
+          "cells": [
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            }
+          ],
+          "wrapped": false
+        },
+        {
+          "cells": [
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            }
+          ],
+          "wrapped": false
+        },
+        {
+          "cells": [
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            }
+          ],
+          "wrapped": false
+        },
+        {
+          "cells": [
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            },
+            {
+              "codepoint": 0,
+              "fg": "Default",
+              "bg": "Default",
+              "flags": 0,
+              "width": 1,
+              "hyperlink_id": 0,
+              "grapheme_idx": 0
+            }
+          ],
+          "wrapped": false
+        }
+      ]
+    },
+    "scrollback_total": 0,
+    "hyperlinks": [],
+    "graphemes": ["", "👨‍", "👩‍"]
+  }
+}

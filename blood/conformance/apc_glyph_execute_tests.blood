@@ -1,0 +1,82 @@
+/// Translated from Ghostty terminal/apc/glyph/execute.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "apc/glyph/execute: execute register stores glyph and returns success" {
+    let t = terminal(80, 24)
+    assert kitty_glyph(mut t, "r;cp=e0a0;AAAAAAAAAAAAAA==") == "\x1b_25a1;r;cp=e0a0;status=0\x1b\\"
+    assert kitty_glyph_has(t, 0xE0A0)
+}
+
+test "apc/glyph/execute: execute register reply failures suppresses success" {
+    let t = terminal(80, 24)
+    assert kitty_glyph(mut t, "r;cp=e0a0;reply=2;AAAAAAAAAAAAAA==") == ""
+    assert kitty_glyph_has(t, 0xE0A0)
+}
+
+test "apc/glyph/execute: execute register reply none suppresses failure" {
+    let t = terminal(80, 24)
+    assert kitty_glyph(mut t, "r;cp=41;reply=0;%%%not-base64%%%") == ""
+    assert !kitty_glyph_has(t, 0x41)
+}
+
+test "apc/glyph/execute: execute register rejects non-PUA" {
+    let t = terminal(80, 24)
+    assert kitty_glyph(mut t, "r;cp=41;AAAAAAAAAAAAAA==") == "\x1b_25a1;r;cp=41;status=1;reason=out_of_namespace\x1b\\"
+    assert !kitty_glyph_has(t, 0x41)
+}
+
+test "apc/glyph/execute: execute register reports malformed payload" {
+    let t = terminal(80, 24)
+    assert kitty_glyph(mut t, "r;cp=e0a0;%%%not-base64%%%") == "\x1b_25a1;r;cp=e0a0;status=1;reason=malformed_payload\x1b\\"
+    assert !kitty_glyph_has(t, 0xE0A0)
+}
+
+test "apc/glyph/execute: execute clear removes all glyphs" {
+    let t = terminal(80, 24)
+    let _ = kitty_glyph(mut t, "r;cp=e0a0;AAAAAAAAAAAAAA==")
+    let _ = kitty_glyph(mut t, "r;cp=e0a1;AAAAAAAAAAAAAA==")
+    assert kitty_glyph(mut t, "c") == "\x1b_25a1;c;status=0\x1b\\"
+    assert !kitty_glyph_has(t, 0xE0A0)
+    assert !kitty_glyph_has(t, 0xE0A1)
+}
+
+test "apc/glyph/execute: execute clear removes one glyph" {
+    let t = terminal(80, 24)
+    let _ = kitty_glyph(mut t, "r;cp=e0a0;AAAAAAAAAAAAAA==")
+    let _ = kitty_glyph(mut t, "r;cp=e0a1;AAAAAAAAAAAAAA==")
+    assert kitty_glyph(mut t, "c;cp=e0a0") == "\x1b_25a1;c;status=0\x1b\\"
+    assert !kitty_glyph_has(t, 0xE0A0)
+    assert kitty_glyph_has(t, 0xE0A1)
+}
+
+test "apc/glyph/execute: execute clear rejects non-PUA" {
+    let t = terminal(80, 24)
+    assert kitty_glyph(mut t, "c;cp=41") == "\x1b_25a1;c;status=1;reason=out_of_namespace\x1b\\"
+}
+
+test "apc/glyph/execute: execute clear rejects malformed cp without clearing glossary" {
+    let t = terminal(80, 24)
+    let _ = kitty_glyph(mut t, "r;cp=e0a0;AAAAAAAAAAAAAA==")
+    let _ = kitty_glyph(mut t, "r;cp=e0a1;AAAAAAAAAAAAAA==")
+    for body in ["c;cp=zz", "c;cp=", "c;cp=200000"] {
+        assert kitty_glyph(mut t, body) == "\x1b_25a1;c;status=1;reason=malformed_payload\x1b\\"
+        assert kitty_glyph_has(t, 0xE0A0)
+        assert kitty_glyph_has(t, 0xE0A1)
+    }
+}
+
+test "apc/glyph/execute: execute query reports no coverage" {
+    let t = terminal(80, 24)
+    assert kitty_glyph(mut t, "q;cp=e0a0") == "\x1b_25a1;q;cp=e0a0;status=\x1b\\"
+}
+
+test "apc/glyph/execute: execute query reports glossary coverage" {
+    let t = terminal(80, 24)
+    let _ = kitty_glyph(mut t, "r;cp=e0a0;AAAAAAAAAAAAAA==")
+    assert kitty_glyph(mut t, "q;cp=e0a0") == "\x1b_25a1;q;cp=e0a0;status=glossary\x1b\\"
+}
+
+test "apc/glyph/execute: execute query without cp returns no response" {
+    let t = terminal(80, 24)
+    assert kitty_glyph(mut t, "q;foo=bar") == ""
+}

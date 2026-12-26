@@ -1,0 +1,231 @@
+{
+  "sequence": 1,
+  "payload": {
+    "Full": [
+      {
+        "wrapped": false,
+        "cells": [
+          {
+            "codepoint": 104,
+            "fg": {
+              "Rgb": [74, 144, 226]
+            },
+            "bg": {
+              "Rgb": [0, 0, 0]
+            },
+            "flags": 0,
+            "width": 1,
+            "hyperlink_id": 1,
+            "grapheme_idx": 0
+          },
+          {
+            "codepoint": 116,
+            "fg": {
+              "Rgb": [74, 144, 226]
+            },
+            "bg": {
+              "Rgb": [0, 0, 0]
+            },
+            "flags": 0,
+            "width": 1,
+            "hyperlink_id": 1,
+            "grapheme_idx": 0
+          },
+          {
+            "codepoint": 116,
+            "fg": {
+              "Rgb": [74, 144, 226]
+            },
+            "bg": {
+              "Rgb": [0, 0, 0]
+            },
+            "flags": 0,
+            "width": 1,
+            "hyperlink_id": 1,
+            "grapheme_idx": 0
+          },
+          {
+            "codepoint": 112,
+            "fg": {
+              "Rgb": [74, 144, 226]
+            },
+            "bg": {
+              "Rgb": [0, 0, 0]
+            },
+            "flags": 0,
+            "width": 1,
+            "hyperlink_id": 1,
+            "grapheme_idx": 0
+          },
+          {
+            "codepoint": 115,
+            "fg": {
+              "Rgb": [74, 144, 226]
+            },
+            "bg": {
+              "Rgb": [0, 0, 0]
+            },
+            "flags": 0,
+            "width": 1,
+            "hyperlink_id": 1,
+            "grapheme_idx": 0
+          }
+        ]
+      },
+      {
+        "wrapped": false,
+        "cells": [
+          {
+            "codepoint": 32,
+            "fg": {
+              "Rgb": [212, 212, 212]
+            },
+            "bg": {
+              "Rgb": [0, 0, 0]
+            },
+            "flags": 0,
+            "width": 1,
+            "hyperlink_id": 0,
+            "grapheme_idx": 0
+          },
+          {
+            "codepoint": 32,
+            "fg": {
+              "Rgb": [212, 212, 212]
+            },
+            "bg": {
+              "Rgb": [0, 0, 0]
+            },
+            "flags": 0,
+            "width": 1,
+            "hyperlink_id": 0,
+            "grapheme_idx": 0
+          },
+          {
+            "codepoint": 32,
+            "fg": {
+              "Rgb": [212, 212, 212]
+            },
+            "bg": {
+              "Rgb": [0, 0, 0]
+            },
+            "flags": 0,
+            "width": 1,
+            "hyperlink_id": 0,
+            "grapheme_idx": 0
+          },
+          {
+            "codepoint": 32,
+            "fg": {
+              "Rgb": [212, 212, 212]
+            },
+            "bg": {
+              "Rgb": [0, 0, 0]
+            },
+            "flags": 0,
+            "width": 1,
+            "hyperlink_id": 0,
+            "grapheme_idx": 0
+          },
+          {
+            "codepoint": 32,
+            "fg": {
+              "Rgb": [212, 212, 212]
+            },
+            "bg": {
+              "Rgb": [0, 0, 0]
+            },
+            "flags": 0,
+            "width": 1,
+            "hyperlink_id": 0,
+            "grapheme_idx": 0
+          }
+        ]
+      },
+      {
+        "wrapped": false,
+        "cells": [
+          {
+            "codepoint": 32,
+            "fg": {
+              "Rgb": [212, 212, 212]
+            },
+            "bg": {
+              "Rgb": [0, 0, 0]
+            },
+            "flags": 0,
+            "width": 1,
+            "hyperlink_id": 0,
+            "grapheme_idx": 0
+          },
+          {
+            "codepoint": 32,
+            "fg": {
+              "Rgb": [212, 212, 212]
+            },
+            "bg": {
+              "Rgb": [0, 0, 0]
+            },
+            "flags": 0,
+            "width": 1,
+            "hyperlink_id": 0,
+            "grapheme_idx": 0
+          },
+          {
+            "codepoint": 32,
+            "fg": {
+              "Rgb": [212, 212, 212]
+            },
+            "bg": {
+              "Rgb": [0, 0, 0]
+            },
+            "flags": 0,
+            "width": 1,
+            "hyperlink_id": 0,
+            "grapheme_idx": 0
+          },
+          {
+            "codepoint": 32,
+            "fg": {
+              "Rgb": [212, 212, 212]
+            },
+            "bg": {
+              "Rgb": [0, 0, 0]
+            },
+            "flags": 0,
+            "width": 1,
+            "hyperlink_id": 0,
+            "grapheme_idx": 0
+          },
+          {
+            "codepoint": 32,
+            "fg": {
+              "Rgb": [212, 212, 212]
+            },
+            "bg": {
+              "Rgb": [0, 0, 0]
+            },
+            "flags": 0,
+            "width": 1,
+            "hyperlink_id": 0,
+            "grapheme_idx": 0
+          }
+        ]
+      }
+    ]
+  },
+  "cursor": {
+    "x": 0,
+    "y": 0,
+    "visible": false,
+    "blinking": false,
+    "shape": "Block"
+  },
+  "modes": 0,
+  "hyperlinks": [
+    {
+      "id": 1,
+      "uri": "https://example.com"
+    }
+  ]
+}

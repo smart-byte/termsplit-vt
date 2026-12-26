@@ -1,0 +1,35 @@
+/// Character-set translation for the DEC designations (G0 to G3) and the British NRCS set.
+namespace tsvt
+
+/// A character set that can be designated into a G0 to G3 slot.
+@derive(Copy, Eq, Show)
+priv enum Charset {
+    /// Unicode input passes through unchanged.
+    Utf8
+    /// Legacy ASCII input passes through unchanged.
+    Ascii
+    /// The British NRCS mapping, where `#` becomes `£`.
+    British
+    /// DEC Special Graphics line drawing and technical symbols.
+    DecSpecial
+}
+
+priv const CHARSET_DEC_SPECIAL: [u32; 31] = [
+    0x25c6, 0x2592, 0x2409, 0x240c, 0x240d, 0x240a,
+    0x00b0, 0x00b1, 0x2424, 0x240b, 0x2518, 0x2510,
+    0x250c, 0x2514, 0x253c, 0x23ba, 0x23bb, 0x2500,
+    0x23bc, 0x23bd, 0x251c, 0x2524, 0x2534, 0x252c,
+    0x2502, 0x2264, 0x2265, 0x03c0, 0x2260, 0x00a3,
+    0x00b7,
+]
+
+/// Maps one input byte through a designated set. Only the bytes a set remaps change; every
+/// other byte passes through, as xterm does.
+priv fn charset_map(set: Charset, byte: u8) -> u32 {
+    match set {
+        .Utf8 => byte.to_u32()
+        .Ascii => byte.to_u32()
+        .British => if byte == '#' { 0xa3 } else { byte.to_u32() }
+        .DecSpecial => if byte >= 0x60 && byte <= 0x7e { CHARSET_DEC_SPECIAL[(byte - 0x60).to_u64()] } else { byte.to_u32() }
+    }
+}

@@ -1,0 +1,13 @@
+namespace tsvt_examples.first
+
+pub fn first_line() -> str {
+    let t = tsvt.Terminal.new(tsvt.Config { cols: 20, rows: 3 })
+    let _ = t.write(std.bytes.of_str("\x1b[1mhello\x1b[0m\r\nworld"))
+    let c = t.cursor()
+    "cursor at ${c.x},${c.y}\n"
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(std.bytes.of_str(first_line()))?
+    0
+}

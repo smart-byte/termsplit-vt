@@ -1,0 +1,118 @@
+/// Translated from Ghostty terminal/color.zig (MIT); the rows of each test are in coverage.tsv.
+namespace conformance
+
+test "color: palette: default" {
+    let d = tsvt.color_default_palette()
+    assert d[0] == tsvt.Rgb { r: 0x1D, g: 0x1F, b: 0x21 }
+    assert d[1] == tsvt.Rgb { r: 0xCC, g: 0x66, b: 0x66 }
+}
+
+test "color: RGB.parse" {
+    assert parser_parses_as("rgbi:1.0/0/0", 255, 0, 0)
+    assert parser_parses_as("rgb:7f/a0a0/0", 127, 160, 0)
+    assert parser_parses_as("rgb:f/ff/fff", 255, 255, 255)
+    assert parser_parses_as("#ffffff", 255, 255, 255)
+    assert parser_parses_as("#fff", 255, 255, 255)
+    assert parser_parses_as("#fffffffff", 255, 255, 255)
+    assert parser_parses_as("#ffffffffffff", 255, 255, 255)
+    assert parser_parses_as("#ff0010", 255, 0, 16)
+    assert parser_parses_as("0A0B0C", 10, 11, 12)
+    assert parser_parses_as("FFFFFF", 255, 255, 255)
+    assert parser_parses_as("FFF", 255, 255, 255)
+    assert parser_parses_as("#345", 51, 68, 85)
+    assert parser_parses_as(" #AABBCC   ", 170, 187, 204)
+    assert parser_parses_as("black", 0, 0, 0)
+    assert parser_parses_as("red", 255, 0, 0)
+    assert parser_parses_as("green", 0, 255, 0)
+    assert parser_parses_as("blue", 0, 0, 255)
+    assert parser_parses_as("white", 255, 255, 255)
+    assert parser_parses_as("LawnGreen", 124, 252, 0)
+    assert parser_parses_as("medium spring green", 0, 250, 154)
+    assert parser_parses_as(" Forest Green ", 34, 139, 34)
+    assert parser_parses_as("\tForestGreen\t", 34, 139, 34)
+    let refused = ["", "  ", "rgb;", "rgb:", ":a/a/a", "a/a/a", "rgb:a/a/a/", "rgb:00000///", "rgb:000/", "rgbi:a/a/a", "rgb:0.5/0.0/1.0", "rgb:not/hex/zz", "#", "#ff", "#ffff", "#fffff", "#gggggg", "#12345", "12345", "nosuchcolor"]
+    for s in refused { assert parser_refused(s) }
+}
+
+test "color: RGB.parse rejects digit separators" {
+    let t = terminal(80, 24)
+    let before = t.palette(1)
+    feed(mut t, "\x1b]4;1;rgb:f_f/0/0\x07")
+    assert t.palette(1) == before
+}
+
+test "color: DynamicPalette: set" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]4;0;rgb:ff/00/00\x07")
+    assert t.palette(0) == tsvt.Rgb { r: 255, g: 0, b: 0 }
+}
+
+test "color: DynamicPalette: reset" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]4;0;rgb:ff/00/00\x07")
+    feed(mut t, "\x1b]104;0\x07")
+    assert t.palette(0) == tsvt.color_default_palette()[0]
+}
+
+test "color: DynamicPalette: resetAll" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]4;0;rgb:ff/00/00;5;rgb:ff/00/00;10;rgb:ff/00/00\x07")
+    feed(mut t, "\x1b]104\x07")
+    assert t.palette(0) == tsvt.color_default_palette()[0]
+    assert t.palette(5) == tsvt.color_default_palette()[5]
+    assert t.palette(10) == tsvt.color_default_palette()[10]
+}
+
+test "color: DynamicPalette: changeDefault with no changes" {
+    let t = terminal(80, 24)
+    let want = tsvt.color_default_palette()
+    want[0] = tsvt.Rgb { r: 100, g: 100, b: 100 }
+    parser_set_default(mut t, want)
+    for i in 0..256 { assert t.palette(i.to_u8()) == want[i] }
+}
+
+test "color: DynamicPalette: changeDefault shares the built-in default" {
+    let t = terminal(80, 24)
+    let d = tsvt.color_default_palette()
+    let want = tsvt.color_default_palette()
+    want[0] = tsvt.Rgb { r: 100, g: 100, b: 100 }
+    parser_set_default(mut t, want)
+    for i in 0..256 { assert t.palette(i.to_u8()) == want[i] }
+    want[1] = tsvt.Rgb { r: 101, g: 101, b: 101 }
+    parser_set_default(mut t, want)
+    for i in 0..256 { assert t.palette(i.to_u8()) == want[i] }
+    parser_set_default(mut t, d)
+    for i in 0..256 { assert t.palette(i.to_u8()) == d[i] }
+
+    parser_set_default(mut t, want)
+    feed(mut t, "\x1b]4;2;rgb:01/02/03\x07")
+    parser_set_default(mut t, d)
+    assert t.palette(0) == d[0]
+    assert t.palette(2) == tsvt.Rgb { r: 1, g: 2, b: 3 }
+}
+
+test "color: DynamicPalette: changeDefault preserves changes" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]4;5;rgb:ff/00/00\x07")
+    let want = tsvt.color_default_palette()
+    want[0] = tsvt.Rgb { r: 100, g: 100, b: 100 }
+    want[5] = tsvt.Rgb { r: 50, g: 50, b: 50 }
+    parser_set_default(mut t, want)
+    assert t.palette(0) == want[0]
+    assert t.palette(5) == tsvt.Rgb { r: 255, g: 0, b: 0 }
+    feed(mut t, "\x1b]104;5\x07")
+    assert t.palette(5) == want[5]
+}
+
+test "color: DynamicPalette: changeDefault with multiple changes" {
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b]4;1;rgb:ff/00/00\x07\x1b]4;2;rgb:00/ff/00\x07\x1b]4;3;rgb:00/00/ff\x07")
+    let want = tsvt.color_default_palette()
+    want[0] = tsvt.Rgb { r: 50, g: 50, b: 50 }
+    want[1] = tsvt.Rgb { r: 60, g: 60, b: 60 }
+    parser_set_default(mut t, want)
+    assert t.palette(0) == want[0]
+    assert t.palette(1) == tsvt.Rgb { r: 255, g: 0, b: 0 }
+    assert t.palette(2) == tsvt.Rgb { r: 0, g: 255, b: 0 }
+    assert t.palette(3) == tsvt.Rgb { r: 0, g: 0, b: 255 }
+}

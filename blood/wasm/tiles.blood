@@ -1,0 +1,345 @@
+/// The pictures of characters that the terminals of a page share, and how to find the one for a cell.
+///
+/// A tile is a rectangle in one of the pages of the glyph atlas. JavaScript draws it, because a browser has no text outside of a
+/// canvas: `tiles_find` asks for a tile that is missing, and the row is packed again after the answer.
+namespace tsvt_wasm
+
+/// Two words of a cell for the GPU, without the colors that `cell_out` adds. `GPU_WORDS` tells what is where.
+@derive(Copy)
+priv struct Tile {
+    /// Place in the page, and how far to the left it is drawn, then width and height.
+    place: u64
+    /// The page, and whether the tile has no color of its own.
+    paint: u64
+}
+
+/// Shows nothing.
+priv const TILE_NONE: Tile = Tile { place: 0, paint: 0 }
+/// Stands for a tile that has to be looked for in `Tiles.quick`, and for one whose page is gone in `Tiles.tiles`.
+priv const PLACE_UNKNOWN: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+/// Kinds of a tile, and what the page is asked to draw.
+/// Without color, for characters whose pixels do not depend on it: block elements and lines.
+priv const DRAW_MASK: u32 = 0
+/// Without color, drawn in a grey that covers pixels as the color does.
+priv const DRAW_TINT: u32 = 1
+/// With its colors.
+priv const DRAW_COLOR: u32 = 2
+/// Not a tile: which grey covers pixels as a color does.
+priv const ASK_GREY: u32 = 3
+
+/// Answers of the page. For `ASK_GREY` the answer is the grey.
+priv const ANSWER_DRAWN: u32 = 0
+/// The character has colors of its own or is no mask: the next kind has to be tried.
+priv const ANSWER_OTHER_KIND: u32 = 1
+/// Only the Canvas renderer can draw the character. Its row is copied from there.
+priv const ANSWER_NEVER: u32 = 2
+
+/// Values of `Tiles.known` that are no tiles.
+priv const KNOWN_NEVER: u32 = 0xFFFF_FFFE
+priv const KNOWN_OTHER_KIND: u32 = 0xFFFF_FFFF
+
+/// How the search for a tile ends.
+priv const FOUND: u32 = 0
+priv const FOUND_OTHER_KIND: u32 = 1
+priv const FOUND_NEVER: u32 = 2
+/// The page has to be asked first.
+priv const FOUND_LATER: u32 = 3
+
+/// Words of a request: kind, first scalar, `FLAG_*`, cells, color, underline color, links it is pointed at by, column, how many
+/// scalars follow, number of the font.
+priv const REQUEST_WORDS: u64 = 10
+priv const REQUEST_SCALARS: u64 = 1024
+/// Requests beyond this many words wait until the others are answered.
+priv const REQUESTS_LIMIT: u64 = 0x1_0000
+
+/// Entries of the tables. What is beyond needs `tiles_clear`.
+priv const LOOK_LIMIT: u64 = 0x1_0000
+priv const TEXT_LIMIT: u64 = 0x1_0000
+priv const TILE_LIMIT: u64 = 0x8_0000
+priv const GREY_LIMIT: u64 = 0x1_0000
+/// Looks with a block of `quick`. Beyond them, ASCII is found like all other text.
+priv const BLOCK_LIMIT: u64 = 512
+priv const BLOCK: u64 = 128
+/// Slots of the caches in front of the hashed tables.
+priv const RECENT: u64 = 4096
+priv const RECENT_BITS: u64 = 12
+
+/// A glyph is a scalar, or `CLUSTER` and the number of a text, with `WIDE` for two cells.
+priv const WIDE: u32 = 0x20_0000
+priv const CLUSTER: u32 = 0x40_0000
+priv const GLYPH_BITS: u64 = 23
+
+/// Everything that a tile depends on, but for its character and the fraction of a pixel where it begins.
+@derive(Copy)
+priv struct Look {
+    /// Number that the page gave to font, size and scale.
+    font: u32
+    kind: u32
+    flags: u32
+    /// The grey for `DRAW_TINT` and the color for `DRAW_COLOR`.
+    color: u32
+    /// `NO_COLOR` unless the underline has a color of its own.
+    underline: u32
+    /// How many links that are pointed at underline it.
+    hover: u32
+}
+
+priv struct Tiles {
+    /// There was no room for another look, text or tile. They are all forgotten with the next picture.
+    full: bool = false
+    /// Grows whenever they are forgotten, which voids the numbers in the keys of tiles.
+    epoch: u64 = 0
+    looks: buf<Look>
+    /// By text, because pairs of numbers have no secure hash.
+    look_index: std.SecureMap<str, u32>
+    /// For each look, one more than its block of `quick`, or zero.
+    blocks: buf<u32>
+    quick: buf<Tile>
+    /// By look, character and phase: an index into `tiles` or `KNOWN_*`.
+    known: std.SecureMap<u64, u32>
+    tiles: buf<Tile>
+    texts: std.SecureMap<str, u32>
+    /// The last ones found, by the low bits of a hash.
+    recent: buf<u64>
+    recent_tile: buf<u32>
+    recent_look: buf<(u64, u64)>
+    recent_number: buf<u32>
+    /// By font and color, or by font and class once the page knows the rule of the browser.
+    greys: std.SecureMap<u64, u32>
+    grey_rule: u32 = 0
+    /// The last ones by their lowest bits, so that all classes of a font have a slot.
+    recent_grey: buf<(u64, u32)>
+    /// Linear light of the 256 values of a channel.
+    linear: buf<f64>
+    /// Keys of what the page was asked, in that order, and the same to look them up.
+    asked: buf<u64>
+    asked_index: std.SecureMap<u64, bool>
+    requests: buf<u32>
+}
+
+priv const GREYS: u64 = 64
+priv const NO_GREY: (u64, u32) = (0xFFFF_FFFF_FFFF_FFFF, 0)
+
+priv fn tiles_new(key: std.crypto.SipKey) -> Tiles {
+    Tiles {
+        looks: std.buf.new<Look>(), look_index: std.SecureMap.with_key<str, u32>(key), blocks: std.buf.new<u32>(), quick: std.buf.new<Tile>(),
+        known: std.SecureMap.with_key<u64, u32>(key), tiles: std.buf.new<Tile>(), texts: std.SecureMap.with_key<str, u32>(key),
+        recent: std.buf.new<u64>(), recent_tile: std.buf.new<u32>(), recent_look: std.buf.new<(u64, u64)>(), recent_number: std.buf.new<u32>(),
+        greys: std.SecureMap.with_key<u64, u32>(key), recent_grey: std.buf.new<(u64, u32)>(), linear: std.buf.new<f64>(),
+        asked: std.buf.new<u64>(), asked_index: std.SecureMap.with_key<u64, bool>(key), requests: std.buf.new<u32>(),
+    }
+}
+
+/// Forgets every tile. Cells that show one stay as they are, since they have its place in the page.
+priv fn tiles_clear(mut t: Tiles) {
+    t.full = false
+    t.epoch += 1
+    t.looks.clear()
+    t.look_index.clear()
+    t.blocks.clear()
+    t.quick.clear()
+    t.known.clear()
+    t.tiles.clear()
+    t.texts.clear()
+    t.greys.clear()
+    t.recent_grey = std.buf.filled<(u64, u32)>(GREYS, NO_GREY)
+    t.recent = std.buf.filled<u64>(RECENT, 0)
+    t.recent_tile = std.buf.filled<u32>(RECENT, 0)
+    t.recent_look = std.buf.filled<(u64, u64)>(RECENT, (0, 0))
+    t.recent_number = std.buf.filled<u32>(RECENT, 0)
+}
+
+/// Forgets the tiles of a page of the atlas.
+priv fn tiles_drop(mut t: Tiles, page: u32) {
+    let gone = Tile { place: PLACE_UNKNOWN, paint: 0 }
+    for i in 0..t.tiles.len() { if page_of(t.tiles.get(i)) == page { t.tiles.set(i, gone) } }
+    for i in 0..t.quick.len() { if page_of(t.quick.get(i)) == page { t.quick.set(i, gone) } }
+}
+
+@inline
+priv fn page_of(tile: Tile) -> u32 { ((tile.paint & 0xFFFF_FFFF) >> GPU_PAGE_SHIFT.to_u64()).to_u32() }
+
+/// Begins a picture. What the page did not answer is asked again when its row is packed.
+priv fn tiles_begin(mut t: Tiles) {
+    if t.full || t.recent.len() == 0 { tiles_clear(mut t) }
+    if t.greys.len() > GREY_LIMIT { t.greys.clear() }
+    t.asked.clear()
+    t.asked_index.clear()
+    t.requests.clear()
+}
+
+/// The upper bits of the product depend on every bit of the key, so keys that differ in few bits get different slots.
+@inline(always)
+@overflow(wrap)
+priv fn recent_slot(key: u64) -> u64 { ((key ^ (key >> 32)) * 0x9E37_79B9_7F4A_7C15) >> (64 - RECENT_BITS) }
+
+/// The number of a look. `full` is set, and the number void, when there is no room for it.
+@inline
+@overflow(wrap)
+priv fn tiles_look(mut t: Tiles, look: Look) -> u32 {
+    // The highest bit tells a look from an empty slot.
+    let key = (
+        look.font.to_u64() | (look.flags.to_u64() << 32) | (look.kind.to_u64() << 48) | (look.hover.to_u64() << 52) | (1u64 << 63),
+        look.color.to_u64() | (look.underline.to_u64() << 32),
+    )
+    let at = recent_slot(key.0 ^ (key.1 * 0xD6E8_FEB8_6659_FD93))
+    let seen = t.recent_look.get(at)
+    if seen.0 == key.0 && seen.1 == key.1 { return t.recent_number.get(at) }
+    let number = tiles_look_find(mut t, "${key.0} ${key.1}", look)
+    t.recent_look.set(at, key)
+    t.recent_number.set(at, number)
+    number
+}
+
+@inline(never)
+priv fn tiles_look_find(mut t: Tiles, name: str, look: Look) -> u32 {
+    if t.look_index.get_cloned_str(name) is .Some(number) { return number }
+    if t.looks.len() == LOOK_LIMIT {
+        t.full = true
+        return 0
+    }
+    let number = t.looks.len().to_u32()
+    t.looks.push(look)
+    let block: u32 = 0
+    if look.kind == DRAW_TINT && t.quick.len() < BLOCK_LIMIT * BLOCK {
+        for _ in 0..BLOCK { t.quick.push(Tile { place: PLACE_UNKNOWN, paint: 0 }) }
+        block = (t.quick.len() / BLOCK).to_u32()
+    }
+    t.blocks.push(block)
+    t.look_index.insert(name.clone(), number)
+    number
+}
+
+/// The grey that covers pixels as text of the color does. `NO_COLOR` when there is none, and `GREY_LATER` when the page has to be
+/// asked first.
+@inline
+priv fn tiles_grey(mut t: Tiles, font: u32, color: u32) -> u32 {
+    let class = match t.grey_rule {
+        0 => color
+        1 => ((color >> 18) & 0x30) | ((color >> 12) & 0x0C) | ((color >> 6) & 3)
+        _ => tiles_luminance(mut t, color)
+    }
+    // What was asked before the rule was known must not count as the answer for a class.
+    let place = (font.to_u64() << 32) | (t.grey_rule.to_u64() << 24) | class.to_u64()
+    let recent = t.recent_grey.get(place & (GREYS - 1))
+    if recent.0 == place { return recent.1 }
+    if t.greys.get_cloned(place) is .Some(grey) {
+        t.recent_grey.set(place & (GREYS - 1), (place, grey))
+        return grey
+    }
+    tiles_ask(mut t, ASKED_GREY | place, Look { font, kind: ASK_GREY, flags: 0, color, underline: NO_COLOR, hover: 0 }, [], 1, 0)
+    GREY_LATER
+}
+
+priv const GREY_LATER: u32 = 0xFFFF_FFFE
+/// Marks the key of a grey in `Tiles.asked`.
+priv const ASKED_GREY: u64 = 0x8000_0000_0000_0000
+
+/// Groups colors by a rule from here on: 1 for the upper two bits of each channel, 2 for quarters of the luminance.
+priv fn tiles_rule(mut t: Tiles, rule: u32) {
+    t.grey_rule = rule
+}
+
+@inline(never)
+priv fn tiles_luminance(mut t: Tiles, color: u32) -> u32 {
+    if t.linear.len() == 0 {
+        for v in 0..256u32 {
+            let c = v.to_f64() / 255.0
+            t.linear.push(if c <= 0.04045 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) })
+        }
+    }
+    let light = 0.2126 * t.linear.get(((color >> 16) & 0xFF).to_u64()) + 0.7152 * t.linear.get(((color >> 8) & 0xFF).to_u64()) + 0.0722 * t.linear.get((color & 0xFF).to_u64())
+    std.f64.floor(light * 4.0 + 0.5).to_u32()
+}
+
+/// Looks for the tile of a character. `scalars` is its text, `phase` the fraction of a pixel where it begins, in millionths and
+/// half a pixel more, and `column` a column with that phase. Returns `FOUND*`.
+@inline
+@overflow(wrap)
+priv fn tiles_find(mut t: Tiles, number: u32, glyph: u32, phase: u32, scalars: [u32], column: u64, mut tile: Tile) -> u32 {
+    let key = glyph.to_u64() | (number.to_u64() << GLYPH_BITS) | (phase.to_u64() << (GLYPH_BITS + 16))
+    let at = recent_slot(key)
+    let index = t.recent_tile.get(at)
+    let known = t.recent.get(at) == key + 1
+    if !known {
+        // Two characters that take turns in a slot must not push each other out.
+        let other = at ^ 1
+        if t.recent.get(other) == key + 1 {
+            known = true
+            index = t.recent_tile.get(other)
+        } else if t.known.get_cloned(key) is .Some(found) {
+            known = true
+            index = found
+            t.recent.set(other, t.recent.get(at))
+            t.recent_tile.set(other, t.recent_tile.get(at))
+            t.recent.set(at, key + 1)
+            t.recent_tile.set(at, index)
+        }
+    }
+    if known {
+        if index >= KNOWN_NEVER { return if index == KNOWN_NEVER { FOUND_NEVER } else { FOUND_OTHER_KIND } }
+        let found = t.tiles.get(index.to_u64())
+        if found.place != PLACE_UNKNOWN {
+            tile = found
+            return FOUND
+        }
+    }
+    tiles_ask(mut t, key, t.looks.get(number.to_u64()), scalars, if glyph & WIDE != 0 { 2 } else { 1 }, column)
+    FOUND_LATER
+}
+
+@inline(never)
+priv fn tiles_ask(mut t: Tiles, key: u64, look: Look, scalars: [u32], cells: u32, column: u64) {
+    if t.requests.len() > REQUESTS_LIMIT || t.asked_index.contains(key) { return }
+    t.asked_index.insert(key, true)
+    t.asked.push(key)
+    let first = if scalars.len() == 0 { 0 } else { scalars[0] }
+    for word in [look.kind, first, look.flags, cells, look.color, look.underline, look.hover, column.to_u32()] { t.requests.push(word) }
+    let count = if scalars.len() < 2 { 0 } else { std.num.min(scalars.len(), REQUEST_SCALARS) }
+    t.requests.push(count.to_u32())
+    t.requests.push(look.font)
+    for i in 0..count { t.requests.push(scalars[i]) }
+}
+
+/// Takes the answer to request `at`, with the tile if it is `ANSWER_DRAWN`.
+priv fn tiles_answer(mut t: Tiles, at: u64, answer: u32, tile: Tile) {
+    if at < t.asked.len() { tiles_store(mut t, t.asked.get(at), answer, tile) }
+}
+
+/// Keeps the answer to what was asked with `key`, an entry of `Tiles.asked`.
+priv fn tiles_store(mut t: Tiles, key: u64, answer: u32, tile: Tile) {
+    if key & ASKED_GREY != 0 {
+        t.greys.insert(key & ~ASKED_GREY, answer)
+        return
+    }
+    if answer != ANSWER_DRAWN {
+        t.known.insert(key, if answer == ANSWER_NEVER { KNOWN_NEVER } else { KNOWN_OTHER_KIND })
+        return
+    }
+    if t.known.get_cloned(key) is .Some(gone) {
+        // `recent` may have the index, too.
+        if gone < KNOWN_NEVER { t.tiles.set(gone.to_u64(), tile) }
+        return
+    }
+    if t.tiles.len() == TILE_LIMIT {
+        t.full = true
+        return
+    }
+    t.known.insert(key, t.tiles.len().to_u32())
+    t.tiles.push(tile)
+}
+
+/// The number of a text of several scalars.
+priv fn tiles_text(mut t: Tiles, scalars: [u32]) -> u32 {
+    let text = ""
+    for s in scalars { text.push(std.text.from_scalar(s)) }
+    if t.texts.get_cloned_str(text) is .Some(number) { return number }
+    if t.texts.len() == TEXT_LIMIT {
+        t.full = true
+        return 0
+    }
+    let number = t.texts.len().to_u32()
+    t.texts.insert(move text, number)
+    number
+}

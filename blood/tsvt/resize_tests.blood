@@ -1,0 +1,324 @@
+/// Tests of resizing: reflow of wrapped text, cut without reflow, cursor and saved cursor, the
+/// alternate screen, prompts and the scrollback.
+namespace tsvt
+
+test "growing the width joins a soft-wrapped line back together" {
+    let t = test_terminal(5, 2, "abcdefgh")
+    t.resize(10, 2)
+    assert test_screen(t) == "abcdefgh"
+}
+
+test "shrinking the width rewraps a line onto more rows" {
+    let t = test_terminal(10, 3, "abcdefgh")
+    t.resize(5, 3)
+    assert test_screen(t) == "abcde\nfgh"
+}
+
+test "a hard line break survives a change of width" {
+    let t = test_terminal(5, 3, "ab\r\ncd")
+    t.resize(3, 3)
+    assert test_screen(t) == "ab\ncd"
+}
+
+test "the cursor moves with the text it is on when the width shrinks" {
+    let t = test_terminal(10, 2, "abcdefgh")
+    assert t.cursor().x == 8 && t.cursor().y == 0
+    t.resize(5, 2)
+    assert t.cursor().x == 3 && t.cursor().y == 1
+}
+
+test "a saved cursor on the last column keeps its pending wrap through a change of width" {
+    let t = test_terminal(2, 3, "1A2B\x1b7")
+    t.resize(5, 3)
+    test_feed(mut t, "\x1b8X")
+    assert test_screen(t) == "1A2BX"
+    assert t.cursor().x == 4 && t.cursor().y == 0
+    assert t.cursor().pending_wrap
+}
+
+test "a saved cursor behind the text of a row that is split stays at the end of its first part" {
+    let t = test_terminal(10, 2, "abcdefgh\x1b7")
+    t.resize(5, 2)
+    test_feed(mut t, "\x1b8X")
+    assert test_screen(t) == "abcdX\nfgh"
+}
+
+test "a wide character that does not fit at the right edge starts the next row" {
+    let t = test_terminal(4, 2, "abc界")
+    assert test_screen(t) == "abc\n界"
+    assert t.cursor().x == 2 && t.cursor().y == 1
+}
+
+test "a wide character at the right edge stays whole when the width shrinks" {
+    let t = test_terminal(4, 2, "ab界")
+    t.resize(3, 2)
+    assert test_screen(t) == "ab\n界"
+}
+
+test "the alternate screen is cut to the new width instead of reflowed" {
+    let t = test_terminal(10, 2, "\x1b[?1049habcdefgh")
+    t.resize(5, 2)
+    assert test_screen(t) == "abcde"
+}
+
+test "the primary screen reflows while the alternate screen is shown" {
+    let t = test_terminal(10, 2, "abcdefgh\x1b[?1049h")
+    t.resize(5, 2)
+    test_feed(mut t, "\x1b[?1049l")
+    assert test_screen(t) == "abcde\nfgh"
+}
+
+test "with wraparound off a shrink cuts each line and keeps the cursor on the last column" {
+    let t = test_terminal(4, 2, "\x1b[?7l0123")
+    t.resize(2, 2)
+    assert test_screen(t) == "01"
+    assert t.cursor().x == 1 && t.cursor().y == 0
+    assert t.cursor().pending_wrap
+}
+
+test "growing the rows pulls the newest scrollback rows back onto the screen" {
+    let t = test_terminal(5, 2, "a\r\nb\r\nc")
+    t.resize(5, 3)
+    assert t.scrollback_rows() == 0
+    assert test_screen(t) == "a\nb\nc"
+}
+
+test "shrinking the rows keeps the cursor row visible by moving the top row to scrollback" {
+    let t = test_terminal(5, 3, "a\r\nb\r\nc")
+    t.resize(5, 2)
+    assert t.scrollback_rows() == 1
+    assert test_row(t, 0) == "a"
+    assert test_screen(t) == "b\nc"
+}
+
+test "growing the width reflows the scrollback together with the screen" {
+    let t = test_terminal(5, 2, "abcdefgh\r\n")
+    t.resize(10, 2)
+    assert t.scrollback_rows() == 0
+    assert test_screen(t) == "abcdefgh"
+}
+
+test "a zero dimension leaves the size unchanged" {
+    let t = test_terminal(5, 2, "ab")
+    t.resize(0, 2)
+    assert t.cols() == 5
+    assert test_screen(t) == "ab"
+}
+
+test "the size reported by cols and rows is the size last resized to" {
+    let t = test_terminal(5, 2, "ab")
+    t.resize(7, 4)
+    assert t.cols() == 7 && t.rows() == 4
+}
+
+test "a line shorter than the new width keeps its text and cursor" {
+    let t = test_terminal(10, 2, "ab")
+    t.resize(5, 2)
+    assert test_screen(t) == "ab"
+    assert t.cursor().x == 2 && t.cursor().y == 0
+}
+
+test "a prompt keeps its text when the terminal is resized unless the shell said that it draws it again" {
+    for (option, screen) in [("", "out\n~/src\n$$ ls"), (";redraw=0", "out\n~/src\n$$ ls"), (";redraw=1", "out"), (";redraw=last", "out\n~/src")] {
+        let t = test_terminal(10, 4, "out\r\n\x1b]133;A$option\x07~/src\r\n$$ \x1b]133;B\x07ls")
+        t.resize(8, 4)
+        assert test_screen(t) == screen
+        t.resize(8, 5)
+        assert test_screen(t) == screen
+    }
+}
+
+test "a resize clears the rows of a prompt that slid into the scrollback, and nothing else when they are gone" {
+    let last = test_terminal(4, 2, "\x1b]133;A;redraw=last\x07ab\r\ncd\x1b[H")
+    last.resize(4, 1)
+    assert last.scrollback_rows() == 1 && test_row(last, 0) == "" && test_screen(last) == "cd"
+    let all = test_terminal(4, 4, "x\r\n\x1b]133;A;redraw=1\x07ab\r\ncd\r\nef")
+    all.resize(4, 1)
+    assert all.scrollback_rows() == 3 && test_screen(all) == ""
+    assert test_row(all, 0) == "x" && test_row(all, 1) == "" && test_row(all, 2) == ""
+    let dropped = Terminal.new(Config { cols: 4, rows: 2, scrollback_rows: 0 })
+    test_feed(mut dropped, "\x1b]133;A;redraw=last\x07ab\r\ncd\x1b[H")
+    dropped.resize(4, 1)
+    assert test_screen(dropped) == "cd"
+}
+
+test "a resize is reported to a program that turned mode 2048 on" {
+    let t = Terminal.new(Config { cols: 10, rows: 4 })
+    t.host.cell_width = 8
+    t.host.cell_height = 16
+    t.resize(11, 4)
+    assert test_replies(mut t) == ""
+    test_feed(mut t, "\x1b[?2048h")
+    assert test_replies(mut t) == "\x1b[48;4;11;64;88t"
+    t.resize(12, 5)
+    assert test_replies(mut t) == "\x1b[48;5;12;80;96t"
+    // A larger font alone changes the size in pixels.
+    t.host.cell_width = 10
+    t.resize(12, 5)
+    assert test_replies(mut t) == "\x1b[48;5;12;80;120t"
+}
+
+test "the report of mode 2048 says 0 pixels while the size of a cell is unknown" {
+    let t = test_terminal(11, 4, "\x1b[?2048h")
+    assert test_replies(mut t) == "\x1b[48;4;11;0;0t"
+    t.resize(12, 5)
+    assert test_replies(mut t) == "\x1b[48;5;12;0;0t"
+    t.host.cell_width = 8
+    t.resize(12, 5)
+    assert test_replies(mut t) == "\x1b[48;5;12;0;0t"
+    test_feed(mut t, "\x1b[14t\x1b[16t")
+    assert test_replies(mut t) == ""
+}
+
+test "RIS forgets that the shell draws its prompt again" {
+    let t = test_terminal(10, 3, "\x1b]133;A;redraw=1\x07\x1bc\x1b]133;A\x07$$ ls")
+    t.resize(8, 3)
+    assert test_screen(t) == "$$ ls"
+}
+
+test "a pending wrap ends when the terminal gets wider, and the next character follows the text" {
+    let t = test_terminal(4, 2, "abcd")
+    t.resize(6, 2)
+    test_feed(mut t, "e")
+    assert test_row(t, 0) == "abcde"
+}
+
+test "resizes counts the changes of the size, not the calls" {
+    let t = test_terminal(8, 2, "")
+    let before = t.resizes()
+    t.resize(8, 2)
+    assert t.resizes() == before
+    t.resize(9, 2)
+    t.resize(9, 3)
+    assert t.resizes() == before + 2
+}
+
+test "a spacer head in the history is a blank unless a wide character follows it" {
+    for (text, screen) in [("xy", "abc xy"), ("é", "abc é"), ("界", "abc界"), ("xy\r界", "abc界")] {
+        let t = test_terminal(4, 1, "abc界\r$text")
+        t.resize(8, 1)
+        assert test_row(t, 0) == screen
+    }
+}
+
+/// Text, looks and flags of every row, the scrollback first.
+priv fn resize_test_rows(t: Terminal) -> str {
+    let out = std.bytes.Bytes.new()
+    let row = Row.new()
+    for i in 0..t.scrollback_rows() + t.rows() {
+        let _ = t.read_row(i, mut row)
+        out.push_str("${(row.flags & (ROW_WRAP | ROW_CONTINUED | ROW_PROMPT_MASK)) >> 32} ")
+        for x in 0..row.used { out.push_scalar(std.num.max((row.cells.get(x) & 0xFF).to_u32(), 32)) }
+        // Rows of two pages can bring the same style twice.
+        for i in 0..row.runs.len() {
+            let s = t.run_style(row, row.runs.get(i))
+            if i + 1 < row.runs.len() && t.run_style(row, row.runs.get(i + 1)) == s { continue }
+            out.push_str(" ${row.runs.get(i).end} ${s.fg} ${s.bg} ${s.attrs}")
+        }
+        out.push_str("|\n")
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Random lines that begin with an x: empty, short and longer than several rows of `cols` cells, plain
+/// and with looks that change often. The `odd` ones also have erased and colored cells and prompts.
+priv fn resize_test_lines(start: u64, count: u64, cols: u64, odd: bool) -> str {
+    let seed = start
+    let out = std.bytes.Bytes.new()
+    for _line in 0..count {
+        out.push_byte('x')
+        for _piece in 0..seed / 7 % 6 {
+            seed = stest_next(seed)
+            let long = seed / 11 % (cols + 9)
+            match seed % (if odd { 14u64 } else { 6u64 }) {
+                0 => out.push_str("\x1b[3${seed / 13 % 8}m")
+                1 => out.push_str("\x1b[0m")
+                2 => out.push_str("\x1b[1;38;2;1;2;${seed / 17 % 9}m")
+                3 => for i in 0..long { out.push_str("\x1b[3${(seed + i) % 5}m${i % 10}") }
+                6 => out.push_str("\x1b[4${seed / 13 % 3}m\x1b[K")
+                7 => out.push_str("\x1b[${1 + seed / 13 % 3}X")
+                8 => out.push_str("\x1b[${1 + seed / 13 % 5}D\x1b[1K")
+                9 => out.push_str("\x1b[${1 + seed / 13 % 5}C")
+                10 => out.push_str("\x1b[;2;;${1 + seed / 13 % 9}$$z")
+                11 => out.push_str("\x1b]133;A\x07")
+                12 => out.push_str("\x1b]133;C\x07")
+                13 => out.push_str("\x1b[A\x1b[${1 + seed / 13 % 2}K\x1b[B")
+                _ => for i in 0..long { out.push_byte('a' + ((seed + i) % 23).to_u8()) }
+            }
+        }
+        out.push_str("\x1b[0m\r\n")
+        seed = stest_next(seed)
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+test "text rewrapped by a resize is stored like text printed at the new width" {
+    let seed: u64 = 5
+    for round in 0..100 {
+        let from = 2 + seed / 3 % 40
+        seed = stest_next(seed)
+        let to = 2 + seed / 3 % 40
+        seed = stest_next(seed)
+        let rows = 1 + seed / 3 % 4
+        let text = resize_test_lines(seed, 30 + round, from, false)
+        seed = stest_next(seed)
+        let t = test_terminal(from, rows, text)
+        t.resize(to, rows)
+        let same = test_terminal(to, rows, text)
+        assert "${from} ${to} ${rows}\n${resize_test_rows(t)}" == "${from} ${to} ${rows}\n${resize_test_rows(same)}"
+        test_feed(mut t, "\x1b[31mab\r\n\n\n\n")
+        test_feed(mut same, "\x1b[31mab\r\n\n\n\n")
+        assert resize_test_rows(t) == resize_test_rows(same)
+    }
+}
+
+/// The rows of a terminal that is resized, once as they are and once with cells instead of text where
+/// a line has an x: U+0178 ends in the same byte, but no row with it is stored as text.
+priv fn resize_test_twice(from: u64, to: u64, rows: u64, text: str) -> (str, str) {
+    let t = test_terminal(from, rows, text)
+    let cells = test_terminal(from, rows, text.replace("x", "\u{178}"))
+    t.resize(to, rows)
+    cells.resize(to, rows)
+    (resize_test_rows(t), resize_test_rows(cells))
+}
+
+test "lines stored as text are rewrapped like lines stored as cells" {
+    let long = test_repeat("z", 300)
+    for (from, to, text) in [
+        // A row of more than 255 plain cells after a red one.
+        (300u64, 299u64, "${test_repeat("x", 299)}\x1b[31my\x1b[m${long}\r\n\n"),
+        // A wrapped row that is erased.
+        (4, 8, "abcdxfgh\x1b[A\x1b[1K\r\n\n\n"),
+        // Blanks between the text and an erased character.
+        (9, 4, "x\x1b[5Cz\x08\x1b[X\r\n\n\n"),
+    ] {
+        let (rows, cells) = resize_test_twice(from, to, 2, "a\r\n${text}")
+        assert rows == cells
+    }
+    let seed: u64 = 77
+    for round in 0..300 {
+        let wide: u64 = if round % 10 == 0 { 400 } else { 24 }
+        let from = 2 + seed / 3 % wide
+        seed = stest_next(seed)
+        let to = 2 + seed / 3 % wide
+        seed = stest_next(seed)
+        let rows = 1 + seed / 3 % 4
+        let (text, cells) = resize_test_twice(from, to, rows, resize_test_lines(seed, 40, from, true))
+        seed = stest_next(seed)
+        assert "${from} ${to} ${rows}\n${text}" == "${from} ${to} ${rows}\n${cells}"
+    }
+}
+
+test "a cursor on a wide character goes along when that moves to the next row" {
+    for x in [3u64, 4] {
+        let t = test_terminal(4, 2, "ab界\x1b[1;${x}H\x1b7")
+        t.resize(3, 2)
+        assert t.cursor().x == x - 3 && t.cursor().y == 1
+        test_feed(mut t, "\x1b[H\x1b8")
+        assert t.cursor().x == x - 3 && t.cursor().y == 1
+    }
+    let t = test_terminal(4, 2, "ab界\x1b[1;3H")
+    t.resize(3, 2)
+    test_feed(mut t, "X")
+    assert test_screen(t) == "ab\nX"
+}
