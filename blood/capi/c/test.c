@@ -962,6 +962,33 @@ static void test_snapshot(void)
     CHECK(tsvt_free(t));
 }
 
+static void test_snapshot_with_images(void)
+{
+    tsvt_config c;
+    tsvt_config_init(&c);
+    c.cols = 10;
+    c.rows = 4;
+    c.graphics_bytes = 1 << 20;
+    tsvt_terminal t = tsvt_new(&c);
+    CHECK(tsvt_set_cell_size(t, 9, 18));
+    size_t plain = tsvt_snapshot_with_images(t, NULL, 0);
+    CHECK(plain == tsvt_snapshot(t, NULL, 0));
+    feed(t, "\x1b_Ga=T,i=7,f=24,s=1,v=1;AAAA\x1b\\");
+    CHECK(tsvt_images(t, NULL, 0) == 1);
+    size_t need = tsvt_snapshot_with_images(t, NULL, 0);
+    CHECK(need > tsvt_snapshot(t, NULL, 0) && need != SIZE_MAX);
+    uint8_t *data = malloc(need);
+    CHECK(data != NULL);
+    CHECK(tsvt_snapshot_with_images(t, data, need) == need);
+    feed(t, "\x1b_Ga=d,d=A\x1b\\");
+    CHECK(tsvt_images(t, NULL, 0) == 0);
+    CHECK(tsvt_restore(t, data, need));
+    CHECK(tsvt_images(t, NULL, 0) == 1);
+    free(data);
+    CHECK(tsvt_free(t));
+    CHECK(tsvt_snapshot_with_images(t, NULL, 0) == SIZE_MAX);
+}
+
 /* --- Event payloads, byte by byte --- */
 
 static void test_event_payloads(void)
@@ -1838,6 +1865,7 @@ int main(void)
     test_images_without_graphics();
     test_images();
     test_snapshot();
+    test_snapshot_with_images();
     test_event_payloads();
     test_drag_and_drop();
     test_clipboard_read();

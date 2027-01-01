@@ -1,0 +1,292 @@
+/// The part of a snapshot that holds the Kitty graphics of both screens: the images with their frames, the
+/// placements, and a transfer that is still missing chunks.
+///
+/// Rows are written relative to the top of their screen, since a restored terminal numbers its rows anew.
+/// Images are written from the oldest to the newest instead of with their ages.
+namespace tsvt
+
+/// A placement further from its screen than this is a damaged one.
+priv const GRAPHICS_ROWS_MAX: u64 = 1 << 40
+
+/// Whether a command left anything behind that a new screen does not have.
+priv fn graphics_used(st: KgfxState) -> bool {
+    st.images.len() != 0 || st.placements.len() != 0 || st.pending is .Some(_) || st.next_implicit_id != KGFX_FIRST_IMPLICIT_ID || st.next_internal != 0
+}
+
+priv fn graphics_bytes(st: KgfxState) -> u64 {
+    st.total_bytes + (if st.pending is .Some(p) { p.data.len() } else { 0 })
+}
+
+/// Passes the graphics of one screen. `scrolled` is `Screen.scrolled`, and `kept` how many rows above the
+/// screen are stored. When reading, `scrolled` grows if a placement begins above the oldest of them, so
+/// that no row gets a negative number. What exceeds the storage limit of the terminal is dropped, the
+/// oldest images first.
+priv fn code_graphics(mut c: Coder, mut st: KgfxState, mut scrolled: u64, kept: u64) {
+    code_word(mut c, mut st.next_implicit_id)
+    code_word(mut c, mut st.next_internal)
+    st.images.sort_by_key({ image => image.stored })
+    let images = st.images.len()
+    code(mut c, mut images, KGFX_MAX_IMAGES)
+    // Reading: the age that the image with this position got.
+    let ages: Vec<u64> = []
+    let frames: u64 = 0
+    for i in 0..images {
+        if !c.reading {
+            code_image(mut c, mut st.images[i])
+            continue
+        }
+        let image = KgfxImage {
+            id: 0, number: 0, width: 0, height: 0, format: .Rgba, data: [], transient: false, placement_count: 0
+            generation: 0, stored: 0, implicit_id: false, animation: kgfx_animation_new()
+        }
+        code_image(mut c, mut image)
+        frames += image.animation.frames.len()
+        if frames > KGFX_ANIMATION_MAX_FRAMES { c.failed = true }
+        if c.failed { return }
+        // By age alone: what is shown isn't known yet, so that the rule for new images would take the wrong ones.
+        let bytes = kgfx_image_bytes(image)
+        while st.images.len() != 0 && bytes <= st.max_bytes && st.total_bytes + bytes > st.max_bytes { kgfx_remove_image_at(mut st, graphics_oldest(st)) }
+        ages.push(if kgfx_store_image(mut st, move image) is .Ok(_) { st.generation } else { 0 })
+    }
+    code_placements(mut c, mut st, mut scrolled, kept)
+    let waiting = st.pending is .Some(_)
+    code_bool(mut c, mut waiting)
+    // A terminal without images does not count them either.
+    if c.reading && st.max_bytes == 0 {
+        st.next_implicit_id = KGFX_FIRST_IMPLICIT_ID
+        st.next_internal = 0
+    }
+    if !waiting || c.failed { return }
+    let pending = std.mem.replace(mut st.pending, .None) ?? KgfxPending {
+        transmission: KgfxTransmission {}, display: .None, quiet: .No, data: std.bytes.Bytes.new(), image_id: 0, image_number: 0, placement_id: 0, frame: .None
+    }
+    let age: u64 = 0
+    if !c.reading && pending.frame is .Some(load) {
+        for i in 0..images {
+            if st.images[i].stored == load.image_stored { age = i + 1 }
+        }
+    }
+    code_pending(mut c, mut pending, mut age, images)
+    if c.reading && age != 0 && !c.failed && pending.frame is .Some(load) {
+        pending.frame = .Some(KgfxFrameLoad { keys: load.keys, image_stored: ages[age - 1] })
+    }
+    if !c.reading || (st.max_bytes != 0 && pending.data.len() <= kgfx_image_limit(st)) { st.pending = .Some(pending) }
+}
+
+priv fn graphics_oldest(st: KgfxState) -> u64 {
+    let oldest: u64 = 0
+    for i in 1..st.images.len() { if st.images[i].stored < st.images[oldest].stored { oldest = i } }
+    oldest
+}
+
+priv fn code_image(mut c: Coder, mut image: KgfxImage) {
+    code_word(mut c, mut image.id)
+    code_word(mut c, mut image.number)
+    code_u32(mut c, mut image.width, KGFX_IMAGE_MAX_DIMENSION)
+    code_u32(mut c, mut image.height, KGFX_IMAGE_MAX_DIMENSION)
+    code_choice(mut c, mut image.format, [.Rgb, .Rgba])
+    code_bool(mut c, mut image.transient)
+    code_bool(mut c, mut image.implicit_id)
+    if image.id == 0 || image.width == 0 || image.height == 0 { c.failed = true }
+    let pixels = image.width.to_u64() * image.height.to_u64()
+    code_pixels(mut c, mut image.data, pixels * if image.format == .Rgb { 3 } else { 4 })
+    let frames = image.animation.frames.len()
+    code(mut c, mut frames, KGFX_ANIMATION_MAX_FRAMES)
+    if frames != 0 && image.format == .Rgb { c.failed = true }
+    code_word(mut c, mut image.animation.root_gap_ms)
+    for i in 0..frames {
+        if c.failed { return }
+        if c.reading { image.animation.frames.push(KgfxFrame { data: [], gap_ms: 0 }) }
+        code_word(mut c, mut image.animation.frames[i].gap_ms)
+        code_pixels(mut c, mut image.animation.frames[i].data, pixels * 4)
+    }
+    code_u32(mut c, mut image.animation.current_index, frames.to_u32())
+    code_choice(mut c, mut image.animation.state, [.Stopped, .Loading, .Running])
+    code_word(mut c, mut image.animation.max_loops)
+    code_word(mut c, mut image.animation.current_loop)
+}
+
+/// Exactly `count` bytes, which the size of the image gives.
+priv fn code_pixels(mut c: Coder, mut data: Vec<u8>, count: u64) {
+    if !c.reading {
+        c.bytes.push_bytes(data.view_of())
+        return
+    }
+    if c.failed || count > c.bytes.len() - c.at {
+        c.failed = true
+        return
+    }
+    data = c.bytes.view_range(c.at, c.at + count).to_vec()
+    c.at += count
+}
+
+/// The placements in their order, so that a restored terminal writes the same bytes.
+priv fn code_placements(mut c: Coder, mut st: KgfxState, mut scrolled: u64, kept: u64) {
+    let count = st.placements.len()
+    code(mut c, mut count, KGFX_MAX_PLACEMENTS)
+    if !c.reading {
+        for i in 0..count {
+            let p = st.placements[i]
+            let above = p.row < scrolled
+            let distance = std.num.min(if above { scrolled - p.row } else { p.row - scrolled }, GRAPHICS_ROWS_MAX)
+            if p.virtual_placement || p.relative { distance = 0 }
+            // One more for a row above the top of the screen.
+            let row = distance * 2 + (if above && distance != 0 { 1 } else { 0 })
+            code(mut c, mut row, std.u64.MAX)
+            code_placement(mut c, mut p)
+        }
+        return
+    }
+    let read: Vec<(KgfxPlacement, u64)> = []
+    let keys = std.Map.new<KgfxKey, u64>()
+    for i in 0..count {
+        let row: u64 = 0
+        code(mut c, mut row, GRAPHICS_ROWS_MAX * 2 + 1)
+        let p = KgfxPlacement {
+            image_id: 0, placement_id: 0, internal: false, row: 0, column: 0, virtual_placement: false, x_offset: 0, y_offset: 0
+            source_x: 0, source_y: 0, source_width: 0, source_height: 0, columns: 0, rows: 0, z: 0
+        }
+        code_placement(mut c, mut p)
+        if (p.virtual_placement || p.relative) && row != 0 { c.failed = true }
+        if c.failed { return }
+        let _ = keys.insert(kgfx_key_of(p), i)
+        read.push((p, row))
+    }
+    if keys.len() != count {
+        c.failed = true
+        return
+    }
+    let images = std.Map.new<u32, u64>()
+    for i in 0..st.images.len() { let _ = images.insert(st.images[i].id, i) }
+    // The image can be missing because it did not fit, and then what hangs on its placements goes, too.
+    let whole = kgfx_whole_chains(images, read, keys)
+    let above: u64 = 0
+    let stays: Vec<(u64, u64)> = []
+    for i in 0..count {
+        let (p, row) = read[i]
+        let at = images.lookup(p.image_id) ?? continue
+        if !whole.get(i) { continue }
+        if row & 1 != 0 { above = std.num.max(above, row >> 1) }
+        stays.push((i, at))
+    }
+    if above > kept { scrolled += above - kept }
+    for (i, at) in stays {
+        let (p, row) = read[i]
+        if !p.virtual_placement && !p.relative { p.row = if row & 1 != 0 { scrolled - (row >> 1) } else { scrolled + (row >> 1) } }
+        p.image_width = st.images[at].width
+        p.image_height = st.images[at].height
+        st.images[at].placement_count += 1
+        st.placements.push(p)
+    }
+}
+
+priv fn kgfx_key_of(p: KgfxPlacement) -> KgfxKey { KgfxKey { image_id: p.image_id, placement_id: p.placement_id, internal: p.internal } }
+
+/// For each placement, whether its image and all that it hangs on are there, up to one with a position of its
+/// own. A program can make a chain as long as there are placements, so each is followed only once.
+priv fn kgfx_whole_chains(images: std.Map<u32, u64>, all: Vec<(KgfxPlacement, u64)>, keys: std.Map<KgfxKey, u64>) -> buf<bool> {
+    let whole = std.buf.filled<bool>(all.len(), false)
+    let seen = std.buf.filled<bool>(all.len(), false)
+    for i in 0..all.len() {
+        let path: Vec<u64> = []
+        let at = i
+        while !seen.get(at) {
+            seen.set(at, true)
+            path.push(at)
+            let p = all[at].0
+            if images.lookup(p.image_id) is .None { break }
+            if p.relative { at = keys.lookup(p.parent) ?? break } else { whole.set(at, true) }
+        }
+        if whole.get(at) { for k in path { whole.set(k, true) } }
+    }
+    whole
+}
+
+/// Everything but the row and what follows from the image.
+priv fn code_placement(mut c: Coder, mut p: KgfxPlacement) {
+    code_word(mut c, mut p.image_id)
+    code_word(mut c, mut p.placement_id)
+    code_bool(mut c, mut p.internal)
+    if p.placement_id == 0 && !p.internal { c.failed = true }
+    code_u32(mut c, mut p.column, 0xFFFF)
+    code_bool(mut c, mut p.virtual_placement)
+    code_word(mut c, mut p.x_offset)
+    code_word(mut c, mut p.y_offset)
+    code_word(mut c, mut p.source_x)
+    code_word(mut c, mut p.source_y)
+    code_word(mut c, mut p.source_width)
+    code_word(mut c, mut p.source_height)
+    code_word(mut c, mut p.columns)
+    code_word(mut c, mut p.rows)
+    code_signed(mut c, mut p.z)
+    code_bool(mut c, mut p.relative)
+    if p.relative && p.virtual_placement { c.failed = true }
+    if !p.relative { return }
+    code_word(mut c, mut p.parent.image_id)
+    code_word(mut c, mut p.parent.placement_id)
+    code_bool(mut c, mut p.parent.internal)
+    code_signed(mut c, mut p.horizontal_offset)
+    code_signed(mut c, mut p.vertical_offset)
+}
+
+/// A transfer whose first chunks have arrived: of an image, of one to show, or of a frame. `age` is the
+/// position of the image that the frame is for, from 1 on, or zero when that image is gone.
+priv fn code_pending(mut c: Coder, mut p: KgfxPending, mut age: u64, images: u64) {
+    let kind: u64 = if p.frame is .Some(_) { 2 } else if p.display is .Some(_) { 1 } else { 0 }
+    code(mut c, mut kind, 2)
+    code_choice(mut c, mut p.quiet, [.No, .Ok, .Failures])
+    code_word(mut c, mut p.image_id)
+    code_word(mut c, mut p.image_number)
+    code_word(mut c, mut p.placement_id)
+    code_bytes(mut c, mut p.data)
+    code_choice(mut c, mut p.transmission.format, [.Rgb, .Rgba, .Png])
+    code_word(mut c, mut p.transmission.width)
+    code_word(mut c, mut p.transmission.height)
+    code_bool(mut c, mut p.transmission.compressed)
+    code_bool(mut c, mut p.transmission.transient)
+    if kind == 1 {
+        let d = std.mem.replace(mut p.display, .None) ?? KgfxDisplay {}
+        code_display(mut c, mut d)
+        d.image_number = p.image_number
+        d.placement_id = p.placement_id
+        p.display = .Some(d)
+    } else if kind == 2 {
+        let load = std.mem.replace(mut p.frame, .None) ?? KgfxFrameLoad { keys: KgfxFrameTransmit { transmission: p.transmission }, image_stored: 0 }
+        code_word(mut c, mut load.keys.x)
+        code_word(mut c, mut load.keys.y)
+        code_word(mut c, mut load.keys.base_frame)
+        code_word(mut c, mut load.keys.edit_frame)
+        code_word(mut c, mut load.keys.gap_ms)
+        code_word(mut c, mut load.keys.background)
+        code_choice(mut c, mut load.keys.blend, [.AlphaBlend, .Overwrite])
+        code(mut c, mut age, images)
+        p.frame = .Some(load)
+    }
+}
+
+/// Without what names the image and the placement, which the transfer has, too.
+priv fn code_display(mut c: Coder, mut d: KgfxDisplay) {
+    code_word(mut c, mut d.x)
+    code_word(mut c, mut d.y)
+    code_word(mut c, mut d.width)
+    code_word(mut c, mut d.height)
+    code_word(mut c, mut d.x_offset)
+    code_word(mut c, mut d.y_offset)
+    code_word(mut c, mut d.columns)
+    code_word(mut c, mut d.rows)
+    code_bool(mut c, mut d.move_cursor)
+    code_bool(mut c, mut d.virtual_placement)
+    code_word(mut c, mut d.parent_id)
+    code_word(mut c, mut d.parent_placement_id)
+    code_signed(mut c, mut d.horizontal_offset)
+    code_signed(mut c, mut d.vertical_offset)
+    code_signed(mut c, mut d.z)
+}
+
+priv fn code_word(mut c: Coder, mut v: u32) { code_u32(mut c, mut v, std.u32.MAX) }
+
+priv fn code_signed(mut c: Coder, mut v: i32) {
+    let bits = v.to_u32()
+    code_word(mut c, mut bits)
+    v = bits.to_i32()
+}

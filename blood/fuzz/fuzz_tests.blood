@@ -65,32 +65,6 @@ test "replies with C1 characters or invalid text fail, replies with UTF-8 text p
     assert reply_problem(b"\x1b]2;\xc4\x9b\x07") == ""
 }
 
-test "only image commands that refer to older images end the twin" {
-    assert !refers_to_image(b"plain text", false)
-    assert !refers_to_image(b"\x1b_Ga=t,i=1;AAAA\x1b\\", false)
-    assert !refers_to_image(b"\x1b_Ga=T,f=24,s=1,v=1;AQID\x1b\\", false)
-    assert !refers_to_image(b"\x1b_Ga=d,d=A\x1b\\", false)
-    assert refers_to_image(b"\x1b_Ga=p,i=1\x1b\\", false)
-    assert refers_to_image(b"\x1b_Gi=1,a=q;\x1b\\", false)
-    assert refers_to_image(b"\x1b_Gi=1,a=f;AAAA\x1b\\", false)
-    assert refers_to_image(b"\x1b_Gi=1,m=1;AAAA\x1b\\\x1b_Ga=p,i=1\x1b\\", false)
-    assert refers_to_image(b"\x1b_Gi=1,", false)
-    assert refers_to_image(b"\x1b_Xglyph\x1b\\", false)
-    assert !refers_to_image(b"text\x1b", false)
-    assert refers_to_image(b"_Ga=p,i=1\x1b\\", true)
-    assert !refers_to_image(b"_Ga=t,i=1;AAAA\x1b\\", true)
-    assert !refers_to_image(b"[1H", true)
-    // SOS and PM strings are read like APC strings, and all three have a one-byte form.
-    assert refers_to_image(b"\x1bXGa=p,i=1\x1b\\", false)
-    assert refers_to_image(b"\x1b^Ga=p,i=1\x1b\\", false)
-    assert refers_to_image(b"^Ga=p,i=1\x1b\\", true)
-    assert refers_to_image(b"\x1b\x9fGa=p,i=1\x1b\\", false)
-    assert refers_to_image(b"\x98Ga=q,i=1\x9c", false)
-    assert refers_to_image(b"\x9e", false)
-    assert !refers_to_image(b"\x9fGa=t,i=1;AAAA\x9c", false)
-    assert !refers_to_image(b"stra\xc3\x9fe", false)
-}
-
 test "a fixed set of seeds passes every check" {
     for seed in 1..9 {
         let (msg, _, _) = run_plan(gen_plan(seed, 60), false)

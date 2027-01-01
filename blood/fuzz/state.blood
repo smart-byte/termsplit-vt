@@ -34,7 +34,7 @@ pub fn state_hex(p: Plan) -> str {
         }
     }
     let snap = std.bytes.Bytes.new()
-    t.snapshot(mut snap)
+    t.snapshot(mut snap, true)
     let out = std.bytes.Bytes.new()
     hex_put(mut out, snap.view_of())
     out.into_str() ?? ""

@@ -469,13 +469,19 @@ pub fn tsvt_encode_key(
     copy_out(bytes.view_of(), mut out).to_i32()
 }
 
-/// Saves the terminal to `out` and returns the length; nothing is copied when `out` is too small.
+/// What `tsvt_snapshot` returns for images that take more than the caller allows.
+priv const SNAPSHOT_TOO_LARGE: u32 = 0xFFFF_FFFF
+
+/// Saves the terminal to `out`, with its images if these take at most `images` bytes, and returns the
+/// length; nothing is copied when `out` is too small. More images give `SNAPSHOT_TOO_LARGE`.
 @export("tsvt_snapshot")
-pub fn tsvt_snapshot(low: u32, high: u32, index: u32, mut out: [u8]) -> u32 {
+pub fn tsvt_snapshot(low: u32, high: u32, index: u32, images: u32, mut out: [u8]) -> u32 {
     let saved = std.bytes.Bytes.new()
     let (lease, tables) = open(low, high)
     defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
-    tables[0].slots[index.to_u64()][0].t.snapshot(mut saved)
+    let index = index.to_u64()
+    if images != 0 && tables[0].slots[index][0].t.images_bytes() > images.to_u64() { return SNAPSHOT_TOO_LARGE }
+    tables[0].slots[index][0].t.snapshot(mut saved, images != 0)
     let len = out.len()
     copy_out(saved.view_of(), mut out[0..len])
 }

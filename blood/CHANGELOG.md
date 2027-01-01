@@ -20,6 +20,8 @@ All notable changes to TermSplit VT for Blood are documented in this file. The e
   module make the scrollback take less memory, for an application to call when there is no output: 10,000 rows
   of mixed Unicode text shrink from 5.1 to 1.5 MB, and rows with a color for every character from 3.9 to
   1.6 MB.
+- Snapshots can hold images: `Terminal.snapshot(mut out, true)`, `tsvt_snapshot_with_images` and
+  `WasmTerminal.snapshot(true)`. `Terminal.images_bytes` tells how much memory they take.
 
 ### Changed
 

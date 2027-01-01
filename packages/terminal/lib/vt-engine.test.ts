@@ -1,3 +1,4 @@
+import { deflateSync } from "node:zlib";
 import { beforeAll, describe, expect, test } from "vitest";
 import initWasm from "./generated/termsplit_vt_wasm";
 import { WasmTerminal, facadeStatus, unicodeVersion } from "./generated/termsplit_vt_wasm";
@@ -185,6 +186,30 @@ describe("VT WASM facade", () => {
     terminal.free();
   });
 
+  test("a snapshot has images when asked for, and none that do not fit", () => {
+    const config = { imageStorageLimit: 160_000_000 };
+    const terminal = engine.createTerminal(4, 2, config);
+    const other = engine.createTerminal(4, 2, config);
+    const image = (side: number) => {
+      const pixels = deflateSync(Buffer.alloc(side * side * 4, 1)).toString("base64");
+      return `\x1b_Ga=T,i=7,f=32,o=z,s=${side},v=${side},c=1,r=1;${pixels}\x1b\\`;
+    };
+    try {
+      terminal.write(image(1));
+      other.restoreSnapshot(terminal.snapshot());
+      expect(other.getGraphicsPlacements()).toHaveLength(0);
+      other.restoreSnapshot(terminal.snapshot({ images: true }));
+      expect(other.getGraphicsPlacements()).toHaveLength(1);
+      expect([...other.getImagePixels(7)!.data]).toEqual([1, 1, 1, 1]);
+      terminal.write(image(5_900));
+      expect(() => terminal.snapshot({ images: true })).toThrow("exceeds");
+      expect(terminal.snapshot().length).toBeLessThan(1_000);
+    } finally {
+      terminal.free();
+      other.free();
+    }
+  }, 30_000);
+
   test("round-trips terminal state and unfinished parser input through snapshots", () => {
     const terminal = engine.createTerminal(4, 2);
     terminal.write("A\x1b[3");
@@ -255,7 +280,7 @@ describe("VT WASM facade v4", () => {
   });
 
   test("reports its status and the Unicode version of its width tables", () => {
-    expect(facadeStatus()).toBe("tsvt-wasm-facade-v8");
+    expect(facadeStatus()).toBe("tsvt-wasm-facade-v9");
     expect(unicodeVersion()).toBe("18.0.0");
   });
 

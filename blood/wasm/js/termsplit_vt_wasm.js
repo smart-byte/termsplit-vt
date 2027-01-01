@@ -260,13 +260,14 @@ function settings(columns, rows, scrollbackLimit, ...defaults) {
   ];
 }
 
-function snapshotOf(index) {
-  let length = wasm.tsvt_snapshot(low, high, index, reserve(4096), scratchBytes) >>> 0;
+function snapshotOf(index, images = false) {
+  const most = images ? MAX_SNAPSHOT_BYTES : 0;
+  let length = wasm.tsvt_snapshot(low, high, index, most, reserve(4096), scratchBytes) >>> 0;
   if (length > MAX_SNAPSHOT_BYTES) {
     throw new Error("terminal snapshot failed: snapshot exceeds the WASM facade limit");
   }
   if (length > scratchBytes) {
-    length = wasm.tsvt_snapshot(low, high, index, reserve(length), scratchBytes) >>> 0;
+    length = wasm.tsvt_snapshot(low, high, index, most, reserve(length), scratchBytes) >>> 0;
   }
   return memory().slice(scratch, scratch + length);
 }
@@ -682,8 +683,10 @@ export class WasmTerminal {
     return delay === NO_IMAGE_DELAY ? undefined : delay;
   }
 
-  snapshot() {
-    return snapshotOf(this.#live());
+  snapshot(images = false) {
+    const index = this.#live();
+    if (images) checkMemory();
+    return snapshotOf(index, images);
   }
 
   /**
@@ -1126,7 +1129,7 @@ export function moduleMemory() {
 }
 
 export function facadeStatus() {
-  return "tsvt-wasm-facade-v8";
+  return "tsvt-wasm-facade-v9";
 }
 
 /** The Unicode version of the width and grapheme tables. */

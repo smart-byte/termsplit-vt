@@ -81,11 +81,6 @@ priv struct Run {
     timed: bool
     /// Which answer the embedder gives to clipboard requests; the same for all three terminals.
     pick: u64
-    /// Set when a write, or a command that the snapshot cut, refers to an image that a snapshot taken while
-    /// `t` had images does not hold (`refers_to_image`); the twin is not fed and compared after that.
-    twin_ended: bool
-    twin_waits_for_image: bool
-    after_esc: bool
     /// The size that `t` must have: changed by `Step.Resize` and by answered size requests only.
     cols: u64
     rows: u64
@@ -388,13 +383,13 @@ priv fn resident() -> u64 {
 /// The state of the three terminals must agree after every call that they all received.
 priv fn agree_problem(mut run: Run) -> str {
     let a = std.bytes.Bytes.new()
-    run.t.snapshot(mut a)
+    run.t.snapshot(mut a, true)
     let b = std.bytes.Bytes.new()
-    run.split.snapshot(mut b)
+    run.split.snapshot(mut b, true)
     if !same_bytes(a.view_of(), b.view_of()) { return failure("split_writes_differ", "output in pieces left another state") }
-    if run.has_twin && !run.twin_ended {
+    if run.has_twin {
         let c = std.bytes.Bytes.new()
-        run.twin.snapshot(mut c)
+        run.twin.snapshot(mut c, true)
         if !same_bytes(a.view_of(), c.view_of()) {
             // Tells a difference of the state from one of the bytes only: equal formatted text
             // with all extras means the same screen, styles and links.
@@ -410,10 +405,10 @@ priv fn agree_problem(mut run: Run) -> str {
     ""
 }
 
-/// Bytes of a snapshot of `t`.
+/// Bytes of a snapshot of `t` with its images.
 priv fn snapshot_bytes(mut t: tsvt.Terminal) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
-    t.snapshot(mut out)
+    t.snapshot(mut out, true)
     out
 }
 
@@ -859,19 +854,19 @@ priv fn run_step(mut run: Run, step: Step) -> str {
             run.t.resize(cols, rows)
             run.cols = cols
             run.rows = rows
-            if run.has_twin && !run.twin_ended { run.twin.resize(cols, rows) }
+            if run.has_twin { run.twin.resize(cols, rows) }
             run.split.resize(cols, rows)
             let p = update_problem(mut run)
             if p != "" { return p }
         }
         Step.Reset => {
             run.t.reset()
-            if run.has_twin && !run.twin_ended { run.twin.reset() }
+            if run.has_twin { run.twin.reset() }
             run.split.reset()
         }
         Step.Clear => {
             run.t.clear_scrollback()
-            if run.has_twin && !run.twin_ended { run.twin.clear_scrollback() }
+            if run.has_twin { run.twin.clear_scrollback() }
             run.split.clear_scrollback()
         }
         Step.Update => {
@@ -899,7 +894,7 @@ priv fn run_step(mut run: Run, step: Step) -> str {
         Step.Clipboard(kind, text) => {
             let selection: u8 = "cps".byte(kind % 3)
             run.t.answer_clipboard(selection, tsvt.StringEnd.Bel, text.view_of())
-            if run.has_twin && !run.twin_ended { run.twin.answer_clipboard(selection, tsvt.StringEnd.Bel, text.view_of()) }
+            if run.has_twin { run.twin.answer_clipboard(selection, tsvt.StringEnd.Bel, text.view_of()) }
             run.split.answer_clipboard(selection, tsvt.StringEnd.Bel, text.view_of())
         }
     }
@@ -926,7 +921,8 @@ priv fn call_step(mut run: Run, k: u64, a: u64, b: u64, data: [u8]) -> str {
         for _ in 0..1 + a % 4 { let _ = if b % 2 == 0 { run.split.compact_scrollback() } else { run.t.compact_scrollback() } }
         return ""
     }
-    let terms: u64 = if run.has_twin && !run.twin_ended { 3 } else { 2 }
+    if k == CALL_TICK && run.has_twin { return "" }
+    let terms: u64 = if run.has_twin { 3 } else { 2 }
     for i in 0..terms {
         if i == 0 { apply_call(mut run.t, k, a, b, selection, drag, mimes, scheme, color, text.view_of()) }
         else if i == 1 && terms == 3 { apply_call(mut run.twin, k, a, b, selection, drag, mimes, scheme, color, text.view_of()) }
@@ -936,6 +932,9 @@ priv fn call_step(mut run: Run, k: u64, a: u64, b: u64, data: [u8]) -> str {
     if p != "" { return failure("screen_invariant", p) }
     ""
 }
+
+/// The kind of `Step.Call` that moves the animations on.
+pub const CALL_TICK: u64 = 3
 
 /// The kind of `Step.Call` that packs the scrollback.
 pub const CALL_COMPACT: u64 = 8
@@ -947,7 +946,7 @@ priv fn apply_call(mut t: tsvt.Terminal, k: u64, a: u64, b: u64, selection: u8, 
     if k == 0 { t.answer_clipboard(selection, tsvt.StringEnd.Bel, text) }
     else if k == 1 { let _ = t.drag_move(drag, mimes) }
     else if k == 2 { let _ = t.drag_leave() }
-    else if k == 3 { let _ = t.tick_images((a % 1000000000) * 100) }
+    else if k == CALL_TICK { let _ = t.tick_images((a % 1000000000) * 100) }
     else if k == 4 { t.set_visible(a % 2 == 0) }
     else if k == 5 { t.set_color_scheme(.Some(scheme)) }
     else if k == CALL_COLOR {
@@ -968,8 +967,6 @@ priv fn apply_call(mut t: tsvt.Terminal, k: u64, a: u64, b: u64, selection: u8, 
 priv fn run_write(mut run: Run, bytes: [u8]) -> str {
     let start = std.perf.now_ns()
     let quiet = Rng.new(0)
-    if run.twin_waits_for_image && refers_to_image(bytes, run.after_esc) { run.twin_ended = true }
-    if bytes.len() != 0 { run.after_esc = bytes[bytes.len() - 1] == 0x1b }
     let held = run.hold != 0 && run.step >= run.hold_from && run.step < run.hold_until
     let asked = run.asks.len()
     let p = if held { feed_held(mut run.t, bytes, run.hold, run.pick, mut run.replies, mut run.asks) } else { feed(mut run.t, bytes, mut quiet, false, mut run.replies, run.pick, mut run.asks, run.answer_sizes) }
@@ -984,7 +981,7 @@ priv fn run_write(mut run: Run, bytes: [u8]) -> str {
             k += 2
         }
     }
-    if run.has_twin && !run.twin_ended {
+    if run.has_twin {
         let q = feed(mut run.twin, bytes, mut quiet, false, mut run.twin_replies, run.pick, mut Vec.new(), run.answer_sizes)
         if q != "" { return q }
     }
@@ -1011,7 +1008,7 @@ priv fn take_problem(mut run: Run) -> str {
     if all.len() - before > REPLY_WAIT_LIMIT { return failure("reply_limit", "${all.len() - before} bytes of replies waiting") }
     let p = reply_problem(all[before..all.len()])
     if p != "" { return failure("reply_format", "$p: ${hex_of(all[before..all.len()], 96)}") }
-    if run.has_twin && !run.twin_ended { let _ = drain(mut run.twin, mut run.twin_replies, run.pick, mut Vec.new()) }
+    if run.has_twin { let _ = drain(mut run.twin, mut run.twin_replies, run.pick, mut Vec.new()) }
     ""
 }
 
@@ -1180,7 +1177,11 @@ priv fn shown_cell(cell: u64) -> u64 {
 }
 
 priv fn tick_step(mut run: Run, ms: u64) -> str {
-    let _ = run.t.tick_images(ms)
+    // A restored terminal shows its frame for the whole time again, so a copy would not stay the same.
+    if !run.has_twin {
+        let _ = run.t.tick_images(ms)
+        let _ = run.split.tick_images(ms)
+    }
     let placements: Vec<tsvt.ImagePlacement> = []
     run.t.images(mut placements)
     for p in placements {
@@ -1325,7 +1326,6 @@ priv fn take_queue(mut t: tsvt.Terminal, queue: u64, pick: u64, mut out: std.byt
 
 priv fn snapshot_step(mut run: Run) -> str {
     let bytes = snapshot_bytes(mut run.t)
-    if run.twin_ended { return "" }
     if !run.has_twin {
         let r = run.twin.restore(bytes.view_of())
         if r is .Err(_) { return failure("snapshot_restore", "a snapshot of the terminal was refused") }
@@ -1333,51 +1333,7 @@ priv fn snapshot_step(mut run: Run) -> str {
     }
     let again = snapshot_bytes(mut run.twin)
     if !same_bytes(bytes.view_of(), again.view_of()) { return failure("snapshot_round_trip", first_difference(bytes.view_of(), again.view_of())) }
-    // A snapshot holds no images, so a command that places or queries an image stored before it has no
-    // counterpart in the copy. The round trip above was still checked, and the copy is compared again
-    // until such a command (see `run_write`).
-    if run.t.images_revision() != 0 {
-        run.twin_waits_for_image = true
-        // The snapshot ends with a sequence that is still incomplete, which can be such a command too.
-        if refers_to_image(bytes.view_of(), false) { run.twin_ended = true }
-    }
     ""
-}
-
-/// Whether the bytes may depend on an image that a snapshot does not hold. A graphics command that places,
-/// queries or changes the frames of an image (`a=p`, `a=q`, `a=f`, `a=a`, `a=c`) may, and so may a string
-/// that is not a graphics command. Commands that transmit, display or delete by their own data (`a=t`,
-/// `a=T`, `a=d`) do not. The engine reads SOS and PM strings like APC strings, and each of them starts with
-/// ESC and a letter or with a single byte. Those bytes occur inside UTF-8 characters too, so they count only
-/// before a graphics command. `after_esc` says that the previous bytes ended with ESC. A command that is cut
-/// by the end of the bytes counts as dependent.
-priv fn refers_to_image(b: [u8], after_esc: bool) -> bool {
-    for i in 0..b.len() {
-        let letter = (b[i] == 'X' || b[i] == '^' || b[i] == '_') && (if i == 0 { after_esc } else { b[i - 1] == 0x1b })
-        if !letter && b[i] != 0x98 && b[i] != 0x9e && b[i] != 0x9f { continue }
-        if i + 1 == b.len() { return true }
-        if b[i + 1] != 'G' {
-            if letter { return true }
-        } else if control_refers(b, i + 2) {
-            return true
-        }
-    }
-    false
-}
-
-/// Whether the control data of a graphics command that starts at `from` names an action that depends
-/// on older images. The control data ends at `;` or ESC, or it is cut by the end of the bytes.
-priv fn control_refers(b: [u8], from: u64) -> bool {
-    let n = b.len()
-    let k = from
-    while k < n && b[k] != ';' && b[k] != 0x1b {
-        if (k == from || b[k - 1] == ',') && b[k] == 'a' && k + 2 < n && b[k + 1] == '=' {
-            let action = b[k + 2]
-            if action == 'p' || action == 'q' || action == 'f' || action == 'a' || action == 'c' { return true }
-        }
-        k += 1
-    }
-    k >= n
 }
 
 /// Time that a budgeted write may take on top of its budget per byte, which covers timer noise.
@@ -1462,9 +1418,6 @@ pub fn run_plan(p: Plan, timed: bool) -> (str, u64, u64) {
         timed_bytes: 0,
         pick: host.pick,
         timed: timed,
-        twin_ended: false,
-        twin_waits_for_image: false,
-        after_esc: false,
         cols: s.cols,
         rows: s.rows,
         answer_sizes: host.sizes,

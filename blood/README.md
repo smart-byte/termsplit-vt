@@ -346,12 +346,12 @@ pub fn images_report() -> str {
 ## Snapshots
 
 `snapshot` writes both screens, the scrollback, the modes, the styles and hyperlinks, and a sequence that is
-still incomplete. Left out are images, extra cursors, registered glyphs, a clipboard write that is still
-arriving (OSC 5522), the permissions that the user gave for such writes and reads, and the registration of a
-program for drops (OSC 72). `restore` takes the size and the state from the bytes and keeps the `Config`, the
-`Host` and the default colors of the terminal that restores; it returns an error for bytes it cannot read and
-for a screen of more than 4,194,304 cells. Apart from what is left out, a restored terminal goes on exactly
-like the original:
+still incomplete, and with `images` the Kitty graphics as plain pixels; `images_bytes` tells how much they
+add. Left out are extra cursors, registered glyphs, a clipboard write that is still arriving (OSC 5522), the
+permissions that the user gave for such writes and reads, and the registration of a program for drops (OSC
+72). `restore` takes the size and the state from the bytes and keeps the `Config`, the `Host` and the default
+colors of the terminal that restores; it returns an error for bytes it cannot read and for a screen of more
+than 4,194,304 cells. Apart from what is left out, a restored terminal goes on exactly like the original:
 
 ```blood
 pub fn snapshot_report() -> str {
@@ -368,8 +368,9 @@ pub fn snapshot_report() -> str {
 }
 ```
 
-Only this engine reads snapshots. For any other terminal, such as the one of a user who attaches to a
-session, write the screen as VT sequences and send them to a new terminal of the same size:
+Only this engine reads snapshots. Version 0.1 reads those of later versions as long as they have no images.
+For any other terminal, such as the one of a user who attaches to a session, write the screen as VT sequences
+and send them to a new terminal of the same size:
 
 ```blood
     original.format(tsvt.FormatOptions { kind: .Vt, unwrap: true, extra: tsvt.FORMAT_ALL }, mut out)
@@ -379,7 +380,7 @@ The copy has the rows, the scrollback, the palette, the modes and the cursor. Th
 only when you pass them, as `foreground` and `background`; `Terminal.color` gives those that the program set.
 The copy lacks:
 
-- what a snapshot leaves out,
+- images and what a snapshot leaves out,
 - the screen that is not shown and the saved cursor,
 - the colors of the cursor and of the selection,
 - mode 3 (132 columns), which would ask for another size,

@@ -397,13 +397,13 @@ pub fn tsvtb_drag_drop(handle: u64, params: [i64]) -> bool {
 
 /// Writes a snapshot of the terminal and returns its length; copies nothing when the buffer is small.
 @export("tsvtb_snapshot")
-pub fn tsvtb_snapshot(handle: u64, mut out: [u8]) -> u64 {
+pub fn tsvtb_snapshot(handle: u64, images: bool, mut out: [u8]) -> u64 {
     match cterm_lease(handle) {
         .Some(pair) => {
             let (lease, b) = move pair
             let s = std.buf.slice_mut(mut b.cell, 0, 1)
             let body = std.bytes.Bytes.new()
-            s[0].t.snapshot(mut body)
+            s[0].t.snapshot(mut body, images)
             let n = copy_out(body.view_of(), mut out)
             cterm_give(move lease, move b)
             n

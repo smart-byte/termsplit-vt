@@ -307,7 +307,8 @@ static void step(tsvt_terminal *pool)
     }
     case 22: {
         size_t n = (size_t)below(BUFFER + 1);
-        tsvt_snapshot(t, out, n);
+        if (below(2) == 0) tsvt_snapshot(t, out, n);
+        else tsvt_snapshot_with_images(t, out, n);
         break;
     }
     case 23: {

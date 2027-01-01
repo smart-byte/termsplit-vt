@@ -1280,11 +1280,16 @@ bool tsvt_drag_drop(tsvt_terminal terminal, const tsvt_drag *drag);
  * small. Returns SIZE_MAX for an invalid handle. */
 size_t tsvt_snapshot(tsvt_terminal terminal, uint8_t *out, size_t capacity);
 
+/* The same with the images of both screens, uncompressed. Each call writes it anew, so guess the size
+ * generously: the length can be up to twice the graphics memory of each screen. */
+size_t tsvt_snapshot_with_images(tsvt_terminal terminal, uint8_t *out, size_t capacity);
+
 /* Replaces the terminal with a snapshot. The rows get new numbers, from zero for the oldest saved
- * one. Returns false for an invalid handle, and for data that is not a snapshot, has more than
- * TSVT_MAX_SIDE columns or rows, or has more than 4,194,304 cells on the screen. The terminal is
- * unchanged then. A snapshot has no checksum: one that was altered but still has the right structure
- * is restored as it is. */
+ * one, or from more when an image begins above it. Images that do not fit graphics_bytes are dropped,
+ * the oldest first. Returns false for an invalid handle, and for data that is not a snapshot, has more
+ * than TSVT_MAX_SIDE columns or rows, or has more than 4,194,304 cells on the screen. The terminal is
+ * unchanged then. A snapshot has no checksum: one that was altered but still has the right structure is
+ * restored as it is. */
 bool tsvt_restore(tsvt_terminal terminal, const uint8_t *data, size_t length);
 
 /* --- Unicode --- */

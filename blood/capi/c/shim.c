@@ -973,7 +973,12 @@ bool tsvt_drag_drop(tsvt_terminal terminal, const tsvt_drag *drag)
 
 size_t tsvt_snapshot(tsvt_terminal terminal, uint8_t *out, size_t capacity)
 {
-    return tsvtb_snapshot(terminal, out, out ? capacity : 0);
+    return tsvtb_snapshot(terminal, false, out, out ? capacity : 0);
+}
+
+size_t tsvt_snapshot_with_images(tsvt_terminal terminal, uint8_t *out, size_t capacity)
+{
+    return tsvtb_snapshot(terminal, true, out, out ? capacity : 0);
 }
 
 bool tsvt_restore(tsvt_terminal terminal, const uint8_t *data, size_t length)

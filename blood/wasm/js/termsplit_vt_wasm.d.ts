@@ -145,7 +145,8 @@ export class WasmTerminal {
    */
   setColors(foreground: number, background: number, cursor: number, palette: Uint32Array): void;
   /**
-   * Takes over the cells, cursor, modes and scrollback of a snapshot, including its size. The
+   * Takes over the cells, cursor, modes and scrollback of a snapshot, including its size, and the
+   * images it has as far as the memory for images of this terminal allows, the newest first. The
    * default colors and palette stay those of this terminal, as a snapshot does not carry them.
    * Unchanged when it throws.
    */
@@ -191,7 +192,8 @@ export class WasmTerminal {
    * milliseconds until the next frame, or undefined while nothing moves.
    */
   advanceImages(now: number): number | undefined;
-  snapshot(): Uint8Array;
+  /** The state for `restoreSnapshot`, with `images` also those of both screens. Throws above 128 MiB. */
+  snapshot(images?: boolean): Uint8Array;
   /** 0 nothing to draw, 1 the dirty rows, 2 everything or rows have moved. */
   update(): number;
   /** A view of the rows for one canvas; it has to be freed, too. */

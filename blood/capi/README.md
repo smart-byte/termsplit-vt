@@ -233,8 +233,8 @@ many colors, then take a third to a half of the memory.
 **Snapshots.** `tsvt_snapshot` writes the whole terminal as bytes and `tsvt_restore` reads them back.
 A snapshot has no checksum: a changed snapshot with the right structure restores as it is.
 `tsvt_restore` returns false for data that is not a snapshot, or whose screen has more than 4,194,304
-cells, and leaves the terminal unchanged. A snapshot has no images and a few other things;
-[the guide to the engine](../README.md#snapshots) lists them.
+cells, and leaves the terminal unchanged. A snapshot has no images, unless `tsvt_snapshot_with_images` writes
+it, and lacks a few other things; [the guide to the engine](../README.md#snapshots) lists them.
 
 **Showing a terminal in another one.** Only this library reads snapshots. For any other terminal, such as the
 one of a user who attaches to a session, write the screen with `tsvt_format`, set to `TSVT_FORMAT_VT`,

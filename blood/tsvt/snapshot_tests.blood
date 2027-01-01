@@ -288,3 +288,356 @@ test "a snapshot does not depend on when whole blocks of rows were dropped" {
         }
     }
 }
+
+priv fn snap_with_images(mut t: Terminal) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    t.snapshot(mut out, true)
+    out
+}
+
+/// What a renderer sees: every image of the screen and 100 rows above it, and its pixels.
+priv fn snap_images(t: Terminal) -> str {
+    let shown: Vec<ImagePlacement> = []
+    t.images_above(100, mut shown)
+    let text = ""
+    for p in shown {
+        let pixels = t.image_pixels(p.image_id) ?? continue
+        text = "${text}${p.image_id} ${p.placement_id} at ${p.row},${p.column} ${p.columns}x${p.rows} z${p.z} ${std.text.to_hex(pixels.to_vec())}\n"
+    }
+    text
+}
+
+/// Takes over the snapshot of `t`, images included, and checks that both go on alike.
+priv fn snap_images_check(mut t: Terminal, more: [str]) {
+    let saved = snap_with_images(mut t)
+    let copy = Terminal.new(Config { cols: 3, rows: 2, scrollback_rows: t.config.scrollback_rows, graphics_bytes: t.config.graphics_bytes })
+    t.host.cell_width = 8
+    t.host.cell_height = 16
+    copy.host.cell_width = 8
+    copy.host.cell_height = 16
+    // Its own images go, and their revisions never come again.
+    test_feed(mut copy, images_test_apc("a=T,i=1,f=24,s=1,v=1;////"))
+    let old = copy.image(1)
+    assert copy.restore(saved.view_of()) is .Ok(_)
+    if copy.image(1) is .Some(new) && old is .Some(was) { assert new.revision != was.revision }
+    for text in more {
+        assert snap_images(copy) == snap_images(t)
+        assert snap_with_images(mut copy).view_of().eq(snap_with_images(mut t).view_of())
+        let _ = test_replies(mut t)
+        let _ = test_replies(mut copy)
+        test_feed(mut t, text)
+        test_feed(mut copy, text)
+        assert test_replies(mut t) == test_replies(mut copy)
+    }
+    assert snap_images(copy) == snap_images(t)
+    assert snap_images(t) != ""
+}
+
+test "images come back with a snapshot that asks for them" {
+    let t = test_terminal(10, 4, "text\r\n")
+    test_feed(mut t, images_test_apc("a=T,i=5,p=7,f=24,s=2,v=1,c=3,r=2,z=-4;AAAABBBB"))
+    test_feed(mut t, images_test_apc("a=T,I=9,f=32,s=1,v=1,c=1,r=1;AQIDBA=="))
+    test_feed(mut t, images_test_apc("a=p,i=5,P=5,Q=7,H=2,V=1;"))
+    snap_images_check(mut t, ["\r\n\n\n", images_test_apc("a=p,I=9,p=3;"), images_test_apc("a=d,d=I,i=5;")])
+}
+
+test "the bytes of the images are those of both screens and of an unfinished transfer" {
+    let t = test_terminal(10, 4, "")
+    assert t.images_bytes() == 0
+    // An image that no row and no name leads to is gone.
+    let unnamed = Terminal.new(Config { cols: 4, rows: 2, scrollback_rows: 0, graphics_bytes: 1000 })
+    test_feed(mut unnamed, "${images_test_apc("a=T,f=24,s=2,v=1,c=1,r=1;AAAABBBB")}\n\n\n")
+    assert unnamed.images_bytes() == 0
+    t = Terminal.new(Config { cols: 10, rows: 4, graphics_bytes: 1000 })
+    test_feed(mut t, "\x1b_Ga=t,i=1,f=24,s=1,v=1;AAAA\x1b\\\x1b[?1049h\x1b_Ga=t,i=1,f=32,s=1,v=1;AAAAAA==\x1b\\")
+    let whole = t.images_bytes()
+    assert whole == 7
+    test_feed(mut t, "\x1b_Ga=t,i=2,f=24,s=2,v=1,m=1;AAAA\x1b\\")
+    assert t.images_bytes() == whole + 3
+    test_feed(mut t, "\x1b_Gm=0;AAAA\x1b\\")
+    assert t.images_bytes() == whole + 6
+    // The root gets a fourth byte for each pixel, as the frame has.
+    test_feed(mut t, "\x1b_Ga=f,i=2,f=24,s=1,v=1;AAAA\x1b\\")
+    assert t.images_bytes() == whole + 16
+}
+
+test "a snapshot without images is the same as ever" {
+    let t = test_terminal(10, 4, "text")
+    let plain = snap_save(mut t)
+    assert snap_with_images(mut t).view_of().eq(plain.view_of()) && plain.byte(4) == 1
+    test_feed(mut t, "\x1b7${images_test_apc("a=T,i=5,f=24,s=2,v=1,C=1;AAAABBBB")}")
+    assert snap_save(mut t).byte(4) == 1 && snap_with_images(mut t).byte(4) == 2
+    let copy = snap_copy(mut t)
+    assert copy.image(5) is .None
+}
+
+test "images in the scrollback and above it keep their place" {
+    for rows in [0u64, 2, 50] {
+        for down in 0..4u64 {
+            let t = Terminal.new(Config { cols: 10, rows: 3, scrollback_rows: rows, graphics_bytes: 1000 })
+            test_feed(mut t, "a\r\nb\r\n${images_test_apc("a=T,i=5,f=24,s=2,v=1,c=2,r=3,C=1;AAAABBBB")}\x1b[3;1H${test_repeat("\n", down)}")
+            let .Ok(copy) = snap_forged(mut t) else { assert false; return }
+            // Two rows are above the image.
+            assert copy.first_row() == (if down > rows + 2 { down - rows - 2 } else { 0 })
+            snap_images_check(mut t, ["\n", "x"])
+        }
+    }
+}
+
+test "both screens keep their images" {
+    let t = test_terminal(10, 4, images_test_apc("a=T,i=1,f=24,s=1,v=1;AAAA"))
+    test_feed(mut t, "\x1b[?1049h${images_test_apc("a=T,i=1,f=24,s=1,v=1;BBBB")}")
+    snap_images_check(mut t, ["x", "\x1b[?1049l"])
+}
+
+test "an animation goes on from the frame it showed" {
+    let t = test_terminal(10, 4, images_test_apc("a=T,i=1,f=24,s=1,v=1;AAAA"))
+    test_feed(mut t, images_test_apc("a=f,i=1,f=24,s=1,v=1,z=50;BBBB"))
+    test_feed(mut t, images_test_apc("a=f,i=1,f=24,s=1,v=1,z=70;CCCC"))
+    test_feed(mut t, images_test_apc("a=a,i=1,s=3,v=4,c=2;"))
+    snap_images_check(mut t, ["x", images_test_apc("a=a,i=1,c=3;"), images_test_apc("a=f,i=1,r=2,f=24,s=1,v=1;DDDD")])
+}
+
+test "a running animation goes on after a restore and ends after as many rounds" {
+    let t = test_terminal(10, 4, images_test_apc("a=T,i=1,f=24,s=1,v=1;AAAA"))
+    test_feed(mut t, images_test_apc("a=f,i=1,f=24,s=1,v=1,z=50;BBBB"))
+    test_feed(mut t, images_test_apc("a=a,i=1,s=3,v=5,r=1,z=30;"))
+    for now: u64 in [1000u64, 1030, 1080, 1110] { let _ = t.tick_images(now) }
+    let copy = Terminal.new(Config { cols: 3, rows: 2, graphics_bytes: t.config.graphics_bytes })
+    assert copy.restore(snap_with_images(mut t).view_of()) is .Ok(_)
+    let _ = t.tick_images(1110)
+    let changes: u64 = 0
+    for step in 0u64..20 {
+        // Each has its own clock, and the frame that is shown gets its whole time again.
+        let (a, b) = (t.tick_images(1110 + step * 50), copy.tick_images(7 + step * 50))
+        assert a == b
+        assert t.image_pixels(1) == copy.image_pixels(1)
+        if a.changed { changes += 1 }
+    }
+    assert changes != 0 && changes < 10
+}
+
+test "placeholder cells show their image after a restore" {
+    let t = test_terminal(10, 4, images_test_apc("a=T,i=1,p=1,U=1,f=24,s=2,v=1,c=2,r=1;AAAABBBB"))
+    test_feed(mut t, "\x1b[38;5;1m\u{10EEEE}\u{305}\u{305}\u{10EEEE}\u{305}\u{30D}")
+    let saved = snap_with_images(mut t)
+    assert snapshot_size(saved.view_of()) == .Some((10u64, 4u64))
+    let copy = Terminal.new(Config { cols: 3, rows: 2, graphics_bytes: t.config.graphics_bytes })
+    assert copy.restore(saved.view_of()) is .Ok(_)
+    t.host.cell_width = 8
+    t.host.cell_height = 16
+    copy.host.cell_width = 8
+    copy.host.cell_height = 16
+    let (a, b): (Vec<ImagePlacement>, Vec<ImagePlacement>) = ([], [])
+    t.placeholder_images(0, mut a)
+    copy.placeholder_images(0, mut b)
+    assert a.len() == 1 && b.len() == 1
+    assert a[0].image_id == 1 && b[0].image_id == 1 && a[0].width == b[0].width && a[0].columns == b[0].columns
+}
+
+/// A terminal that shows image 1, two pixels of three bytes, as placement 1.
+priv fn snap_one_image() -> Terminal { test_terminal(10, 4, images_test_apc("a=T,i=1,p=1,f=24,s=2,v=1,c=1,r=1,C=1;AAAABBBB")) }
+
+/// Restores what `t` became by hand, as a snapshot from elsewhere can hold it.
+priv fn snap_forged(mut t: Terminal) -> Result<Terminal, SnapshotError> {
+    let copy = Terminal.new(Config { cols: 3, rows: 2, scrollback_rows: 10, graphics_bytes: 1000 })
+    copy.restore(snap_with_images(mut t).view_of())?
+    .Ok(copy)
+}
+
+test "images that no program can make are refused" {
+    let t = snap_one_image()
+    t.extras[0].graphics.images[0].animation.frames.push(KgfxFrame { data: Vec.filled<u8>(8, 1u8), gap_ms: 0 })
+    assert snap_forged(mut t) is .Err(.Damaged)
+    let both = snap_one_image()
+    test_feed(mut both, images_test_apc("a=p,i=1,p=2,P=1,Q=1;"))
+    both.extras[0].graphics.placements[1].virtual_placement = true
+    assert snap_forged(mut both) is .Err(.Damaged)
+    let twice = snap_one_image()
+    let p = twice.extras[0].graphics.placements[0]
+    twice.extras[0].graphics.placements.push(p)
+    assert snap_forged(mut twice) is .Err(.Damaged)
+    let nameless = snap_one_image()
+    nameless.extras[0].graphics.placements[0].placement_id = 0
+    assert snap_forged(mut nameless) is .Err(.Damaged)
+    let unnumbered = snap_one_image()
+    unnumbered.extras[0].graphics.images[0].id = 0
+    assert snap_forged(mut unnumbered) is .Err(.Damaged)
+    let flat = snap_one_image()
+    flat.extras[0].graphics.images[0].height = 0
+    flat.extras[0].graphics.images[0].data = []
+    assert snap_forged(mut flat) is .Err(.Damaged)
+    let long = test_terminal(10, 4, "${images_test_apc("a=t,i=1,f=32,s=1,v=1;AAAAAA==")}${images_test_apc("a=t,i=2,f=32,s=1,v=1;AAAAAA==")}")
+    for i in 0..2u64 {
+        for _ in 0..KGFX_ANIMATION_MAX_FRAMES / 2 + i { long.extras[0].graphics.images[i].animation.frames.push(KgfxFrame { data: [0, 0, 0, 0], gap_ms: 0 }) }
+    }
+    assert snap_forged(mut long) is .Err(.Damaged)
+    let circle = snap_one_image()
+    test_feed(mut circle, images_test_apc("a=p,i=1,p=2,P=1,Q=1;"))
+    circle.extras[0].graphics.placements[1].parent.placement_id = 2
+    let .Ok(copy) = snap_forged(mut circle) else { assert false; return }
+    assert copy.extras[0].graphics.placements.len() == 1
+}
+
+test "a placement with more parents than a new one may have comes back" {
+    let t = snap_one_image()
+    for id in 2..10 { test_feed(mut t, images_test_apc("a=p,i=1,p=$id,P=1,Q=${id - 1},H=1;")) }
+    // The first of them gets a parent of its own, and the last one then has nine.
+    test_feed(mut t, images_test_apc("a=p,i=1,p=20,C=1;"))
+    test_feed(mut t, images_test_apc("a=p,i=1,p=1,P=1,Q=20;"))
+    assert t.extras[0].graphics.placements.len() == 10
+    snap_images_check(mut t, ["x", images_test_apc("a=p,i=1,p=1,C=1;")])
+}
+
+test "a terminal restored from a forged snapshot makes snapshots that can be restored" {
+    let t = snap_one_image()
+    test_feed(mut t, images_test_apc("a=p,i=1,C=1;"))
+    t.extras[0].graphics.next_internal = 0
+    let .Ok(copy) = snap_forged(mut t) else { assert false; return }
+    test_feed(mut copy, images_test_apc("a=p,i=1,C=1;"))
+    assert copy.extras[0].graphics.placements.len() == 3
+    assert snap_forged(mut copy) is .Ok(_)
+
+    let far = test_terminal(4, 2, "\r\n\r\n${images_test_apc("a=T,i=1,p=1,f=24,s=1,v=1,C=1;AAAA")}")
+    far.extras[0].graphics.placements[0].row = far.screen.scrolled + GRAPHICS_ROWS_MAX / 2
+    let .Ok(below) = snap_forged(mut far) else { assert false; return }
+    below.resize(4, 3)
+    assert snap_forged(mut below) is .Ok(_)
+}
+
+test "images that scrolled off the screen that is not shown stay out of a snapshot" {
+    let t = Terminal.new(Config { cols: 10, rows: 3, scrollback_rows: 0, graphics_bytes: 1000 })
+    t.host.cell_width = 8
+    t.host.cell_height = 16
+    test_feed(mut t, "${images_test_apc("a=T,f=24,s=1,v=1,c=1,r=1,C=1;AAAA")}\x1b[3;1H\n\n\x1b[?1049h")
+    let .Ok(copy) = snap_forged(mut t) else { assert false; return }
+    assert copy.extras[0].graphics_other.placements.len() == 0 && copy.extras[0].graphics_other.images.len() == 0
+    assert copy.other.scrolled == 0
+}
+
+test "a snapshot does not change what comes back when the screen scrolls down" {
+    for rows: u64 in [1u64, 2, 3] {
+        for below: u64 in [0u64, 1, 2, 3] {
+            let shown: Vec<u64> = []
+            for with_snapshot in [false, true] {
+                let t = Terminal.new(Config { cols: 10, rows, scrollback_rows: 0, graphics_bytes: 1000 })
+                t.host.cell_width = 8
+                t.host.cell_height = 16
+                test_feed(mut t, "${images_test_apc("a=T,f=24,s=1,v=1,c=1,r=2,C=1;AAAA")}\x1b[999;1H${test_repeat("\n", below)}")
+                if with_snapshot { let _ = snap_with_images(mut t) }
+                test_feed(mut t, "\x1b[H${test_repeat("\x1bM", below)}")
+                shown.push(images_test_list(t).len())
+            }
+            assert shown[0] == shown[1]
+        }
+    }
+}
+
+test "a terminal without images takes nothing of them from a snapshot" {
+    for start in [images_test_apc("a=t,i=1,f=24,s=1,v=1,m=1;"), images_test_apc("a=T,f=24,s=1,v=1,c=1,r=9;AAAA"), "${images_test_apc("a=T,i=1,f=24,s=1,v=1,c=1,r=4;AAAA")}\r\n\n\n\n\n"] {
+        let t = Terminal.new(Config { cols: 10, rows: 4, scrollback_rows: 0, graphics_bytes: 1000 })
+        test_feed(mut t, start)
+        let none = Terminal.new(Config { cols: 10, rows: 4, scrollback_rows: 0, graphics_bytes: 0 })
+        assert none.restore(snap_with_images(mut t).view_of()) is .Ok(_)
+        assert snap_with_images(mut none).view_of().eq(snap_save(mut t).view_of())
+        assert none.first_row() == 0
+    }
+}
+
+test "a frame that waits for more data belongs to no other image after a restore" {
+    let t = snap_one_image()
+    test_feed(mut t, images_test_apc("a=t,i=2,f=24,s=20,v=10;${test_repeat("AAAA", 200)}"))
+    test_feed(mut t, images_test_apc("a=f,i=2,f=24,s=1,v=1,m=1;"))
+    t.extras[0].graphics.images[1].id = 1
+    let .Some(load) = std.mem.replace(mut t.extras[0].graphics.pending, .None) else { assert false; return }
+    load.image_id = 1
+    t.extras[0].graphics.pending = .Some(load)
+    let copy = Terminal.new(Config { cols: 3, rows: 2, graphics_bytes: 100 })
+    assert copy.restore(snap_with_images(mut t).view_of()) is .Ok(_)
+    test_feed(mut copy, images_test_apc("m=0;AAAA"))
+    assert copy.extras[0].graphics.images[0].animation.frames.len() == 0
+}
+
+test "a transfer goes on where a snapshot cut it" {
+    for first in ["a=T,i=1,f=24,s=2,v=1,c=2,r=1,z=3,m=1;AAAA", "a=T,I=9,p=4,f=24,s=2,v=1,m=1;AAAA", "a=t,i=3,f=24,s=2,v=1,m=1;AAAA", "a=f,i=2,f=24,s=2,v=1,z=9,m=1;AAAA"] {
+        let t = test_terminal(10, 4, images_test_apc("a=T,i=4,f=24,s=1,v=1;AAAA"))
+        test_feed(mut t, images_test_apc("a=T,i=2,f=24,s=2,v=1;AAAABBBB"))
+        test_feed(mut t, images_test_apc(first))
+        snap_images_check(mut t, [images_test_apc("m=0;BBBB"), images_test_apc("a=a,i=2,c=2;"), "x"])
+    }
+}
+
+test "what does not fit the other terminal is dropped, the oldest first" {
+    let t = test_terminal(10, 4, "")
+    for id in 1..4 { test_feed(mut t, images_test_apc("a=T,i=$id,f=24,s=2,v=1;AAAABBBB")) }
+    test_feed(mut t, images_test_apc("a=p,i=3,p=1,P=1;"))
+    let saved = snap_with_images(mut t)
+    let small = Terminal.new(Config { cols: 10, rows: 4, graphics_bytes: 12 })
+    small.host.cell_width = 8
+    small.host.cell_height = 16
+    assert small.restore(saved.view_of()) is .Ok(_)
+    assert small.image(1) is .None && small.image(2) is .Some(_) && small.image(3) is .Some(_)
+    let shown: Vec<ImagePlacement> = []
+    small.images(mut shown)
+    assert shown.len() == 2 && small.extras[0].graphics.placements.len() == 2
+    let none = Terminal.new(Config { cols: 10, rows: 4, graphics_bytes: 0 })
+    assert none.restore(saved.view_of()) is .Ok(_)
+    assert none.image(3) is .None && test_screen(none) == test_screen(t)
+}
+
+test "what stays in a smaller terminal doesn't depend on what an image is for" {
+    let t = test_terminal(10, 4, "")
+    for keys in ["a=t,i=1", "a=T,i=2,N=1", "a=T,i=3"] { test_feed(mut t, images_test_apc("$keys,f=24,s=2,v=1;AAAABBBB")) }
+    let small = Terminal.new(Config { cols: 10, rows: 4, graphics_bytes: 12 })
+    assert small.restore(snap_with_images(mut t).view_of()) is .Ok(_)
+    assert small.image(1) is .None && small.image(2) is .Some(_) && small.image(3) is .Some(_)
+    // One that is too large alone takes no other with it.
+    test_feed(mut t, images_test_apc("a=t,i=4,f=24,s=5,v=1;AAAABBBBAAAABBBBAAAA"))
+    let other = Terminal.new(Config { cols: 10, rows: 4, graphics_bytes: 12 })
+    assert other.restore(snap_with_images(mut t).view_of()) is .Ok(_)
+    assert other.image(4) is .None && other.image(2) is .Some(_) && other.image(3) is .Some(_)
+    let many = test_terminal(10, 4, "")
+    for id in 1..8 { test_feed(mut many, images_test_apc("a=t,i=$id,f=24,s=2,v=1;AAAABBBB")) }
+    // The newest one takes its place in the list.
+    test_feed(mut many, images_test_apc("a=d,d=I,i=1;"))
+    let three = Terminal.new(Config { cols: 10, rows: 4, graphics_bytes: 18 })
+    assert three.restore(snap_with_images(mut many).view_of()) is .Ok(_)
+    for id in 1..8 { assert (three.image(id.to_u32()) is .Some(_)) == (id > 4) }
+}
+
+test "frames and a transfer that don't fit the other terminal are dropped" {
+    let t = test_terminal(10, 4, images_test_apc("a=t,i=1,f=32,s=1,v=1;AAAAAA=="))
+    for _ in 0..3 { test_feed(mut t, images_test_apc("a=f,i=1,f=32,s=1,v=1;AAAAAA==")) }
+    test_feed(mut t, images_test_apc("a=t,i=2,f=24,s=5,v=1,m=1;${test_repeat("AAAA", 4)}"))
+    for bytes: u64 in [16u64, 15, 12, 11] {
+        let small = Terminal.new(Config { cols: 10, rows: 4, graphics_bytes: bytes })
+        assert small.restore(snap_with_images(mut t).view_of()) is .Ok(_)
+        assert "$bytes ${small.image(1) is .Some(_)} ${small.extras[0].graphics.pending is .Some(_)}" == "$bytes ${bytes >= 16} ${bytes >= 12}"
+    }
+}
+
+test "damaged images are refused" {
+    let t = test_terminal(10, 4, images_test_apc("a=T,i=1,p=1,f=24,s=2,v=1;AAAABBBB"))
+    test_feed(mut t, images_test_apc("a=p,i=1,p=2,P=1,Q=1;"))
+    let plain = snap_save(mut t).len()
+    let saved = snap_with_images(mut t)
+    let longer = std.bytes.Bytes.new()
+    longer.push_bytes(saved.view_of())
+    longer.push_byte(0)
+    let unchanged = test_terminal(3, 2, "old")
+    assert unchanged.restore(longer.view_of()) is .Err(.Damaged)
+    for at in plain..saved.len() {
+        let copy = test_terminal(3, 2, "old")
+        assert copy.restore(saved.view_range(0, at)) is .Err(.Damaged)
+        for bit in 0..8 {
+            let changed = std.bytes.Bytes.new()
+            changed.push_bytes(saved.view_range(0, at))
+            changed.push_byte(saved.byte(at) ^ (1u32 << bit.to_u32()).to_u8())
+            changed.push_bytes(saved.view_range(at + 1, saved.len()))
+            let other = test_terminal(3, 2, "old")
+            if other.restore(changed.view_of()) is .Err(_) { continue }
+            let _ = snap_images(other)
+            test_feed(mut other, "\n\n\n\n\n${images_test_apc("a=p,i=1;")}")
+        }
+    }
+}

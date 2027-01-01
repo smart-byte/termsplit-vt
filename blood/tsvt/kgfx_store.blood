@@ -276,7 +276,7 @@ priv fn kgfx_evict_bytes(mut st: KgfxState, required: u64, excluded: u32) -> boo
 /// Stores an image, replacing any image with the same id and evicting others when the budget is
 /// exceeded. Replacing drops the old image's placements. The caller assigns `id` beforehand.
 priv fn kgfx_store_image(mut st: KgfxState, move image: KgfxImage) -> Result<(), KgfxStoreError> {
-    let new_len: u64 = image.data.len()
+    let new_len: u64 = kgfx_image_bytes(image)
     if new_len > st.max_bytes {
         return .Err(KgfxStoreError.StorageFull)
     }
@@ -387,9 +387,11 @@ priv fn kgfx_resolve_parent(st: KgfxState, child_image: u32, child_placement: u3
 priv fn kgfx_store_placement(mut st: KgfxState, image_id: u32, placement_id: u32, placement: KgfxPlacement) -> Result<(), KgfxStoreError> {
     let internal: bool = placement_id == 0u32
     let key_id: u32 = placement_id
-    if internal {
+    while internal {
         key_id = st.next_internal
         st.next_internal = st.next_internal.wrapping_add(1u32)
+        // Taken only after four billion placements, or in a snapshot that says so.
+        if !st.placements.view_of().any({ p => p.internal && p.image_id == image_id && p.placement_id == key_id }) { break }
     }
     let p: u64 = 0
     while p < st.placements.len() {
@@ -705,7 +707,8 @@ priv struct KgfxGridRegion {
 ///
 /// Placements entirely inside the margins move and are clipped at them, unless the margins are those
 /// of the screen. Others stay where they are on the screen. A placement that begins above the screen
-/// stays with its row if the screen `keeps` rows that leave it, and otherwise moves with the screen.
+/// stays with its row if the screen `keeps` rows that leave it. Otherwise it moves with the screen until
+/// all of it is above.
 priv fn kgfx_scroll_margins(mut st: KgfxState, grid: KgfxGrid, margins: KgfxGridRegion, delta: i64, shift: u64, keeps: bool) {
     kgfx_touch(mut st)
     let whole = margins.top == 0 && margins.bottom + 1 == grid.rows.to_u64() && margins.left == 0 && margins.right + 1 == grid.columns
@@ -717,7 +720,10 @@ priv fn kgfx_scroll_margins(mut st: KgfxState, grid: KgfxGrid, margins: KgfxGrid
             p += 1
             continue
         }
-        let kept = if whole {
+        let kept = if above && kgfx_ends_before(pl, grid.active_top, grid) {
+            // Nothing of it is stored any more, and when it is dropped must not show.
+            false
+        } else if whole {
             pl.row = (pl.row.to_i64() + delta).to_u64()
             pl.row < grid.active_top + grid.rows.to_u64()
         } else {

@@ -120,12 +120,12 @@ static int snapshot_of(tsvt_terminal t, uint8_t **buf, size_t *len)
 {
     size_t cap = 1 << 16;
     uint8_t *b = malloc(cap);
-    size_t n = tsvt_snapshot(t, b, cap);
+    size_t n = tsvt_snapshot_with_images(t, b, cap);
     if (n == SIZE_MAX) { free(b); return 0; }
     if (n > cap) {
         b = realloc(b, n);
         cap = n;
-        n = tsvt_snapshot(t, b, cap);
+        n = tsvt_snapshot_with_images(t, b, cap);
         if (n == SIZE_MAX || n > cap) { free(b); return 0; }
     }
     *buf = b;

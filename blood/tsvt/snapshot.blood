@@ -1,9 +1,9 @@
 /// Saving a terminal as bytes and restoring it.
 ///
 /// The bytes hold both screens, the scrollback, everything a program can set and a sequence that is
-/// still incomplete. Images, extra cursors and registered glyphs are left out, and what belongs to
-/// the embedder stays with the terminal that restores: `Config`, `Host`, the default colors, and the
-/// events and replies that wait to be taken.
+/// still incomplete, and images when the caller wants them. Extra cursors and registered glyphs are left
+/// out, and what belongs to the embedder stays with the terminal that restores: `Config`, `Host`, the
+/// default colors, and the events and replies that wait to be taken.
 ///
 /// Numbers are LEB128 and rows are runs of text, so the format does not follow changes of how cells
 /// are stored. A style or link is written where it is used first and referred to by number after.
@@ -11,6 +11,9 @@ namespace tsvt
 
 priv const SNAPSHOT_MAGIC: str = "TSVT"
 priv const SNAPSHOT_VERSION: u64 = 1
+/// Version 1 with the images after the rest. Only a snapshot that has some is one, so that an engine which
+/// knows version 1 alone can read the others.
+priv const SNAPSHOT_VERSION_IMAGES: u64 = 2
 /// Largest screen to restore, in cells.
 priv const SNAPSHOT_CELLS_LIMIT: u64 = 0x40_0000
 
@@ -25,8 +28,15 @@ pub enum SnapshotError {
 
 /// Saves the terminal to the end of `out`. `Terminal.restore` refuses the snapshot of a screen with more than
 /// 4,194,304 cells.
-pub fn Terminal.snapshot(mut t: Terminal, mut out: std.bytes.Bytes) {
+///
+/// With `images`, the images of both screens come along, uncompressed: up to `Config.graphics_bytes` for
+/// each screen, and as much again for one whose transfer is not complete.
+pub fn Terminal.snapshot(mut t: Terminal, mut out: std.bytes.Bytes, images: bool = false) {
     let c = Coder { bytes: std.mem.replace(mut out, std.bytes.Bytes.new()), reading: false, styles: StyleTable.new(), words: std.buf.new<u32>() }
+    if images && t.extras.len() != 0 {
+        graphics_prune_both(mut t)
+        c.images = graphics_used(t.extras[0].graphics) || graphics_used(t.extras[0].graphics_other)
+    }
     let hidden = t.other.rows != 0
     let cols = t.cols
     let rows = t.rows
@@ -49,7 +59,22 @@ pub fn Terminal.snapshot(mut t: Terminal, mut out: std.bytes.Bytes) {
     if hidden { encode_screen(mut c, t.other, mut cells, t.styles.items, t.links) }
     let unfinished = parser_input(t.parser)
     code_bytes(mut c, mut unfinished)
+    if c.images { code_screens_graphics(mut c, mut t) }
     out = move c.bytes
+}
+
+/// Drops what scrolled off on both screens.
+priv fn graphics_prune_both(mut t: Terminal) {
+    graphics_prune(mut t)
+    let grid = graphics_grid(t)
+    kgfx_prune_before(mut t.extras[0].graphics_other, t.other.scrolled - history_count(t.other.history), grid)
+}
+
+/// Bytes that the images of both screens take, also in a snapshot with images. One that is still arriving counts.
+pub fn Terminal.images_bytes(mut t: Terminal) -> u64 {
+    if t.extras.len() == 0 { return 0 }
+    graphics_prune_both(mut t)
+    graphics_bytes(t.extras[0].graphics) + graphics_bytes(t.extras[0].graphics_other)
 }
 
 /// Columns and rows of the terminal in a snapshot, or `None` for bytes that do not begin like one. A caller
@@ -65,8 +90,9 @@ pub fn snapshot_size(data: [u8]) -> Option<(u64, u64)> {
 }
 
 /// Replaces the terminal's state by a saved one, including its size. The rows get new numbers, from
-/// zero for the oldest saved one, and `Terminal.resizes` goes up. On an error nothing changes. A screen of
-/// more than 4,194,304 cells is an error.
+/// zero for the oldest saved one, or from more when an image begins above it, and `Terminal.resizes` goes
+/// up. Images that do not fit `Config.graphics_bytes` are dropped, the oldest first. On an error nothing
+/// changes. A screen of more than 4,194,304 cells is an error.
 pub fn Terminal.restore(mut t: Terminal, data: [u8]) -> Result<(), SnapshotError> {
     let c = Coder { bytes: std.bytes.Bytes.new(), reading: true, styles: StyleTable.new(), words: std.buf.new<u32>() }
     c.bytes.push_bytes(data)
@@ -104,8 +130,13 @@ pub fn Terminal.restore(mut t: Terminal, data: [u8]) -> Result<(), SnapshotError
     grid_give(mut next.other, hidden_rows)
     let unfinished = std.bytes.Bytes.new()
     code_bytes(mut c, mut unfinished)
-    if c.failed || c.at != c.bytes.len() || (next.alternate && !hidden) { return .Err(.Damaged) }
     if next.alternate { next.other.scrolled = history_count(next.other.history) } else { next.screen.scrolled = history_count(next.screen.history) }
+    if t.extras.len() != 0 || c.images {
+        extras_need(mut next)
+        graphics_count_on(mut next, graphics_newest(t))
+    }
+    if c.images { code_screens_graphics(mut c, mut next) }
+    if c.failed || c.at != c.bytes.len() || (next.alternate && !hidden) { return .Err(.Damaged) }
     next.links.live = next.links.items.len()
     next.links.limit = std.num.max(LINK_LIMIT_MIN, next.links.live * 2)
     links_rehash(mut next.links)
@@ -122,10 +153,6 @@ pub fn Terminal.restore(mut t: Terminal, data: [u8]) -> Result<(), SnapshotError
     next.blocked = events_hold(next)
     replies_check(mut next)
     next.glyph_revision = t.glyph_revision + 1
-    if t.extras.len() != 0 {
-        extras_need(mut next)
-        graphics_count_on(mut next, graphics_newest(t))
-    }
     next.revision = t.revision
     next.epoch = t.epoch + 1
     next.resizes = t.resizes + 1
@@ -146,6 +173,7 @@ priv struct Coder {
     /// Reading: the style word of each style.
     words: buf<u32>
     links: u32 = 0
+    images: bool = false
 }
 
 @overflow(wrap)
@@ -228,9 +256,10 @@ priv fn code_header(mut c: Coder, mut cols: u64, mut rows: u64, mut hidden: bool
     } else {
         return false
     }
-    let version = SNAPSHOT_VERSION
+    let version = if c.images { SNAPSHOT_VERSION_IMAGES } else { SNAPSHOT_VERSION }
     code(mut c, mut version, std.u64.MAX)
-    if c.failed || version != SNAPSHOT_VERSION { return false }
+    if c.failed || (version != SNAPSHOT_VERSION && version != SNAPSHOT_VERSION_IMAGES) { return false }
+    c.images = version == SNAPSHOT_VERSION_IMAGES
     code(mut c, mut cols, 0xFFFF)
     code(mut c, mut rows, 0xFFFF)
     code_bool(mut c, mut hidden)
@@ -286,6 +315,13 @@ priv fn code_terminal(mut c: Coder, mut t: Terminal) {
     }
     code_screen(mut c, mut t.screen, mut t.links, cols, rows)
     code_screen(mut c, mut t.other, mut t.links, cols, rows)
+}
+
+/// The images of the shown screen, then those of the other one.
+priv fn code_screens_graphics(mut c: Coder, mut t: Terminal) {
+    let (kept, other_kept) = (history_count(t.screen.history), history_count(t.other.history))
+    code_graphics(mut c, mut t.extras[0].graphics, mut t.screen.scrolled, kept)
+    code_graphics(mut c, mut t.extras[0].graphics_other, mut t.other.scrolled, other_kept)
 }
 
 /// `count` words, or none.

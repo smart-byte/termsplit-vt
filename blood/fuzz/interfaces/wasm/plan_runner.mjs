@@ -149,11 +149,11 @@ function checkImages(t, now) {
 }
 
 function checkSnapshot(t, setup) {
-  const a = t.snapshot();
+  const a = t.snapshot(true);
   const fresh = newTerminal(setup);
   try {
     fresh.restoreSnapshot(a);
-    const b = fresh.snapshot();
+    const b = fresh.snapshot(true);
     if (!same(a, b))
       throw new Failed("snapshot_round_trip", "restored terminal snapshots to other bytes");
   } catch (e) {
@@ -166,7 +166,7 @@ function checkSnapshot(t, setup) {
 }
 
 function checkDamage(t, setup, how, at) {
-  const a = t.snapshot();
+  const a = t.snapshot(true);
   const d = new Uint8Array(a);
   let len = d.length;
   if (how % 3 === 0) len = at % (d.length + 1);
@@ -179,13 +179,13 @@ function checkDamage(t, setup, how, at) {
       fresh.restoreSnapshot(cut);
     } catch (e) {
       if (e instanceof WebAssembly.RuntimeError) throw new Failed("trap", `${e}`);
-      if (!same(t.snapshot(), a))
+      if (!same(t.snapshot(true), a))
         throw new Failed("damaged_snapshot", "a refused snapshot changed the terminal");
       return;
     }
     fresh.write(new TextEncoder().encode("damaged\r\n"));
     fresh.resize(7, 3);
-    fresh.snapshot();
+    fresh.snapshot(true);
     checkScreen(fresh);
   } catch (e) {
     if (e instanceof Failed) throw e;
@@ -215,7 +215,7 @@ function runPlan(path, text) {
           return { code: 0, line: "unsupported" };
         }
       }
-      return { code: 0, line: bytesToHex(t.snapshot()) };
+      return { code: 0, line: bytesToHex(t.snapshot(true)) };
     } catch (e) {
       console.error(`${path}: ${e.message ?? e}`);
       return { code: 0, line: "" };

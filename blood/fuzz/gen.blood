@@ -371,12 +371,6 @@ pub fn gen_plan(seed: u64, count: u64) -> Plan {
         } else if k < 800 {
             Step.Encode(r.below(3), num_pick(mut r), num_pick(mut r))
         } else if k < 830 {
-            // A snapshot holds no images, so the images are deleted before it: a copy restored from it
-            // would otherwise lack the images that later commands refer to.
-            let del: Vec<u8> = []
-            let lit: [u8] = b"\x1b_Ga=d,d=A;\x1b\\"
-            for c in lit { del.push(c) }
-            steps.push(Step.Write(del))
             Step.Snapshot
         } else if k < 860 {
             Step.Damage(r.below(5), num_pick(mut r))

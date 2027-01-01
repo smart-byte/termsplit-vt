@@ -295,6 +295,16 @@
       "transformation": "Written for this repository."
     },
     {
+      "id": "blood-tsvt-kgfx-snapshot",
+      "destination_path": "blood/tsvt/kgfx_snapshot.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
       "id": "blood-tsvt-images",
       "destination_path": "blood/tsvt/images.blood",
       "origin": "port",

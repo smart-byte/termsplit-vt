@@ -295,8 +295,9 @@ the option, at most 160,000,000; images that are placed nowhere go first, then t
 images off. An image is measured in CSS pixels, so a display with a higher density draws it larger than its
 own pixels.
 Images that only exist as a file or in shared memory of the program's machine are
-refused. Snapshots leave images out, and so do a `TerminalSurface`, a group of
-terminals and a `VtTerminal` without `imageStorageLimit`.
+refused. `VtTerminal.snapshot({ images: true })` keeps images; without the option they are
+left out. A `TerminalSurface`, a group of terminals and a `VtTerminal` without
+`imageStorageLimit` have none.
 
 Messages for the user (OSC 9 and OSC 777), progress (OSC 9;4) and the working directory
 (OSC 7) come as `onNotification`, `onProgress` and `onWorkingDirectoryChange`. They carry

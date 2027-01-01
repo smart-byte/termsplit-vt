@@ -54,7 +54,7 @@ export {
   type RenderStateCursor,
 };
 
-const EXPECTED_FACADE_STATUS = "tsvt-wasm-facade-v8";
+const EXPECTED_FACADE_STATUS = "tsvt-wasm-facade-v9";
 /** Words of a placement, see `imagePlacements()` of the generated module. */
 const IMAGE_PLACEMENT_WORDS = 14;
 const EXPECTED_CELL_ABI_VERSION = 1;
@@ -849,9 +849,13 @@ export class VtTerminal {
     );
   }
 
-  /** Serialized terminal state, including the size. `restoreSnapshot()` loads it. */
-  snapshot(): Uint8Array {
-    return this.assertAlive("snapshot").snapshot();
+  /**
+   * Serialized terminal state, including the size. `restoreSnapshot()` loads it. With `images` it has
+   * the Kitty graphics, too, as plain pixels; versions before 0.2.0 refuse one that has some. Throws
+   * when it would be larger than 128 MiB.
+   */
+  snapshot(options: { images?: boolean } = {}): Uint8Array {
+    return this.assertAlive("snapshot").snapshot(options.images);
   }
 
   /**

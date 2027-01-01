@@ -18,6 +18,7 @@ All notable changes to `@termsplit/terminal` are documented in this file.
   characters beyond Latin-1, to less than half when every character has a color of its own. Pages that use
   `VtTerminal` call `compactScrollback()`.
 - State sources can have `advanceImages()` for animated images.
+- `VtTerminal.snapshot({ images: true })` keeps the images of the terminal.
 
 ### Changed
 

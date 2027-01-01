@@ -114,10 +114,10 @@ test "a snapshot restores the text it was taken from" {
     let h = tsvtb_new(ft_config(6, 2)[0..8])
     let _ = tsvtb_write(h, b"snap")
     let empty: [u8; 1] = [0u8; 1]
-    let need = tsvtb_snapshot(h, mut empty[0..0])
+    let need = tsvtb_snapshot(h, false, mut empty[0..0])
     assert need != 0 && need != INVALID
     let data: [u8; 65536] = [0u8; 65536]
-    assert tsvtb_snapshot(h, mut data) == need
+    assert tsvtb_snapshot(h, false, mut data) == need
     let _ = tsvtb_write(h, b"\r\nXXXX")
     assert tsvtb_restore(h, data[0..need])
     let row: [u32; 48] = [0u32; 48]

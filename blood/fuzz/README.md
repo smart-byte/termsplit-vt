@@ -118,8 +118,7 @@ counts only when three runs of the plan in a row are slow. A run that passes its
   commands, and PNG images with a random filter on each row.
 - `gen_proto.blood` also makes OSC 5522 clipboard transactions (write with representations, aliases and a
   commit; reads with a list of types), status reports (OSC 7501) and resume reports (OSC 7577) with valid
-  fields, and placeholder cells (U+10EEEE with diacritics). A snapshot step is preceded by an image delete,
-  since a snapshot holds no images.
+  fields, and placeholder cells (U+10EEEE with diacritics).
 - `targets.blood`: named targets, among them `blank_reflow` (blank rows in a large scrollback, resized after
   every prompt), and glyph registrations at scale (`glyphs_dense`, the largest outlines, and `glyph_ops`,
   registration with query and clear), valid glyph payloads, PNG headers with huge, zero and maximal sizes,
@@ -178,12 +177,6 @@ counts only when three runs of the plan in a row are slow. A run that passes its
 - Not checked: the margins (the public interface does not show them), the images placed on the other screen
   after a clear (the images listed are those of the shown screen), and the plain text of a whole screen against
   its rows.
-- Twin after images: a snapshot holds no images. When the terminal has images at a snapshot, the copy is not
-  compared with the terminal after the first write that refers to an image: a graphics command that places,
-  queries or changes frames (`a=p`, `a=q`, `a=f`, `a=a`, `a=c`), an APC string that is not a graphics command,
-  or a command cut by the end of its write (an APC that starts at the end of a write counts with the next
-  write). Transmissions and deletions by their own data do not end it. The round trip of the snapshot itself is
-  still checked (`snapshot_round_trip`).
 - Replies: a string reply (OSC, DCS, APC) carries valid UTF-8 without control or C1 characters, so no program
   text can end it or start a sequence (`reply_problem`). The reply stream of a whole feed and of a split feed
   must agree. Clipboard status replies (OSC 5522) may come in another order, because the embedder's answers are
