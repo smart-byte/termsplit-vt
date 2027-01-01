@@ -351,6 +351,34 @@ export interface VtTerminalConfig extends VtTerminalColors {
   imageStorageLimit?: number;
 }
 
+/** A question of the program for the clipboard (OSC 52). `code` and `end` belong to the answer. */
+export interface VtClipboardRead {
+  type: "clipboard-read";
+  /** "c" for the clipboard, "p" for the primary selection, "s" for the selection. */
+  selection: "c" | "p" | "s";
+  /** The selection as the program wrote it. */
+  code: number;
+  /** How the program ended the question; the reply ends in the same way. */
+  end: number;
+}
+
+/**
+ * What the program told the terminal, as `VtTerminal.takeEvent()` returns it.
+ *
+ * - `notification`: a message for the user (OSC 9 and OSC 777).
+ * - `progress`: OSC 9;4. `state` is 0 ended, 1 running, 2 failed, 3 running without a known end or
+ *   4 paused, and `value` a percentage. State 0 also comes with every reset (RIS).
+ * - `directory`: the URI of the working directory (OSC 7).
+ * - `clipboard-write`: a text for the clipboard (OSC 52).
+ * - `clipboard-read`: a question for the clipboard. Answer with `VtTerminal.answerClipboard()`.
+ */
+export type VtTerminalEvent =
+  | { type: "notification"; title: string; body: string }
+  | { type: "progress"; state: number; value: number | null }
+  | { type: "directory"; uri: string }
+  | { type: "clipboard-write"; selection: "c" | "p" | "s"; text: string }
+  | VtClipboardRead;
+
 /**
  * A decoded cell of the 24-byte packed-cell layout of the VT engine, plus optional
  * renderer metadata carried by non-WASM state sources.

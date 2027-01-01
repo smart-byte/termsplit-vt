@@ -33,6 +33,12 @@ const MAX_GROUP_WRITE_BYTES = 64 * 1024 * 1024;
 const MAX_SNAPSHOT_BYTES = 128 * 1024 * 1024;
 /** Up to 256 reply bytes and the rest of a character that they split. */
 const RESPONSE_CHUNK_BYTES = 259;
+/** No room for a reply with a longer text, so the module need not see it. */
+const MAX_ANSWER_LENGTH = 1024 * 1024;
+/** Bytes before the texts of an event, see `browser_event`. */
+const EVENT_HEADER = 7;
+/** The value of a progress event without one. */
+const NO_PROGRESS = 0xff;
 /** No title waits, see `browser_take_title`. */
 const NO_TITLE = 0xffffffff;
 /** Words before and for each row of what `tsvt_view_pack` writes, and words of a cell for the GPU. */
@@ -173,6 +179,11 @@ function put(input) {
   const address = reserve(input.length);
   memory().set(input, address);
   return address;
+}
+
+/** The clipboard that an OSC 52 names. */
+function selectionOf(code) {
+  return code === 0x70 ? "p" : code === 0x73 ? "s" : "c";
 }
 
 /** A packed color, or `NO_COLOR` for the default. */
@@ -439,6 +450,54 @@ export class WasmTerminal {
       length = wasm.tsvt_take_title(low, high, index, reserve(length), scratchBytes) >>> 0;
     }
     return decoder.decode(memory().subarray(scratch, scratch + length));
+  }
+
+  /** Which requests for the clipboard become events. Without `write` they are dropped, without `read` ignored. */
+  setClipboard(write, read) {
+    wasm.tsvt_set_clipboard(low, high, this.#live(), (write ? 1 : 0) | (read ? 2 : 0));
+  }
+
+  /** The oldest event that waits, or undefined. */
+  takeEvent() {
+    const index = this.#live();
+    let length = wasm.tsvt_take_event(low, high, index, reserve(4096), scratchBytes) >>> 0;
+    if (length === 0) return undefined;
+    if (length > scratchBytes) {
+      checkMemory();
+      length = wasm.tsvt_take_event(low, high, index, reserve(length), scratchBytes) >>> 0;
+    }
+    const event = memory().subarray(scratch, scratch + length);
+    const [type, first, second] = event;
+    const split = EVENT_HEADER + new DataView(event.buffer, event.byteOffset).getUint32(3, true);
+    const text = decoder.decode(event.subarray(EVENT_HEADER, split));
+    switch (type) {
+      case 1:
+        return { type: "notification", title: text, body: decoder.decode(event.subarray(split)) };
+      case 2:
+        return { type: "progress", state: first, value: second === NO_PROGRESS ? null : second };
+      case 3:
+        return { type: "directory", uri: text };
+      case 4:
+        return { type: "clipboard-write", selection: selectionOf(first), text };
+      default:
+        return { type: "clipboard-read", selection: selectionOf(first), code: first, end: second };
+    }
+  }
+
+  /** Answers a `clipboard-read` event; an empty text refuses. */
+  answerClipboard(request, text) {
+    const index = this.#live();
+    const bytes = encoder.encode(text.length > MAX_ANSWER_LENGTH ? "" : text);
+    checkMemory();
+    wasm.tsvt_answer_clipboard(
+      low,
+      high,
+      index,
+      request.code,
+      request.end,
+      put(bytes),
+      bytes.length,
+    );
   }
 
   /** Whether the scrollback row packed last continues the line above. */
@@ -1062,7 +1121,7 @@ export function moduleMemory() {
 }
 
 export function facadeStatus() {
-  return "tsvt-wasm-facade-v6";
+  return "tsvt-wasm-facade-v7";
 }
 
 /** The Unicode version of the width and grapheme tables. */

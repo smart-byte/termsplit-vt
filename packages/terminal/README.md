@@ -298,9 +298,34 @@ Images that only exist as a file or in shared memory of the program's machine ar
 refused. Snapshots leave images out, and so do a `TerminalSurface`, a group of
 terminals and a `VtTerminal` without `imageStorageLimit`.
 
-The engine also understands clipboard access by programs (OSC 52), notifications,
-progress, the working directory and drag and drop (OSC 72), but this package does not
-pass them on yet: requests for the clipboard get no answer.
+Messages for the user (OSC 9 and OSC 777), progress (OSC 9;4) and the working directory
+(OSC 7) come as `onNotification`, `onProgress` and `onWorkingDirectoryChange`. They carry
+text of the program: show it as text, never as HTML.
+
+Programs reach the clipboard (OSC 52) only through the option `clipboardProvider`, and
+only as far as you give it methods:
+
+```ts
+import { createWasmTerminal } from "@termsplit/terminal/wasm";
+
+const term = await createWasmTerminal({
+  clipboardProvider: {
+    // vim, tmux and others copy this way, also over ssh.
+    writeText: (_selection, text) => navigator.clipboard.writeText(text),
+    // Leave this out unless every program in the terminal may see what the user copied.
+    readText: () =>
+      confirm("Let the program read the clipboard?") ? navigator.clipboard.readText() : "",
+  },
+});
+```
+
+Whatever prints to the terminal can ask, such as a file shown with `cat` or a program on
+another computer. A text that it copies can hold a command that runs when the user pastes
+it somewhere else. Browsers refuse `writeText()` at times, for example without a recent
+click or key press; the error goes to `onListenerError`.
+
+The engine also understands drag and drop (OSC 72) and the clipboard protocol of Kitty
+(OSC 5522), but this package does not pass them on yet.
 
 ## Screen readers
 

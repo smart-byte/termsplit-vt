@@ -35,6 +35,10 @@ export type {
   IBufferLine,
   IBufferCell,
   IKeyEvent,
+  IClipboardProvider,
+  ITerminalNotification,
+  ITerminalProgress,
+  ClipboardSelectionType,
   IUnicodeVersionProvider,
 } from "./interfaces";
 

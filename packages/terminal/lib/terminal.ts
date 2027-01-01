@@ -22,17 +22,26 @@
 
 import { BufferNamespace } from "./buffer";
 import { EventEmitter } from "./event-emitter";
-import type { VtEngine, TerminalCell, VtTerminal, VtTerminalColors } from "./vt-engine";
+import type {
+  TerminalCell,
+  VtEngine,
+  VtTerminal,
+  VtTerminalColors,
+  VtTerminalEvent,
+} from "./vt-engine";
 import { InputHandler } from "./input-handler";
 import type {
   IBufferNamespace,
   IBufferRange,
+  IClipboardProvider,
   IEvent,
   IKeyEvent,
   ITerminalAddon,
   ITerminalCore,
   ITerminalDecorations,
+  ITerminalNotification,
   ITerminalOptions,
+  ITerminalProgress,
   ITerminalRuntimeOptions,
   IUnicodeVersionProvider,
   TerminalBackend,
@@ -85,6 +94,9 @@ const WHEEL_CLICK_MS = 40;
 const PICTURE_END = "\x1b[?2026l";
 // Longest wait for that: a program may end in the middle of a picture.
 const PICTURE_WAIT_MS = 1000;
+type VtClipboardRequest = Extract<VtTerminalEvent, { type: `clipboard-${string}` }>;
+/** Requests for the clipboard that may wait before another question gets no answer. */
+const MAX_CLIPBOARD_REQUESTS = 64;
 const DEFAULT_IMAGE_STORAGE_LIMIT = 64 * 1024 * 1024;
 const latin1 = new TextDecoder("latin1");
 
@@ -127,6 +139,10 @@ export type TerminalPublicEventName =
   | "selection-change"
   | "key"
   | "title-change"
+  | "notification"
+  | "progress"
+  | "directory-change"
+  | "clipboard"
   | "scroll"
   | "render"
   | "cursor-move"
@@ -330,6 +346,9 @@ export class Terminal implements ITerminalCore {
   private selectionChangeEmitter = this.createPublicEmitter<void>("selection-change");
   private keyEmitter = this.createPublicEmitter<IKeyEvent>("key");
   private titleChangeEmitter = this.createPublicEmitter<string>("title-change");
+  private notificationEmitter = this.createPublicEmitter<ITerminalNotification>("notification");
+  private progressEmitter = this.createPublicEmitter<ITerminalProgress>("progress");
+  private directoryChangeEmitter = this.createPublicEmitter<string>("directory-change");
   private scrollEmitter = this.createPublicEmitter<number>("scroll");
   private renderEmitter = this.createPublicEmitter<{ start: number; end: number }>("render");
   private cursorMoveEmitter = this.createPublicEmitter<void>("cursor-move");
@@ -379,6 +398,23 @@ export class Terminal implements ITerminalCore {
    * tab/window label; embedders may leave it unwired.
    */
   public readonly onTitleChange: IEvent<string> = this.titleChangeEmitter.event;
+  /**
+   * Fires when the program has a message for the user (OSC 9 and OSC 777). The text comes from the
+   * program: show it as text, never as HTML. Of everything that a program tells the page in one
+   * `write()` (messages, progress, directories, clipboard requests and resets), the newest 64 are
+   * passed on. Does not fire with the frame backend.
+   */
+  public readonly onNotification: IEvent<ITerminalNotification> = this.notificationEmitter.event;
+  /**
+   * Fires when the program reports progress (OSC 9;4), and with state 0 when a reset ends it. Does not
+   * fire with the frame backend.
+   */
+  public readonly onProgress: IEvent<ITerminalProgress> = this.progressEmitter.event;
+  /**
+   * Fires with the URI of the working directory that the shell reports (OSC 7), for example
+   * `file://host/home/me`. Does not fire with the frame backend.
+   */
+  public readonly onWorkingDirectoryChange: IEvent<string> = this.directoryChangeEmitter.event;
   /** Fires with the new `viewportY` when the view scrolls. */
   public readonly onScroll: IEvent<number> = this.scrollEmitter.event;
   /** Fires with the range of rows that were painted. */
@@ -416,6 +452,9 @@ export class Terminal implements ITerminalCore {
   private customKeyEventHandler?: (event: KeyboardEvent) => boolean;
 
   private currentTitle: string = "";
+  private progressState = 0;
+  /** Requests for the clipboard, oldest first. The provider has the first one; a new list drops them. */
+  private clipboardRequests: VtClipboardRequest[] = [];
   private stateTitleSubscription?: { dispose(): void };
   private stateRenderSubscription?: { dispose(): void };
 
@@ -542,6 +581,7 @@ export class Terminal implements ITerminalCore {
       // detection-only and never creates an implicit navigation side effect.
       urlLinks: options.urlLinks,
       onPasteImage: options.onPasteImage,
+      clipboardProvider: options.clipboardProvider,
       disableDefaultAddons: options.disableDefaultAddons,
     };
     validateAccessibilityLabel(baseOptions.accessibilityLabel);
@@ -622,6 +662,11 @@ export class Terminal implements ITerminalCore {
       case "allowTransparency":
         this.renderer?.setAllowTransparency(this.options.allowTransparency);
         this.appScroll?.resetOverlay();
+        break;
+
+      case "clipboardProvider":
+        this.clipboardRequests = [];
+        if (this.wasmTerm) this.allowClipboard(this.wasmTerm);
         break;
 
       case "fontSize":
@@ -812,10 +857,20 @@ export class Terminal implements ITerminalCore {
   }
 
   private createEngineTerminal(): VtTerminal {
-    return this.engine!.createTerminal(this.cols, this.rows, {
+    const vt = this.engine!.createTerminal(this.cols, this.rows, {
       scrollbackLimit: this.options.scrollback,
       imageStorageLimit: this.options.imageStorageLimit,
       ...this.engineColors(),
+    });
+    this.allowClipboard(vt);
+    return vt;
+  }
+
+  private allowClipboard(vt: VtTerminal): void {
+    const provider = this.options.clipboardProvider;
+    vt.setClipboardAccess({
+      write: typeof provider?.writeText === "function",
+      read: typeof provider?.readText === "function",
     });
   }
 
@@ -1314,6 +1369,10 @@ export class Terminal implements ITerminalCore {
         if (this.wasmTerm !== vt) return;
       }
     }
+    for (let event = vt.takeEvent(); event !== null; event = vt.takeEvent()) {
+      this.passOn(event);
+      if (this.wasmTerm !== vt) return;
+    }
 
     this.buffers._announceActive();
     if (this.wasmTerm !== vt) return;
@@ -1337,6 +1396,74 @@ export class Terminal implements ITerminalCore {
     }
     if (callback) {
       requestAnimationFrame(callback);
+    }
+  }
+
+  private passOn(event: VtTerminalEvent): void {
+    switch (event.type) {
+      case "notification":
+        this.notificationEmitter.fire({ title: event.title, body: event.body });
+        break;
+      case "progress":
+        if (event.state === 0 && this.progressState === 0) break;
+        this.progressState = event.state;
+        this.progressEmitter.fire({ state: event.state, value: event.value });
+        break;
+      case "directory":
+        this.directoryChangeEmitter.fire(event.uri);
+        break;
+      case "clipboard-write":
+      case "clipboard-read":
+        this.queueClipboardRequest(event);
+        break;
+    }
+  }
+
+  /** A text takes the place of one that still waits for the same selection. */
+  private queueClipboardRequest(request: VtClipboardRequest): void {
+    const requests = this.clipboardRequests;
+    const write = request.type === "clipboard-write";
+    const older = requests.findIndex(
+      (other, i) =>
+        i > 0 && write && other.type === request.type && other.selection === request.selection,
+    );
+    if (older > 0) {
+      requests[older] = request;
+    } else if (write || requests.length < MAX_CLIPBOARD_REQUESTS) {
+      requests.push(request);
+      if (requests.length === 1) void this.runClipboardRequests();
+    }
+  }
+
+  private async askClipboard<T>(
+    ask: (provider: IClipboardProvider) => T | Promise<T>,
+  ): Promise<T | undefined> {
+    const provider = this.options.clipboardProvider;
+    try {
+      return provider && (await ask(provider));
+    } catch (error) {
+      if (this.isDisposed) return undefined;
+      console.error("[Terminal] clipboard provider failed", error);
+      this.listenerErrorEmitter.fire({ event: "clipboard", error });
+      return undefined;
+    }
+  }
+
+  /** One at a time: the last text has to win, and a program tells the answers apart by their order. */
+  private async runClipboardRequests(): Promise<void> {
+    const requests = this.clipboardRequests;
+    while (this.clipboardRequests === requests && requests.length > 0) {
+      const [request] = requests;
+      const text = await this.askClipboard((provider) =>
+        request.type === "clipboard-write"
+          ? provider.writeText?.(request.selection, request.text)
+          : provider.readText?.(request.selection),
+      );
+      if (this.clipboardRequests !== requests || !this.wasmTerm) return;
+      requests.shift();
+      if (request.type === "clipboard-write") continue;
+      this.wasmTerm.answerClipboard(request, typeof text === "string" ? text : "");
+      this.processTerminalResponses();
     }
   }
 
@@ -1554,8 +1681,11 @@ export class Terminal implements ITerminalCore {
     this.assertOpen();
     if (this.backend === "frames") throw this.unsupportedFrameOperation("reset");
 
+    this.clipboardRequests = [];
     // CAN ends an unfinished sequence. RIS keeps the default colors that a program has replaced.
     this.writeInternal("\x18\x1bc\x1b]110\x07\x1b]111\x07\x1b]112\x07");
+    // The listeners of `onProgress` may dispose.
+    if (this.isDisposed) return;
     this.selectionManager?.clearSelection();
     this.stopWaitingForPicture();
     this.currentTitle = "";
@@ -2245,6 +2375,9 @@ export class Terminal implements ITerminalCore {
       this.selectionChangeEmitter,
       this.keyEmitter,
       this.titleChangeEmitter,
+      this.notificationEmitter,
+      this.progressEmitter,
+      this.directoryChangeEmitter,
       this.scrollEmitter,
       this.renderEmitter,
       this.cursorMoveEmitter,
@@ -2675,6 +2808,7 @@ export class Terminal implements ITerminalCore {
   }
 
   private cleanupComponents(errors: unknown[] = []): void {
+    this.clipboardRequests = [];
     const ownerDocument = this.element?.ownerDocument ?? this._hostElement?.ownerDocument;
     const devicePixelRatioWatch = this.devicePixelRatioWatch;
     this.devicePixelRatioWatch = undefined;

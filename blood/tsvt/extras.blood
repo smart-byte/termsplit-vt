@@ -249,7 +249,7 @@ pub fn Terminal.glyphs_revision(t: Terminal) -> u64 { t.glyph_revision }
 /// OSC 52. `kind` names the selection.
 priv fn clipboard_contents(mut t: Terminal, kind: u8, data: [u8], end: StringEnd) {
     if data.eq(b"?") {
-        if t.host.clipboard_read { event_push(mut t, .ClipboardQuery { kind, end }) }
+        if t.host.clipboard_read || t.host.clipboard_query { event_push(mut t, .ClipboardQuery { kind, end }) }
         return
     }
     let text = std.bytes.Bytes.new()

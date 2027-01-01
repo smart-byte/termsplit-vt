@@ -1,7 +1,8 @@
 # What TermSplit VT supports
 
 The table is about the engine and the C library. The npm package draws text and images and handles the keyboard, the
-mouse, links, search and snapshots. It passes on no clipboard requests, notifications or drops; [its
+mouse, links, search and snapshots. It passes on notifications, progress, the working directory and clipboard requests
+(OSC 52), but no drops and no requests of the Kitty clipboard protocol; [its
 README](../packages/terminal/README.md#what-programs-can-use) has the details.
 
 | Area | Support |

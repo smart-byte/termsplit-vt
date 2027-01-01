@@ -56,7 +56,9 @@ Key differences from `xterm.js`:
     `wordSeparator`, `tabStopWidth`, `windowOptions`, `linkHandler` and others.
 11. **Images**: Kitty graphics need no addon; `imageStorageLimit` sets the memory for them. Sixel and the image
     protocol of iTerm2 are not supported.
-12. **Not passed on yet**: clipboard access by programs (OSC 52).
+12. **Clipboard access by programs (OSC 52)**: needs no addon. Give the provider of `@xterm/addon-clipboard` as the option
+    `clipboardProvider`; without it programs have no access. The addon uses the clipboard of the browser when it gets
+    no provider.
 13. **External VT / frame streaming**: if your VT runs on a server or native host, import `Terminal` from `@termsplit/terminal` and `FrameStateSource` from `@termsplit/terminal/frames` to ship zero WASM to the browser.
 14. **`clear()`**: erases the whole screen, the prompt line included, and keeps the scrollback. xterm.js keeps the prompt
     line and drops the scrollback.

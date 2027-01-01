@@ -180,6 +180,69 @@ test "the newest 64 titles wait" {
     assert waiting == 64
 }
 
+test "events reach the page in order" {
+    let b = browser_of(10, 2, "\x1b]9;hi\x07\x1b]777;notify;a;bc\x1b\\\x1b]9;4;1;30\x07\x1b]7;file:///x\x07\x1bc")
+    let out = [0u8; 64]
+    for want in ["\x01\x00\x00\x00\x00\x00\x00hi", "\x01\x00\x00\x01\x00\x00\x00abc", "\x02\x01\x1e\x00\x00\x00\x00", "\x03\x00\x00\x09\x00\x00\x00file:///x"] {
+        let length = browser_take_event(mut b, mut out)
+        assert out[0..length.to_u64()].eq(std.bytes.of_str(want))
+    }
+    assert browser_take_event(mut b, mut out) == 7 && out[0..3].eq(b"\x02\x00\xFF")
+    assert browser_take_event(mut b, mut out) == 0
+}
+
+test "the clipboard is out of reach until the page allows it" {
+    let b = browser_of(10, 2, "\x1b]52;c;aGk=\x07\x1b]52;c;?\x07")
+    let out = [0u8; 64]
+    assert browser_take_event(mut b, mut out) == 0 && browser_pending(b) == 0
+    b.clipboard_write = true
+    b.t.host.clipboard_query = true
+    browser_write(mut b, b"\x1b]52;c;aGk=\x07\x1b]52;p;?\x1b\\")
+    let small = [0u8; 4]
+    assert browser_take_event(mut b, mut small) == 9
+    assert browser_take_event(mut b, mut out) == 9 && out[0..9].eq(b"\x04c\x00\x02\x00\x00\x00hi")
+    assert browser_take_event(mut b, mut out) == 7 && out[0..3].eq(b"\x05p\x01")
+    browser_answer_clipboard(mut b, 'p', true, b"hi")
+    assert b.replies.view_of().eq(b"\x1b]52;p;aGk=\x1b\\")
+}
+
+test "a clipboard that the replies have no room for counts as refused" {
+    let b = browser_of(10, 2, "")
+    let text: Vec<u8> = []
+    for _ in 0..REPLY_LIMIT { text.push('a') }
+    browser_answer_clipboard(mut b, 'c', false, text)
+    assert b.replies.view_of().eq(b"\x1b]52;c;\x07")
+}
+
+test "an answer is whole or missing when the replies are nearly full" {
+    for (room, st, want) in [(8u64, false, "\x1b]52;c;\x07"), (7, false, ""), (9, true, "\x1b]52;c;\x1b\\"), (8, true, ""), (12, false, "\x1b]52;c;aGk=\x07"), (11, false, "\x1b]52;c;\x07")] {
+        let b = browser_of(10, 2, "")
+        for _ in 0..REPLY_LIMIT - room { b.replies.push_byte('x') }
+        browser_answer_clipboard(mut b, 'c', st, b"hi")
+        assert b.replies.view_range(REPLY_LIMIT - room, b.replies.len()).eq(std.bytes.of_str(want))
+    }
+}
+
+test "a kind that no question has gets no answer" {
+    let b = browser_of(10, 2, "")
+    for kind in [0u8, 7, ';', 0x7F, 0xFF] { browser_answer_clipboard(mut b, kind, false, b"hi") }
+    assert b.replies.len() == 0
+}
+
+test "the newest events wait, and their texts stay within the limit" {
+    let b = browser_of(10, 2, "")
+    for i in 0u64..70 { browser_write(mut b, std.bytes.of_str("\x1b]9;t${i}\x07")) }
+    let out = [0u8; 64]
+    assert b.events.len() == PAGE_EVENT_LIMIT
+    assert browser_take_event(mut b, mut out) == 9 && out[7..9].eq(b"t6")
+    let text: Vec<u8> = []
+    for _ in 0..PAGE_EVENT_BYTES_LIMIT / 2 { text.push('a') }
+    for _ in 0..3 { browser_event(mut b, EVENT_CLIPBOARD_TEXT, 'c', 0, text, b"") }
+    assert b.events.len() == 1 && b.event_bytes == text.len() + 7
+    while browser_take_event(mut b, mut text) > text.len() { text.push(0); text.push(0); text.push(0); text.push(0) }
+    assert b.events.len() == 0 && b.event_bytes == 0
+}
+
 test "replies come out in chunks of 256 bytes, extended to the end of a character" {
     let b = browser_of(10, 2, "")
     let input = std.bytes.Bytes.new()

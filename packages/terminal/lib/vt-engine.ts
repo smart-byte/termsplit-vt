@@ -27,6 +27,8 @@ import {
   type TerminalCell,
   type VtTerminalColors,
   type VtTerminalConfig,
+  type VtClipboardRead,
+  type VtTerminalEvent,
   KeyEncoderOption,
   type KeyEvent,
   type KittyKeyFlags,
@@ -44,13 +46,15 @@ export {
   type TerminalCell,
   type VtTerminalColors,
   type VtTerminalConfig,
+  type VtClipboardRead,
+  type VtTerminalEvent,
   KeyEncoderOption,
   type RGB,
   type RenderStateColors,
   type RenderStateCursor,
 };
 
-const EXPECTED_FACADE_STATUS = "tsvt-wasm-facade-v6";
+const EXPECTED_FACADE_STATUS = "tsvt-wasm-facade-v7";
 /** Words of a placement, see `imagePlacements()` of the generated module. */
 const IMAGE_PLACEMENT_WORDS = 14;
 const EXPECTED_CELL_ABI_VERSION = 1;
@@ -608,6 +612,33 @@ export class VtTerminal {
    */
   takeTitle(): string | null {
     return this.assertAlive("takeTitle").takeTitle() ?? null;
+  }
+
+  /**
+   * Which requests of the program for the clipboard (OSC 52) `takeEvent()` returns: texts to put there
+   * (`write`), and questions for what it holds (`read`). Both are off in a new terminal.
+   */
+  setClipboardAccess(access: { write?: boolean; read?: boolean }): void {
+    this.assertAlive("setClipboardAccess").setClipboard(
+      access.write === true,
+      access.read === true,
+    );
+  }
+
+  /**
+   * The oldest event that no call has taken yet, or `null`. The newest 64 wait here, and at most
+   * 16 MiB of them.
+   */
+  takeEvent(): VtTerminalEvent | null {
+    return this.assertAlive("takeEvent").takeEvent() ?? null;
+  }
+
+  /**
+   * Answers a "clipboard-read" event; `readResponse()` then has the reply. An empty text refuses, and a
+   * text of more than about 780,000 bytes counts as one.
+   */
+  answerClipboard(request: VtClipboardRead, text: string): void {
+    this.assertAlive("answerClipboard").answerClipboard(request, text);
   }
 
   /** Whether row `y` changed since the last `markClean()`. */

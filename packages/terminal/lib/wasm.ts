@@ -15,7 +15,13 @@ export { init, getEngine, createWasmTerminal } from "./wasm-local";
 export * from "./index";
 
 export { VtEngine, VtTerminal, VtTerminalGroup, KeyEncoder, WasmStateSource } from "./vt-engine";
-export type { WasmSource, VtTerminalColors, VtTerminalConfig } from "./vt-engine";
+export type {
+  WasmSource,
+  VtClipboardRead,
+  VtTerminalColors,
+  VtTerminalConfig,
+  VtTerminalEvent,
+} from "./vt-engine";
 export { DirtyState, KittyKeyFlags } from "./types";
 export type { RenderStateCursor, RenderStateColors } from "./types";
 export { WasmKeyEncoder } from "./wasm-key-encoder";

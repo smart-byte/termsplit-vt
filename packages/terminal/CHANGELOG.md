@@ -10,6 +10,10 @@ All notable changes to `@termsplit/terminal` are documented in this file.
   animated. The option `imageStorageLimit` sets the memory for them, 64 MiB by default; `0` turns them off.
 - `VtTerminal` has `getGraphicsPlacements()`, `getImagePixels()`, `getImageRevision()` and `advanceImages()` for
   pages that draw images themselves, with `imageStorageLimit` in `VtTerminalConfig`.
+- `Terminal` has `onNotification` (OSC 9 and OSC 777), `onProgress` (OSC 9;4) and `onWorkingDirectoryChange`
+  (OSC 7). The option `clipboardProvider` lets programs write to the clipboard, read it, or both (OSC 52);
+  without it they have no access, as before.
+- `VtTerminal` has `takeEvent()`, `setClipboardAccess()` and `answerClipboard()` for the same.
 - State sources can have `advanceImages()` for animated images.
 
 ### Changed

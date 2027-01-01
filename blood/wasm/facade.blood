@@ -335,6 +335,33 @@ pub fn tsvt_take_title(low: u32, high: u32, index: u32, mut out: [u8]) -> u32 {
     browser_take_title(mut tables[0].slots[index.to_u64()][0], mut out[0..len])
 }
 
+/// Copies the oldest waiting event to `out`, see `browser_take_event`.
+@export("tsvt_take_event")
+pub fn tsvt_take_event(low: u32, high: u32, index: u32, mut out: [u8]) -> u32 {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    let len = out.len()
+    browser_take_event(mut tables[0].slots[index.to_u64()][0], mut out[0..len])
+}
+
+/// What the page does with OSC 52: bit 0 for taking texts, bit 1 for answering questions. Without the
+/// bit, a text is dropped and a question gets no answer.
+@export("tsvt_set_clipboard")
+pub fn tsvt_set_clipboard(low: u32, high: u32, index: u32, allowed: u32) {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    tables[0].slots[index.to_u64()][0].clipboard_write = allowed & 1 != 0
+    tables[0].slots[index.to_u64()][0].t.host.clipboard_query = allowed & 2 != 0
+}
+
+/// Answers a question for the clipboard, see `browser_answer_clipboard`.
+@export("tsvt_answer_clipboard")
+pub fn tsvt_answer_clipboard(low: u32, high: u32, index: u32, kind: u32, st: u32, text: [u8]) {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    browser_answer_clipboard(mut tables[0].slots[index.to_u64()][0], kind.to_u8(), st != 0, text)
+}
+
 /// Copies the Unicode version of the width tables to `out` and returns its length.
 @export("tsvt_unicode_version")
 pub fn tsvt_unicode_version(mut out: [u8]) -> u32 {

@@ -129,6 +129,12 @@ export interface ITerminalCommonOptions {
    */
   onPasteImage?: (file: File | null) => void;
 
+  /**
+   * Gives programs access to the clipboard (OSC 52). Without it, or without one of its methods, they
+   * have none. Not used with the frame backend.
+   */
+  clipboardProvider?: IClipboardProvider;
+
   /** Built-in addons to NOT load. Defaults to loading search + links. */
   disableDefaultAddons?: DefaultAddonName[];
 }
@@ -168,6 +174,7 @@ type OptionalRuntimeOption =
   | "fontMetrics"
   | "urlLinks"
   | "onPasteImage"
+  | "clipboardProvider"
   | "disableDefaultAddons";
 
 /**
@@ -319,6 +326,38 @@ export interface ITerminalApi extends ITerminalCore {
   isScrollbarDragging?(): boolean;
   /** Override the terminal's base CSS cursor while an addon owns hover state. */
   setCursorOverride?(cursor: string | null): void;
+}
+
+/** Which clipboard a program means: "c" the clipboard, "p" the primary selection, "s" the selection. */
+export type ClipboardSelectionType = "c" | "p" | "s";
+
+/**
+ * What programs may do with the clipboard. Any program that prints to the terminal can ask, also one on
+ * another computer, so ask the user or check the text first. What a method throws or rejects with goes
+ * to `onListenerError`.
+ */
+export interface IClipboardProvider {
+  /** A program wants `text` on the clipboard. */
+  writeText?(selection: ClipboardSelectionType, text: string): void | Promise<void>;
+  /**
+   * A program asks for the text on the clipboard. An empty text or an error refuses, and a text of more
+   * than about 780,000 bytes counts as refused.
+   */
+  readText?(selection: ClipboardSelectionType): string | Promise<string>;
+}
+
+/** A message of a program for the user. `title` is empty when the program gave none. */
+export interface ITerminalNotification {
+  title: string;
+  body: string;
+}
+
+/** Progress of a program. */
+export interface ITerminalProgress {
+  /** 0 ended, 1 running, 2 failed, 3 running without a known end, 4 paused. */
+  state: number;
+  /** A percentage, or `null` when the program gave none. */
+  value: number | null;
 }
 
 /** Names of the built-in addons that load by default and may be opted out. */

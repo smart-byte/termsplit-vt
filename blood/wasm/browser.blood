@@ -12,6 +12,16 @@ priv const TITLE_LIMIT: u64 = 64
 priv const TITLE_BYTES_LIMIT: u64 = 1024
 /// What `browser_take_title` returns when no title waits.
 priv const NO_TITLE: u32 = 0xFFFF_FFFF
+/// Events that wait for the page, and the bytes that they and the texts in them may need. One text
+/// for the clipboard always fits.
+priv const PAGE_EVENT_LIMIT: u64 = 64
+priv const PAGE_EVENT_BYTES_LIMIT: u64 = 0x100_0000
+/// Kinds of events, the first byte of what `browser_take_event` copies.
+priv const EVENT_NOTIFICATION: u8 = 1
+priv const EVENT_PROGRESS: u8 = 2
+priv const EVENT_DIRECTORY: u8 = 3
+priv const EVENT_CLIPBOARD_TEXT: u8 = 4
+priv const EVENT_CLIPBOARD_QUERY: u8 = 5
 priv const LINK_LIMIT: u64 = 0xFFFF
 priv const LINK_BYTES_LIMIT: u64 = 0x40_0000
 
@@ -50,6 +60,11 @@ priv struct Browser {
     bells: u32 = 0
     /// Titles the page has not taken yet, oldest first.
     titles: std.VecDeque<Vec<u8>>
+    /// Events the page has not taken yet, oldest first, as `browser_take_event` hands them out.
+    events: std.VecDeque<Vec<u8>>
+    event_bytes: u64 = 0
+    /// Whether the page takes texts for the clipboard. Without it they are dropped.
+    clipboard_write: bool = false
     /// Differs from that of every other terminal of the table, also of those that had the same slot.
     serial: u64 = 0
 }
@@ -65,7 +80,7 @@ priv fn browser_new(
         events: true
     })
     t.host.version.push_bytes(version)
-    let b = Browser { t: move t, frame: tsvt.Frame.new(), cursor: (0, 0, 0), replies: std.bytes.Bytes.new(), links: [], titles: std.VecDeque.new<Vec<u8>>() }
+    let b = Browser { t: move t, frame: tsvt.Frame.new(), cursor: (0, 0, 0), replies: std.bytes.Bytes.new(), links: [], titles: std.VecDeque.new<Vec<u8>>(), events: std.VecDeque.new<Vec<u8>>() }
     browser_set_colors(mut b, foreground, background, cursor, palette)
     b
 }
@@ -115,6 +130,12 @@ priv fn browser_drain(mut b: Browser) {
         match move event {
             .Bell => if b.bells != 0xFFFF_FFFF { b.bells += 1 }
             .TitleChanged(title) => browser_title(mut b, title.view_of())
+            .Notification { title, body } => browser_event(mut b, EVENT_NOTIFICATION, 0, 0, title.view_of(), body.view_of())
+            .Progress { state, value } => browser_event(mut b, EVENT_PROGRESS, state, value ?? 0xFF, b"", b"")
+            .Reset => browser_event(mut b, EVENT_PROGRESS, 0, 0xFF, b"", b"")
+            .DirectoryChanged(uri) => browser_event(mut b, EVENT_DIRECTORY, 0, 0, uri.view_of(), b"")
+            .ClipboardText { kind, text } => if b.clipboard_write { browser_event(mut b, EVENT_CLIPBOARD_TEXT, kind, 0, text.view_of(), b"") }
+            .ClipboardQuery { kind, end } => browser_event(mut b, EVENT_CLIPBOARD_QUERY, kind, if end is .Bel { 0 } else { 1 }, b"", b"")
             _ => {}
         }
     }
@@ -151,6 +172,53 @@ priv fn browser_take_title(mut b: Browser, mut out: [u8]) -> u32 {
     }
     let _ = copy_out(title.view_of(), mut out)
     length.to_u32()
+}
+
+/// Queues an event: the kind, two values that depend on it, the length of `first` in four bytes (the
+/// lowest first), `first` and `second`. The oldest events go when they are more than the limits allow.
+priv fn browser_event(mut b: Browser, kind: u8, a: u8, z: u8, first: [u8], second: [u8]) {
+    let event = std.bytes.Bytes.new()
+    event.push_byte(kind)
+    event.push_byte(a)
+    event.push_byte(z)
+    let length = first.len().to_u32()
+    for shift in [0u32, 8, 16, 24] { event.push_byte(((length >> shift) & 0xFF).to_u8()) }
+    event.push_bytes(first)
+    event.push_bytes(second)
+    b.event_bytes += event.len()
+    b.events.push_back(event.into_vec())
+    while b.events.len() > 1 && (b.events.len() > PAGE_EVENT_LIMIT || b.event_bytes > PAGE_EVENT_BYTES_LIMIT) {
+        if (b.events.pop_front()) is .Some(old) { b.event_bytes -= old.len() }
+    }
+}
+
+/// Copies the oldest waiting event to `out`, see `browser_event`, and removes it. Returns its length, or
+/// zero when none waits. An event longer than `out` stays where it is.
+priv fn browser_take_event(mut b: Browser, mut out: [u8]) -> u32 {
+    let .Some(event) = b.events.pop_front() else { return 0 }
+    let length = event.len()
+    if length > out.len() {
+        b.events.push_front(move event)
+        return length.to_u32()
+    }
+    b.event_bytes -= length
+    let _ = copy_out(event, mut out)
+    length.to_u32()
+}
+
+/// Answers a question for the clipboard. A text for whose reply there is no room counts as refused, and
+/// without room for that there is no answer, because a part of one would never end. Nor is there one for a
+/// `kind` that no question has.
+priv fn browser_answer_clipboard(mut b: Browser, kind: u8, st: bool, text: [u8]) {
+    if kind <= ' ' || kind > '~' || kind == ';' { return }
+    browser_drain(mut b)
+    // What stands around the text in Base64: `ESC ] 52 ; kind ;` and the end.
+    let frame: u64 = if st { 9 } else { 8 }
+    let room = REPLY_LIMIT - browser_pending(b)
+    if room < frame { return }
+    let fits = (text.len() + 2) / 3 * 4 + frame <= room
+    b.t.answer_clipboard(kind, if st { .St } else { .Bel }, if fits { text } else { text[0..0] })
+    browser_drain(mut b)
 }
 
 /// Returns the bells since the last call and forgets them.

@@ -238,3 +238,14 @@ test "a clipboard request is refused when nobody takes the events" {
     test_feed(mut t, "\x1b]5522;type=write:id=7\x07\x1b]5522;type=wdata\x07")
     assert test_replies(mut t).contains("ENOSYS")
 }
+
+test "questions of OSC 52 can be allowed without reads of the Kitty clipboard" {
+    let t = Terminal.new(Config { cols: 10, rows: 2, events: true })
+    t.host.clipboard_query = true
+    test_feed(mut t, "\x1b]52;c;?\x07\x1b]5522;type=read:id=1;Lg==\x1b\\")
+    assert t.next_event() is .Some(.ClipboardQuery { kind: 'c', .. })
+    assert t.next_event() is .None
+    let reply: std.bytes.Bytes = std.bytes.Bytes.new()
+    t.take_replies(mut reply)
+    assert kt_text(reply).contains("status=EPERM")
+}

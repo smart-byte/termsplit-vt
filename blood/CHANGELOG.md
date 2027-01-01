@@ -12,6 +12,10 @@ All notable changes to TermSplit VT for Blood are documented in this file. The e
   `Terminal.all_placeholder_images` those of placeholder cells on the whole screen at once.
 - The browser module passes on images and their animations: `imagePlacements`, `imageInfo`, `imagePixels` and
   `advanceImages`. Images are off unless `WasmTerminal` is created with memory for them.
+- The browser module passes on notifications, progress, the working directory and clipboard requests (OSC 52):
+  `takeEvent`, `setClipboard` and `answerClipboard`.
+- `Host.clipboard_query` turns on `Event.ClipboardQuery` (OSC 52) without offering programs the Kitty
+  clipboard protocol, as `clipboard_read` does.
 
 ### Changed
 

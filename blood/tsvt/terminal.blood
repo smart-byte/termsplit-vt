@@ -140,6 +140,8 @@ pub struct Host {
     pub visible: bool = true
     /// What the embedder takes part in. To programs the others look unsupported.
     pub clipboard_read: bool = false
+    /// Takes `Event.ClipboardQuery` (OSC 52) also without `clipboard_read`, which offers OSC 5522 too.
+    pub clipboard_query: bool = false
     pub clipboard_write: bool = false
     pub program_status: bool = false
     pub program_resume: bool = false

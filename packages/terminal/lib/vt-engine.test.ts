@@ -255,7 +255,7 @@ describe("VT WASM facade v4", () => {
   });
 
   test("reports its status and the Unicode version of its width tables", () => {
-    expect(facadeStatus()).toBe("tsvt-wasm-facade-v6");
+    expect(facadeStatus()).toBe("tsvt-wasm-facade-v7");
     expect(unicodeVersion()).toBe("18.0.0");
   });
 

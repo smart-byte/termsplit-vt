@@ -120,7 +120,7 @@ back to the program in the order they were made.
 | `TitleChanged`, `DirectoryChanged` | The new title or working directory; `t.title()` and `t.working_directory()` return the current one |
 | `Notification`, `Progress` | OSC 9 and OSC 9;4 |
 | `ClipboardText` | OSC 52: a text for the clipboard. It always comes; the embedder decides whether it gets there. |
-| `ClipboardQuery`, `ClipboardWrite`, `ClipboardRead` | OSC 52 and OSC 5522. They come only after the embedder has set `t.host.clipboard_read` or `t.host.clipboard_write`. The answers go through `answer_clipboard`, `finish_clipboard_write` and `finish_clipboard_read`. |
+| `ClipboardQuery`, `ClipboardWrite`, `ClipboardRead` | OSC 52 and OSC 5522. They come only after the embedder has set `t.host.clipboard_read` or `t.host.clipboard_write`; `t.host.clipboard_query` is enough for `ClipboardQuery`. The answers go through `answer_clipboard`, `finish_clipboard_write` and `finish_clipboard_read`. |
 | `DragAndDrop` | The Kitty drag and drop protocol. A program gets an answer only after the embedder has set `t.host.drag_and_drop`. |
 | `Program`, `Resume`, `ColorChanged`, `ResizeRequest` | The program status and resume protocols, color changes, and size requests |
 | `Prompt` | OSC 133 shell marks, with the row of the mark, and for the end of a command its exit code. `t.cursor_at_prompt()` tells whether the shell waits for a command, and `t.prompt_click()` how it wants to hear of a click there. |

@@ -16,6 +16,24 @@ export class WasmKeyEncoder {
   setOptions(options: number): void;
 }
 
+/** A question for the clipboard. `code` and `end` are for the answer. */
+export interface WasmClipboardRead {
+  type: "clipboard-read";
+  /** "c" for the clipboard, "p" for the primary selection, "s" for the selection. */
+  selection: "c" | "p" | "s";
+  code: number;
+  end: number;
+}
+
+/** What the program told the terminal, see `WasmTerminal.takeEvent`. */
+export type WasmTerminalEvent =
+  | { type: "notification"; title: string; body: string }
+  /** 0 ended, also by a reset, 1 running, 2 failed, 3 running without a known end, 4 paused; `value` is a percentage. */
+  | { type: "progress"; state: number; value: number | null }
+  | { type: "directory"; uri: string }
+  | { type: "clipboard-write"; selection: "c" | "p" | "s"; text: string }
+  | WasmClipboardRead;
+
 /**
  * One terminal. All terminals of a page live in the memory of one module, and the live terminals
  * and groups together may hold at most 2^30 scrollback cells (rows times columns); a constructor,
@@ -74,6 +92,18 @@ export class WasmTerminal {
   takeBellCount(): number;
   /** The oldest title that the program set and that was not taken yet, or undefined. */
   takeTitle(): string | undefined;
+  /**
+   * Which requests of the program for the clipboard (OSC 52) become events: texts to put there, and
+   * questions for what it holds. Both are off in a new terminal.
+   */
+  setClipboard(write: boolean, read: boolean): void;
+  /**
+   * The oldest event that was not taken yet, or undefined. The newest 64 wait, and at most 16 MiB of
+   * them.
+   */
+  takeEvent(): WasmTerminalEvent | undefined;
+  /** Answers a `clipboard-read` event. An empty text refuses, and so does one that is too long. */
+  answerClipboard(request: WasmClipboardRead, text: string): void;
   /** Everything up to the last `update()` has been drawn. */
   markClean(): void;
   mode(value: number, ansi: boolean): boolean;

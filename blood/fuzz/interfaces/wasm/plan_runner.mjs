@@ -225,6 +225,7 @@ function runPlan(path, text) {
   }
   const t = newTerminal(setup);
   t.setCellSize(8, 16);
+  t.setClipboard(true, true);
   drainReplies(t);
   let step = 0;
   let skipped = 0;
@@ -246,6 +247,9 @@ function runPlan(path, text) {
       } else if (op === "take") {
         drainReplies(t);
         while (t.takeTitle() !== undefined);
+        for (let e = t.takeEvent(); e !== undefined; e = t.takeEvent())
+          if (e.type === "clipboard-read") t.answerClipboard(e, "clipboard");
+        drainReplies(t);
         t.takeBellCount();
       } else if (op === "snapshot") {
         checkSnapshot(t, setup);
