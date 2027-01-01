@@ -25,6 +25,11 @@ All notable changes to TermSplit VT for Blood are documented in this file. The e
 - Images in files and shared memory: with `Host.image_files` (`TSVT_CAN_READ_IMAGE_FILES` in the C library) the
   terminal asks for the bytes with `Event.ImageFile`, and `answer_image_file` takes them. Without it they are
   refused as before. The engine itself opens no files.
+- `Terminal.resize_with_points` and `tsvt_resize_with_points` keep a selection, or the place of a view, on its
+  text when a resize rewraps it; `resize` of the browser module takes the points, too.
+- `Terminal.prompt_above` and `prompt_below` find the prompts of the shell (OSC 133) for a view that jumps, and
+  `prompt_click_encode` writes what moves the cursor of the shell to a click. The C library has
+  `tsvt_prompt_above`, `tsvt_prompt_below` and `tsvt_prompt_click_encode`, the browser module `promptClick`.
 
 ### Changed
 
@@ -38,6 +43,8 @@ All notable changes to TermSplit VT for Blood are documented in this file. The e
 
 ### Fixed
 
+- A new width no longer takes seconds when thousands of images are on rows with wide characters: it compared every
+  cell of such a row with every image.
 - The VT form and `replay` keep the byte DEL in hyperlinks, titles and directories. A link that had nothing
   else was lost in the copy.
 

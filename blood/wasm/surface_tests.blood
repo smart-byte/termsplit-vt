@@ -98,7 +98,7 @@ test "a terminal of another size gets other cells and the rest keep theirs" {
     let s = shown_new(2, 10, 2)
     assert group_feed(mut s.table, ["one", "two"])
     shown_draw(mut s)
-    browser_resize(mut s.table.slots[0][0], 20, 3)
+    test_resize(mut s.table.slots[0][0], 20, 3)
     shown_draw(mut s)
     assert s.out.get(PACK_MOVED) == 1 && s.copied == 60
     assert shown_right(mut s, 0) && shown_right(mut s, 1)

@@ -322,3 +322,139 @@ test "a cursor on a wide character goes along when that moves to the next row" {
     test_feed(mut t, "X")
     assert test_screen(t) == "ab\nX"
 }
+
+/// Every cell that shows a character, and that character.
+priv fn resize_test_points(t: Terminal) -> (Vec<Point>, Vec<u32>) {
+    let (points, chars): (Vec<Point>, Vec<u32>) = ([], [])
+    let row = Row.new()
+    for i in 0..t.scrollback_rows() + t.rows() {
+        let _ = t.read_row(i, mut row)
+        for x in 0..row.used {
+            let char = resize_test_char(t, row, x)
+            if char == 0 { continue }
+            points.push(Point { row: t.first_row() + i, x })
+            chars.push(char)
+        }
+    }
+    (points, chars)
+}
+
+priv fn resize_test_char(t: Terminal, row: Row, x: u64) -> u32 {
+    if x >= row.used || row.cells.get(x) & CELL_WIDTH >= WIDTH_TAIL { return 0 }
+    let scalars = std.buf.new<u32>()
+    t.row_scalars(row, x, mut scalars)
+    if scalars.len() == 0 { 0 } else { scalars.get(0) }
+}
+
+test "points move with their text and change nothing else" {
+    let seed: u64 = 11
+    for round in 0..400 {
+        let wide: u64 = if round % 8 == 0 { 300 } else { 24 }
+        let from = 1 + seed / 3 % wide
+        seed = stest_next(seed)
+        let to = 1 + seed / 3 % wide
+        seed = stest_next(seed)
+        let rows = 1 + seed / 3 % 6
+        seed = stest_next(seed)
+        let to_rows = 1 + seed / 3 % 6
+        let text = resize_test_lines(seed, 12, from, round % 2 == 0)
+        if round % 3 == 0 { text = text.replace("c", "界") }
+        seed = stest_next(seed)
+        let limit: u64 = if round % 5 == 0 { 7 } else { 1000 }
+        let t = Terminal.new(Config { cols: from, rows, scrollback_rows: limit })
+        let plain = Terminal.new(Config { cols: from, rows, scrollback_rows: limit })
+        test_feed(mut t, text)
+        test_feed(mut plain, text)
+        if round % 7 == 0 { test_feed(mut t, "\x1b[?7l") }
+        if round % 7 == 0 { test_feed(mut plain, "\x1b[?7l") }
+        let (points, chars) = resize_test_points(t)
+        let drawn_again = t.cursor_at_prompt()
+        // One behind the text of every row, too, which must not make rows longer.
+        for y in t.first_row()..t.first_row() + t.scrollback_rows() + rows { points.push(Point { row: y, x: from - 1 }) }
+        t.resize_with_points(to, to_rows, mut points[..])
+        plain.resize(to, to_rows)
+        assert snap_save(mut t).view_of().eq(snap_save(mut plain).view_of())
+        let row = Row.new()
+        for i in 0..points.len() {
+            let p = points[i]
+            assert p.x < to && p.row < t.first_row() + t.scrollback_rows() + to_rows
+            if i >= chars.len() || p.row < t.first_row() || drawn_again || (round % 7 == 0 && from > to) || to == 1 { continue }
+            let _ = t.read_row(p.row - t.first_row(), mut row)
+            assert "$round ${p.row} ${p.x} ${chars[i]}" == "$round ${p.row} ${p.x} ${resize_test_char(t, row, p.x)}"
+        }
+    }
+}
+
+test "a point leaves an image in the scrollback where it goes without one" {
+    let text = "z\r\nabcdef\x1b[2;4H${images_test_apc("a=T,i=1,f=24,s=1,v=1,c=1,r=1,C=1;AAAA")}\x1b[2;1H\r\n\r\n"
+    let places: Vec<u64> = []
+    for with_point in [false, true] {
+        let t = Terminal.new(Config { cols: 4, rows: 2, scrollback_rows: 10, graphics_bytes: 10_000 })
+        t.host.cell_width = 8
+        t.host.cell_height = 16
+        test_feed(mut t, text)
+        let points: [Point; 1] = [Point { row: 1, x: 0 }]
+        if with_point { t.resize_with_points(5, 2, mut points[..]) } else { t.resize(5, 2) }
+        let p = t.extras[0].graphics.placements[0]
+        places.push(p.row * 100 + p.column.to_u64())
+    }
+    assert places[0] == places[1]
+}
+
+test "a resize looks at the images of a row only, and not at all of them for every cell" {
+    let t = Terminal.new(Config { cols: 800, rows: 2, scrollback_rows: 5000, graphics_bytes: 1000 })
+    t.host.cell_width = 8
+    t.host.cell_height = 16
+    // The wide character at the end makes the resize go through a row cell by cell.
+    let row = "\x1b[799G界\r${images_test_apc("a=p,i=1,c=1,r=1,C=1,q=2;")}\r\n"
+    test_feed(mut t, "${images_test_apc("a=t,i=1,f=24,s=1,v=1,q=2;AAAA")}${test_repeat(row, KGFX_MAX_PLACEMENTS)}")
+    t.resize(799, 2)
+    assert t.scrollback_rows() > KGFX_MAX_PLACEMENTS
+}
+
+test "a point behind the text, on a blank row or below the text keeps its place as far as it can" {
+    for (text, at, size, to) in [
+        ("abcdef", Point { row: 0, x: 7 }, (4u64, 4u64), Point { row: 1, x: 3 }),
+        ("abcdef\r\n\n\nx", Point { row: 1, x: 7 }, (3, 9), Point { row: 2, x: 2 }),
+        ("abcdef\r\n\n\nx", Point { row: 2, x: 1 }, (3, 9), Point { row: 3, x: 1 }),
+        ("abcdef\r\n\n\nx", Point { row: 2, x: 1 }, (12, 9), Point { row: 2, x: 1 }),
+        ("ab", Point { row: 3, x: 5 }, (8, 2), Point { row: 1, x: 5 }),
+        ("ab", Point { row: 3, x: 5 }, (4, 2), Point { row: 1, x: 3 }),
+        // A caller can give any number, such as one with the bit of a pin that moved.
+        ("ab", Point { row: PIN_MOVED, x: 5 }, (12, 4), Point { row: 3, x: 5 }),
+        ("11111111\r\n22222222\r\n33333333", Point { row: 3, x: 7 }, (4, 2), Point { row: 5, x: 3 }),
+        ("11111111\r\n22222222\r\n33333333", Point { row: 3, x: 7 }, (4, 1), Point { row: 5, x: 3 }),
+        // The second half of a wide character, and the cell before one that wraps.
+        ("abc界", Point { row: 0, x: 4 }, (4, 4), Point { row: 1, x: 1 }),
+        ("abcdefg界", Point { row: 0, x: 7 }, (10, 4), Point { row: 0, x: 7 }),
+    ] {
+        let t = test_terminal(8, 4, text)
+        let points = [at]
+        t.resize_with_points(size.0, size.1, mut points[..])
+        assert "$text ${points[0].row} ${points[0].x}" == "$text ${to.row} ${to.x}"
+    }
+}
+
+test "a point below a prompt that the shell draws again scrolls nothing" {
+    let points: [Point; 1] = [Point { row: 5, x: 0 }]
+    let t = test_terminal(8, 6, "abcdefgh\r\nabcdefgh\r\n\x1b]133;A;redraw=1\x07$ ")
+    t.resize_with_points(4, 6, mut points[..])
+    assert t.scrollback_rows() == 0 && test_row(t, 3) == "efgh" && points[0].row == 5
+}
+
+test "the points are those of the shown screen" {
+    let t = test_terminal(8, 2, "abcdefgh\x1b[?1049h\x1b[1;1Habcdefgh")
+    let points = [Point { row: t.first_row(), x: 6 }, Point { row: t.first_row(), x: 1 }]
+    t.resize_with_points(4, 2, mut points[..])
+    assert points[0] == (Point { row: t.first_row(), x: 3 }) && points[1] == (Point { row: t.first_row(), x: 1 })
+}
+
+test "the row of a point whose text is dropped is below the first one" {
+    let t = Terminal.new(Config { cols: 8, rows: 1, scrollback_rows: 1 })
+    test_feed(mut t, "abcdefgh\r\nABCDEFGH")
+    let points = [Point { row: 0, x: 1 }, Point { row: 1, x: 7 }]
+    t.resize_with_points(2, 1, mut points[..])
+    assert points[0].row < t.first_row()
+    let row = Row.new()
+    assert t.read_row(points[1].row - t.first_row(), mut row) && resize_test_char(t, row, points[1].x) == 0x48
+}

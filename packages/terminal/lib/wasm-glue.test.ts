@@ -299,6 +299,25 @@ describe("generated WASM glue", () => {
     group.free();
   }, 120_000);
 
+  test("a resize moves points, and a click gives the keys for the shell", async () => {
+    const { glue } = await fresh();
+    const terminal = new glue.WasmTerminal(8, 3, 2, NO_COLOR, NO_COLOR, NO_COLOR, []);
+    const text = "abcdefg\r\n\x1b]133;A;cl=line\x07> \x1b]133;B\x07xyz";
+    terminal.write(new TextEncoder().encode(text));
+    expect(new TextDecoder().decode(terminal.promptClick(1, 3))).toBe("\x1b[D\x1b[D");
+    expect(terminal.promptClick(0, 3)).toHaveLength(0);
+    for (const row of [-1, 0.5, Number.NaN]) expect(() => terminal.promptClick(row, 0)).toThrow();
+
+    const points = Float64Array.of(0, 5, 1, 4);
+    terminal.resize(4, 3, points);
+    expect([...points]).toEqual([1, 1, 3, 0]);
+    terminal.resize(2, 1, points);
+    expect(points[0]).toBeLessThan(terminal.firstRow());
+    expect(() => terminal.resize(4, 3, [0, 0] as never)).toThrow();
+    expect(() => terminal.resize(4, 3, Float64Array.of(1))).toThrow();
+    terminal.free();
+  });
+
   test("resize and restore charge the scrollback budget", async () => {
     const { glue } = await fresh();
     const wide = new glue.WasmTerminal(4096, 2, 0, NO_COLOR, NO_COLOR, NO_COLOR, []);

@@ -872,6 +872,13 @@ bool tsvt_compact_scrollback(tsvt_terminal terminal);
  * to hear of its size (mode 2048) gets a reply, so drain tsvt_take_replies afterwards. */
 bool tsvt_resize(tsvt_terminal terminal, uint64_t cols, uint64_t rows);
 
+/* Like tsvt_resize, and moves `count` points on the shown screen with the text that they are on, such
+ * as the ends of a selection or the first row that a view shows. One behind the text of its row stays
+ * as far behind it as the new width allows. Afterwards the row of a point whose text is not stored any
+ * more is below tsvt_first_row. Meant for a few hundred points at most. Also returns false, with
+ * nothing changed, for null points with a nonzero count. */
+bool tsvt_resize_with_points(tsvt_terminal terminal, uint64_t cols, uint64_t rows, tsvt_point *points, size_t count);
+
 /* Sets the size of one cell in pixels. While it is zero, as in a new terminal, programs get no
  * answer when they ask for sizes in pixels, and the reports of mode 2048 say zero pixels. Set it
  * before tsvt_resize when both change. Returns false for an invalid handle. */
@@ -962,6 +969,12 @@ size_t tsvt_scrollback_rows(tsvt_terminal terminal);
  * rows new numbers.
  * Returns UINT64_MAX for an invalid handle. */
 uint64_t tsvt_first_row(tsvt_terminal terminal);
+
+/* The first row of the closest prompt (OSC 133) that begins above or below `row`, for a view that jumps
+ * to it; both are absolute numbers. UINT64_MAX when there is none, when `row` for tsvt_prompt_above is
+ * more than one below the last row, and for an invalid handle. */
+uint64_t tsvt_prompt_above(tsvt_terminal terminal, uint64_t row);
+uint64_t tsvt_prompt_below(tsvt_terminal terminal, uint64_t row);
 
 /* Writes the cursor column, row and TSVT_CURSOR_* flags. Returns false for an invalid handle. */
 bool tsvt_cursor(tsvt_terminal terminal, uint32_t *column, uint32_t *row, uint32_t *flags);
@@ -1080,6 +1093,13 @@ size_t tsvt_mouse_encode(tsvt_terminal terminal, const tsvt_mouse_event *event, 
 /* Encodes that the terminal got or lost the keyboard focus. Zero when the program did not ask for
  * it (mode 1004), and SIZE_MAX for an invalid handle. */
 size_t tsvt_focus_encode(tsvt_terminal terminal, bool gained, uint8_t *out, size_t capacity);
+
+/* Writes what the program has to read for a left click on `at`, so that the shell moves its cursor there:
+ * arrow keys or a mouse event, as the shell asked (OSC 133). Zero when there is nothing to send: the
+ * cursor is at no prompt whose shell wants clicks, the click is above that prompt or needs more than 16,384
+ * keys. Call it when the button is released without a selection and tsvt_mouse_events is
+ * TSVT_MOUSE_EVENTS_NONE. Returns SIZE_MAX for an invalid handle or a null `at`. */
+size_t tsvt_prompt_click_encode(tsvt_terminal terminal, const tsvt_point *at, uint8_t *out, size_t capacity);
 
 /* Prepares text to be pasted: control characters that could act as commands are replaced, and it is
  * put into brackets when the program asked for that (mode 2004). Returns the length, SIZE_MAX for an

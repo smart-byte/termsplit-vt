@@ -108,11 +108,25 @@ pub fn tsvt_write(low: u32, high: u32, index: u32, input: [u8]) -> u32 {
     browser_write(mut tables[0].slots[index.to_u64()][0], input).to_u32()
 }
 
+/// Moves `points`, pairs of an absolute row and a column, with their text.
 @export("tsvt_resize")
-pub fn tsvt_resize(low: u32, high: u32, index: u32, cols: u32, rows: u32) {
+pub fn tsvt_resize(low: u32, high: u32, index: u32, cols: u32, rows: u32, mut points: [f64]) {
     let (lease, tables) = open(low, high)
     defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
-    browser_resize(mut tables[0].slots[index.to_u64()][0], cols.to_u64(), rows.to_u64())
+    let len = points.len()
+    browser_resize(mut tables[0].slots[index.to_u64()][0], cols.to_u64(), rows.to_u64(), mut points[0..len])
+}
+
+/// Writes what the program reads for a click on a cell of its prompt, see `tsvt.Terminal.prompt_click_encode`.
+/// Returns the length, and writes nothing when `out` is too small.
+@export("tsvt_prompt_click")
+pub fn tsvt_prompt_click(low: u32, high: u32, index: u32, row: f64, column: u32, mut out: [u8]) -> u32 {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    let keys = std.bytes.Bytes.new()
+    tables[0].slots[index.to_u64()][0].t.prompt_click_encode(tsvt.Point { row: row.to_u64(), x: column.to_u64() }, mut keys)
+    let len = out.len()
+    copy_out(keys.view_of(), mut out[0..len])
 }
 
 /// Sets the size of a cell in pixels, for programs that ask for it.

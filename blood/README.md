@@ -106,6 +106,9 @@ A cell whose width is `WIDTH_TAIL` is the second column of a wide character and 
 `row.flags` carries `ROW_WRAP` when the text goes on in the next row, `ROW_CONTINUED` when it came from
 the row above, and the prompt flags of OSC 133.
 
+`resize` rewraps the text and gives the rows new numbers. `resize_with_points` also moves points with their
+text, such as the ends of a selection or the first row of a view that is scrolled back.
+
 ## Events and replies
 
 Two kinds of output leave the engine. Events tell the embedder what changed. Replies are the answers that
@@ -124,7 +127,7 @@ back to the program in the order they were made.
 | `DragAndDrop` | The Kitty drag and drop protocol. A program gets an answer only after the embedder has set `t.host.drag_and_drop`. |
 | `ImageFile` | The program left an image in a file or in shared memory. It comes only after the embedder has set `t.host.image_files`. Give the bytes to `answer_image_file` before you write the rest of the output; the engine opens no files. |
 | `Program`, `Resume`, `ColorChanged`, `ResizeRequest` | The program status and resume protocols, color changes, and size requests |
-| `Prompt` | OSC 133 shell marks, with the row of the mark, and for the end of a command its exit code. `t.cursor_at_prompt()` tells whether the shell waits for a command, and `t.prompt_click()` how it wants to hear of a click there. |
+| `Prompt` | OSC 133 shell marks, with the row of the mark, and for the end of a command its exit code. `t.cursor_at_prompt()` tells whether the shell waits for a command, `t.prompt_click()` how it wants to hear of a click there, and `t.prompt_click_encode(at, mut out)` writes what to send for one. `t.prompt_above(row)` and `t.prompt_below(row)` find the prompts to scroll to. |
 | `Reset` | RIS. It also ends the progress and the program status that the program reported. |
 
 `Config.events: false` switches the queue off. The queue holds 1024 events and the reply buffer 1 MiB; at
@@ -421,6 +424,7 @@ Every input is bounded. The limits are these:
 | Registered glyphs | 1024, and 16 MiB together; a new glyph removes the oldest ones |
 | DCS query (XTGETTCAP) request | 8 KiB, the capture limit of a DCS string; a longer query gets no answer |
 | Clipboard | 8 MiB per OSC 52 command; 64 MiB per OSC 5522 write, with the copies for its aliases |
+| Arrow keys for a click in a prompt | 16,384; a click that needs more sends none |
 | Titles, working directories | 1024 bytes for a title (cut between two characters); 2047 bytes of body for OSC 7 |
 | Title stack | 10 entries |
 | Extra cursors | 4096 |

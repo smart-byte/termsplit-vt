@@ -16,6 +16,7 @@ export * from "./index";
 
 export { VtEngine, VtTerminal, VtTerminalGroup, KeyEncoder, WasmStateSource } from "./vt-engine";
 export type {
+  BufferPoint,
   WasmSource,
   VtClipboardRead,
   VtTerminalColors,

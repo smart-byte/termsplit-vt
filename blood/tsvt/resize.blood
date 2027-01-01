@@ -10,6 +10,8 @@ namespace tsvt
 priv struct Pin {
     row: u64
     x: u64
+    /// A point of the embedder. It must not change how the rows come out.
+    light: bool = false
 }
 
 priv const PIN_CURSOR: u64 = 0
@@ -26,25 +28,36 @@ priv const PIN_MOVED: u64 = 0x8000_0000_0000_0000
 /// gets a reply with the new size, also when only the size of a cell changed. A size of zero or above
 /// 65,535 changes nothing.
 pub fn Terminal.resize(mut t: Terminal, cols: u64, rows: u64) {
+    let none: [Point; 0] = []
+    t.resize_with_points(cols, rows, mut none)
+}
+
+/// Like `resize`, and moves `points` on the shown screen with the text that they are on, such as the ends of
+/// a selection or the first row that a view shows. One behind the text of its row stays as far behind it as the
+/// new width allows. Afterwards the row of a point whose text is not stored any more is below
+/// `Terminal.first_row`. Meant for a few hundred points at most.
+pub fn Terminal.resize_with_points(mut t: Terminal, cols: u64, rows: u64, mut points: [Point]) {
     if cols == 0 || rows == 0 || cols > 0xFFFF || rows > 0xFFFF { return }
     t.modes &= ~MODE_SYNC
-    if cols != t.cols || rows != t.rows { grid_resize(mut t, cols, rows) }
+    if cols != t.cols || rows != t.rows { grid_resize(mut t, cols, rows, mut points) }
     if t.modes & MODE_REPORT_SIZE != 0 { report_size_change(mut t) }
 }
 
-priv fn grid_resize(mut t: Terminal, cols: u64, rows: u64) {
+priv fn grid_resize(mut t: Terminal, cols: u64, rows: u64, mut points: [Point]) {
     t.epoch += 1
     t.resizes += 1
     let alternate = t.alternate
     let old_cols = t.cols
     let old_rows = t.rows
     if alternate { screens_swap(mut t) }
-    screen_resize(mut t, cols, rows, t.modes & MODE_WRAPAROUND != 0)
+    let of_primary = if alternate { 0 } else { points.len() }
+    screen_resize(mut t, cols, rows, t.modes & MODE_WRAPAROUND != 0, mut points[0..of_primary])
     if t.other.rows != 0 {
         screens_swap(mut t)
         t.cols = old_cols
         t.rows = old_rows
-        screen_resize(mut t, cols, rows, false)
+        let all = points.len()
+        screen_resize(mut t, cols, rows, false, mut points[of_primary..all])
         if !alternate { screens_swap(mut t) }
     }
     if cols != old_cols { t.tabs = std.buf.new<u64>() }
@@ -128,7 +141,7 @@ priv fn grid_row(g: Grid, y: u64) -> [u64] from { g } {
 
 /// Resizes the current screen.
 @overflow(wrap)
-priv fn screen_resize(mut t: Terminal, cols: u64, rows: u64, reflow: bool) {
+priv fn screen_resize(mut t: Terminal, cols: u64, rows: u64, reflow: bool, mut points: [Point]) {
     let top = t.screen.scrolled
     let pins = std.buf.filled<Pin>(PIN_GRAPHICS, Pin { row: PIN_NONE, x: 0 })
     pins.set(PIN_CURSOR, Pin { row: top + t.screen.y, x: t.screen.x })
@@ -144,6 +157,8 @@ priv fn screen_resize(mut t: Terminal, cols: u64, rows: u64, reflow: bool) {
             pins.push(Pin { row, x })
         }
     }
+    let of_points = pins.len()
+    for p in points { pins.push(Pin { row: std.num.min(p.row, PIN_MOVED - 1), x: std.num.min(p.x, t.cols - 1), light: true }) }
     let y = t.screen.y
     t.screen.history.hidden = history_place(t.screen.history, 0)
     let g = grid_take(mut t.screen)
@@ -160,6 +175,11 @@ priv fn screen_resize(mut t: Terminal, cols: u64, rows: u64, reflow: bool) {
         let limit = t.screen.history.row_limit
         t.screen.history.row_limit = std.num.max(limit, limit + g.rows)
         grid_resize_rows(mut t, mut g, rows, y, mut pins)
+        // Blank rows below the text can be gone. Their points stay below it.
+        for i in of_points..pins.len() {
+            let pin = pins.get(i)
+            if pin.row >= t.screen.scrolled + rows { pins.set(i, Pin { row: PIN_MOVED - 1, ..pin }) }
+        }
         let now = pins.get(PIN_CURSOR).row
         grid_reflow(mut t, mut g, cols, if now >= t.screen.scrolled { now - t.screen.scrolled } else { y }, mut pins)
         t.screen.history.row_limit = limit
@@ -168,9 +188,13 @@ priv fn screen_resize(mut t: Terminal, cols: u64, rows: u64, reflow: bool) {
     t.cols = cols
     t.rows = rows
 
-    for i in PIN_GRAPHICS..pins.len() {
+    for i in PIN_GRAPHICS..of_points {
         let pin = pins.get(i)
         kgfx_anchor_set(mut t.extras[0].graphics, i - PIN_GRAPHICS, pin.row, pin.x)
+    }
+    for i in 0..points.len() {
+        let pin = pins.get(of_points + i)
+        points[i] = Point { row: std.num.min(pin.row, t.screen.scrolled + rows - 1), x: std.num.min(pin.x, cols - 1) }
     }
     let cursor = pins.get(PIN_CURSOR)
     let visible = cursor.row >= t.screen.scrolled && cursor.row < t.screen.scrolled + rows
@@ -254,7 +278,7 @@ priv fn grid_cut(mut t: Terminal, mut g: Grid, cols: u64, mut pins: buf<Pin>) {
     let old = g.cols
     for i in 0..pins.len() {
         let pin = pins.get(i)
-        pins.set(i, Pin { row: pin.row, x: std.num.min(pin.x, cols - 1) })
+        pins.set(i, Pin { x: std.num.min(pin.x, cols - 1), ..pin })
     }
     let next = grid_new(cols, g.rows)
     next.clusters = std.mem.replace(mut g.clusters, std.buf.new<u32>())
@@ -333,7 +357,7 @@ priv fn grid_resize_rows(mut t: Terminal, mut g: Grid, rows: u64, y: u64, mut pi
 
 priv fn row_is_pinned(pins: buf<Pin>, row: u64) -> bool {
     for i in 0..pins.len() {
-        if pins.get(i).row == row { return true }
+        if pins.get(i).row == row && !pins.get(i).light { return true }
     }
     false
 }
@@ -398,6 +422,8 @@ priv struct Reflow {
     first: u64
     /// Smallest row number of a pin that was not reached yet.
     next_pin: u64
+    /// The pins on the source row that is written, if it has any.
+    here: buf<u64>
     /// Empty tables: the cells under construction already use those of the scrollback.
     adopted_styles: buf<Style>
     adopted_clusters: buf<u32>
@@ -437,7 +463,8 @@ priv fn grid_reflow(mut t: Terminal, mut g: Grid, cols: u64, y: u64, mut pins: b
         cols
         cells: std.buf.filled<u64>(cols, 0)
         first
-        next_pin: pins_next(pins, first)
+        next_pin: pins_next(pins, first, true)
+        here: std.buf.new<u64>()
         adopted_styles: std.buf.new<Style>()
         adopted_clusters: std.buf.new<u32>()
     }
@@ -462,7 +489,7 @@ priv fn grid_reflow(mut t: Terminal, mut g: Grid, cols: u64, y: u64, mut pins: b
             continue
         }
         if i < kept {
-            let done = reflow_line(mut r, old, i, kept, g.cols)
+            let done = reflow_line(mut r, old, i, kept, g.cols, mut pins)
             if done != 0 {
                 i += done
                 continue
@@ -482,7 +509,7 @@ priv fn grid_reflow(mut t: Terminal, mut g: Grid, cols: u64, y: u64, mut pins: b
     if r.open { reflow_next_row(mut r) }
     for i in 0..pins.len() {
         let pin = pins.get(i)
-        if pin.row != PIN_NONE { pins.set(i, Pin { row: pin.row & ~PIN_MOVED, x: pin.x }) }
+        if pin.row != PIN_NONE { pins.set(i, Pin { row: pin.row & ~PIN_MOVED, ..pin }) }
     }
 
     // Rows the cursor had below it stay below it, less those that new wraps above it need.
@@ -566,13 +593,16 @@ priv fn reflow_write_breaks(mut r: Reflow) {
 /// rows are stored that way and nothing has to follow them. Returns how many rows it has, or zero, with
 /// nothing done, for other lines.
 @overflow(wrap)
-priv fn reflow_line(mut r: Reflow, old: History, i: u64, kept: u64, cols: u64) -> u64 {
+priv fn reflow_line(mut r: Reflow, old: History, i: u64, kept: u64, cols: u64, mut pins: buf<Pin>) -> u64 {
     if r.breaks == 0 { return 0 }
     let left: u64 = 0
     let forms: u64 = 0
     let end = i
+    // The first row with a pin that can make it longer, which only `reflow_row` does.
+    let stop = PIN_NONE
     while true {
-        if end == kept || r.first + end == r.next_pin { return 0 }
+        if r.first + end == r.next_pin { stop = pins_next(pins, r.next_pin, false) }
+        if end == kept || r.first + end == stop { return 0 }
         let line = history_line(old, end)
         if line & (ROW_TEXT | ROW_RUNS) == 0 || line & ROW_PROMPT_MASK != 0 { return 0 }
         forms |= line
@@ -588,6 +618,17 @@ priv fn reflow_line(mut r: Reflow, old: History, i: u64, kept: u64, cols: u64) -
         left += used
     }
     reflow_write_breaks(mut r)
+    if r.next_pin < r.first + end {
+        for k in 0..pins.len() {
+            let pin = pins.get(k)
+            if pin.row < r.first + i || pin.row >= r.first + end { continue }
+            let at = (pin.row - r.first - i) * cols + pin.x
+            // Behind the text it stays in the last row.
+            let y = std.num.min(at, left - 1) / r.cols
+            pins.set(k, Pin { row: (r.first + r.done + y) | PIN_MOVED, x: std.num.min(at - y * r.cols, r.cols - 1), ..pin })
+        }
+        r.next_pin = pins_next(pins, r.first + end, true)
+    }
 
     // The source row, the next cell of it, and the run that holds that cell: its place and its end.
     let row = i
@@ -683,9 +724,12 @@ priv fn reflow_row(mut r: Reflow, line: u64, row: u64, cells: [u64], cols: u64, 
     let pinned = row == r.next_pin
     if pinned {
         let start: u64 = if r.breaks != 0 || r.pending_wrap { 0 } else { r.x }
-        for i in 1..pins.len() {
+        r.here.clear()
+        for i in 0..pins.len() { if pins.get(i).row == row { r.here.push(i) } }
+        for k in 0..r.here.len() {
+            let i = r.here.get(k)
             let pin = pins.get(i)
-            if pin.row != row { continue }
+            if i == PIN_CURSOR || pin.light { continue }
             if pin.x >= len {
                 pin.x = std.num.min(pin.x, r.cols - 1 - start)
                 pins.set(i, pin)
@@ -697,6 +741,7 @@ priv fn reflow_row(mut r: Reflow, line: u64, row: u64, cells: [u64], cols: u64, 
         if cursor.row == row { len = std.num.max(len, cursor.x + 1) }
     }
     if len == 0 {
+        if pinned { pins_wait(mut pins, row, mut r) }
         r.breaks += 1
         return
     }
@@ -717,7 +762,7 @@ priv fn reflow_row(mut r: Reflow, line: u64, row: u64, cells: [u64], cols: u64, 
         let count: u64 = 1
         if line & (ROW_WIDE | ROW_PLACEHOLDER) == 0 {
             count = std.num.min(len - x, r.cols - r.x)
-            if pinned { pins_move(mut pins, row, x, count, r.first + r.done, r.x) }
+            if pinned { pins_move(mut pins, r.here, row, x, count, r.first + r.done, r.x) }
             let stored: u64 = if x < cells.len() { std.num.min(count, cells.len() - x) } else { 0 }
             for i in 0..stored {
                 let cell = history_adopt(mut r.history, cluster_move(cells[x + i], clusters, mut r.history.page.clusters), styles)
@@ -735,14 +780,14 @@ priv fn reflow_row(mut r: Reflow, line: u64, row: u64, cells: [u64], cols: u64, 
                 r.pending_wrap = true
                 continue
             }
-            if pinned { pins_move(mut pins, row, x, 1, r.first + r.done, r.x) }
+            if pinned { pins_move(mut pins, r.here, row, x, 1, r.first + r.done, r.x) }
             if width == WIDTH_HEAD || (width == WIDTH_TAIL && r.cols == 1) {
                 x += 1
                 continue
             }
             if width == WIDTH_WIDE && r.cols == 1 {
                 // One column cannot hold a wide character; it becomes a blank.
-                if pinned { pins_move(mut pins, row, x + 1, 1, r.first + r.done, r.x) }
+                if pinned { pins_move(mut pins, r.here, row, x + 1, 1, r.first + r.done, r.x) }
                 r.pending_wrap = true
                 x += 2
                 continue
@@ -761,7 +806,26 @@ priv fn reflow_row(mut r: Reflow, line: u64, row: u64, cells: [u64], cols: u64, 
         }
     }
     if line & ROW_WRAP == 0 { r.breaks += 1 }
-    if pinned { r.next_pin = pins_next(pins, row + 1) }
+    if pinned {
+        // What is left is behind the text.
+        let end = if r.pending_wrap { r.x + 1 } else { r.x }
+        for k in 0..r.here.len() {
+            let pin = pins.get(r.here.get(k))
+            if pin.row == row { pins.set(r.here.get(k), Pin { row: (r.first + r.done) | PIN_MOVED, x: std.num.min(end + pin.x - len, r.cols - 1), ..pin }) }
+        }
+        r.next_pin = pins_next(pins, row + 1, true)
+    }
+}
+
+/// Moves the pins of a blank row, which is only written once text follows it.
+@overflow(wrap)
+priv fn pins_wait(mut pins: buf<Pin>, row: u64, mut r: Reflow) {
+    let to = r.first + r.done + r.breaks - (if r.open { 0 } else { 1 })
+    for i in 0..pins.len() {
+        let pin = pins.get(i)
+        if pin.row == row { pins.set(i, Pin { row: to | PIN_MOVED, x: std.num.min(pin.x, r.cols - 1), ..pin }) }
+    }
+    r.next_pin = pins_next(pins, row + 1, true)
 }
 
 /// Writes a source row that the shell is going to draw again as one blank row. It keeps its prompt
@@ -770,37 +834,32 @@ priv fn reflow_row(mut r: Reflow, line: u64, row: u64, cells: [u64], cols: u64, 
 priv fn reflow_blank_row(mut r: Reflow, line: u64, row: u64, mut pins: buf<Pin>) {
     if r.breaks == 0 && (r.x != 0 || r.pending_wrap) { r.breaks = 1 }
     let pinned = row == r.next_pin
-    if line & ROW_PROMPT_MASK != 0 || pinned {
+    if line & ROW_PROMPT_MASK != 0 || (pinned && row_is_pinned(pins, row)) {
         reflow_write_breaks(mut r)
         r.flags = (r.flags & ~ROW_PROMPT_MASK) | (line & ROW_PROMPT_MASK)
-        if pinned {
-            for i in 0..pins.len() {
-                let pin = pins.get(i)
-                if pin.row == row { pins.set(i, Pin { row: (r.first + r.done) | PIN_MOVED, x: std.num.min(pin.x, r.cols - 1) }) }
-            }
-            r.next_pin = pins_next(pins, row + 1)
-        }
     }
+    if pinned { pins_wait(mut pins, row, mut r) }
     r.breaks += 1
 }
 
-/// Moves the pins on cells `x..x + count` of source row `row` to `(to_x, to)` and following.
+/// Moves the pins on cells `x..x + count` of source row `row` to `(to_x, to)` and following. `here` are the
+/// pins of that row: there can be thousands on others.
 @overflow(wrap)
-priv fn pins_move(mut pins: buf<Pin>, row: u64, x: u64, count: u64, to: u64, to_x: u64) {
-    for i in 0..pins.len() {
-        let pin = pins.get(i)
+priv fn pins_move(mut pins: buf<Pin>, here: buf<u64>, row: u64, x: u64, count: u64, to: u64, to_x: u64) {
+    for k in 0..here.len() {
+        let pin = pins.get(here.get(k))
         if pin.row == row && pin.x >= x && pin.x - x < count {
-            pins.set(i, Pin { row: to | PIN_MOVED, x: to_x + pin.x - x })
+            pins.set(here.get(k), Pin { row: to | PIN_MOVED, x: to_x + pin.x - x, ..pin })
         }
     }
 }
 
-/// The smallest row from `from` on that has a pin.
-priv fn pins_next(pins: buf<Pin>, from: u64) -> u64 {
+/// The smallest row from `from` on that has a pin. One of the embedder counts only with `light`.
+priv fn pins_next(pins: buf<Pin>, from: u64, light: bool) -> u64 {
     let next = PIN_NONE
     for i in 0..pins.len() {
         let row = pins.get(i).row
-        if row & PIN_MOVED == 0 && row >= from && row < next { next = row }
+        if row & PIN_MOVED == 0 && row >= from && row < next && (light || !pins.get(i).light) { next = row }
     }
     next
 }

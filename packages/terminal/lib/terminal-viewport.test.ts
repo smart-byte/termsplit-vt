@@ -199,6 +199,35 @@ describe("viewport", () => {
     });
   });
 
+  test("a resize keeps the text at the top of a view that is scrolled back", async () => {
+    await open({ cols: 8, rows: 2, scrollback: 100 });
+    term.write(Array.from({ length: 20 }, (_, i) => `row${i}abc`).join("\r\n"));
+    const top = () => {
+      const vt = term.wasmTerm!;
+      const line = vt.getScrollbackLine(vt.getScrollbackLength() - term.getViewportY());
+      return line!
+        .map((cell) => String.fromCodePoint(cell.codepoint || 32))
+        .join("")
+        .trim();
+    };
+    term.scrollToLine(8);
+    expect(top()).toBe("row8abc");
+    term.resize(4, 2);
+    expect(top()).toBe("row8");
+    term.scrollLines(1);
+    expect(top()).toBe("abc");
+    term.resize(3, 4);
+    expect(top()).toBe("8ab");
+    term.resize(8, 2);
+    expect(top()).toBe("row8abc");
+    await nextFrame();
+    expect(top()).toBe("row8abc");
+
+    term.scrollToBottom();
+    term.resize(4, 2);
+    expect(term.getViewportY()).toBe(0);
+  });
+
   describe("between rows", () => {
     test("a size whose extra row exceeds the canvas limits is applied", async () => {
       await open({ cols: 4, rows: 2, pixelScroll: true });

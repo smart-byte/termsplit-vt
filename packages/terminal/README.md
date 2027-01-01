@@ -284,7 +284,8 @@ Colors and text styles, their own palette (OSC 4, 10, 11 and 12), hyperlinks
 bracketed paste, synchronized output, mouse reports, sizes in CSS pixels
 (`CSI 14 t`, `CSI 16 t` and mode 2048) and the Kitty keyboard protocol. When a
 shell marks its prompts (OSC 133), `jumpToPrompt(-1)` scrolls to the previous
-one. A picture in synchronized output (mode 2026) appears when it is complete,
+one, and a click in the command line moves the cursor there if the shell asks for it
+(`clickMovesCursor: false` turns that off). A picture in synchronized output (mode 2026) appears when it is complete,
 or after a second. A new size or font size paints at once, also while a program
 is between `CSI ? 2026 h` and `l`, so that picture can be unfinished.
 

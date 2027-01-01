@@ -23,6 +23,7 @@
 import { BufferNamespace } from "./buffer";
 import { EventEmitter } from "./event-emitter";
 import type {
+  BufferPoint,
   TerminalCell,
   VtEngine,
   VtTerminal,
@@ -576,6 +577,7 @@ export class Terminal implements ITerminalCore {
       allowTransparency: options.allowTransparency ?? false,
       convertEol: options.convertEol ?? false,
       disableStdin: options.disableStdin ?? false,
+      clickMovesCursor: options.clickMovesCursor ?? true,
       autoFocus: options.autoFocus ?? true,
       focusHighlight: options.focusHighlight ?? false,
       accessibilityLabel: options.accessibilityLabel ?? "Terminal input",
@@ -645,7 +647,8 @@ export class Terminal implements ITerminalCore {
 
     switch (key) {
       case "disableStdin":
-        // The input handler reads the option at every key.
+      case "clickMovesCursor":
+        // Read at every key and click.
         break;
 
       case "cursorBlink":
@@ -1179,6 +1182,12 @@ export class Terminal implements ITerminalCore {
         // hidden textarea the InputHandler mirrors for soft-keyboard diffing;
         // resync the mirror after each of its programmatic writes.
         () => this.inputHandler?.notifyExternalTextareaWrite(),
+        ({ col, absoluteRow }) => {
+          const vt = this.wasmTerm;
+          if (!vt || !this.options.clickMovesCursor || this.options.disableStdin) return;
+          const keys = vt.promptClick({ row: vt.getFirstRow() + absoluteRow, column: col });
+          if (keys) this.dataEmitter.fire(keys);
+        },
       );
 
       this.renderer.setSelectionManager(this.selectionManager);
@@ -1570,7 +1579,7 @@ export class Terminal implements ITerminalCore {
     // resize goes to the producer; there is no local VT. The engine can refuse the
     // size, so it comes before anything here changes.
     this.syncCellSize();
-    this.wasmTerm?.resize(cols, rows);
+    const report = this.wasmTerm ? this.resizeEngine(this.wasmTerm, cols, rows) : undefined;
     // It wrote the rows of the scrollback anew, and there can be fewer of them now.
     if (this.historyRows > 0) {
       this.historyRows = 1;
@@ -1589,10 +1598,43 @@ export class Terminal implements ITerminalCore {
 
     this.renderer!.resize(cols, rows);
 
+    report?.();
+    if (this.isDisposed) return;
     this.resizeEmitter.fire({ cols, rows });
     this.scheduleRender(true);
     // After the host heard of it, so that the PTY has the size that the program reads.
     this.processTerminalResponses();
+  }
+
+  /**
+   * Keeps the selection on its text, and the first row of a view that is scrolled back. Returns what tells
+   * the listeners of both, who can dispose the terminal.
+   */
+  private resizeEngine(vt: VtTerminal, cols: number, rows: number): () => void {
+    this.reconcileViewportForScrollback();
+    const part = this.viewportY % 1;
+    const top: BufferPoint = {
+      row: vt.getFirstRow() + vt.getScrollbackLength() - Math.floor(this.viewportY),
+      column: 0,
+    };
+    const points = this.viewportY > 0 ? [top] : [];
+    const resize = (ends: BufferPoint[]) => vt.resize(cols, rows, [...points, ...ends]);
+    let reportSelection = () => {};
+    if (this.selectionManager) reportSelection = this.selectionManager.resizeWith(resize);
+    else resize([]);
+    if (points.length === 0) return reportSelection;
+
+    const length = this.getScrollbackLength();
+    const offset = vt.getFirstRow() + length - top.row;
+    const next = offset > 0 ? Math.min(length, offset + part) : 0;
+    this.lastScrollbackLength = length;
+    if (next === this.viewportY) return reportSelection;
+    this.shiftViewportTarget(next, length);
+    this.viewportY = next;
+    return () => {
+      reportSelection();
+      if (!this.isDisposed) this.scrollEmitter.fire(next);
+    };
   }
 
   /**

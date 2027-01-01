@@ -96,15 +96,21 @@ pub fn tsvtb_compact_scrollback(handle: u64) -> bool {
     }
 }
 
-/// Changes the size. The caller checks that both dimensions are in range (`c/shim.c` does).
-/// False for an invalid handle.
+/// Changes the size and moves `points`, pairs of a row and a column, with their text. The caller checks that
+/// both dimensions are in range (`c/shim.c` does). False for an invalid handle.
 @export("tsvtb_resize")
-pub fn tsvtb_resize(handle: u64, cols: u64, rows: u64) -> bool {
+pub fn tsvtb_resize(handle: u64, cols: u64, rows: u64, mut points: [u64]) -> bool {
     match cterm_lease(handle) {
         .Some(pair) => {
             let (lease, b) = move pair
             let s = std.buf.slice_mut(mut b.cell, 0, 1)
-            s[0].t.resize(cols, rows)
+            let moved: Vec<tsvt.Point> = []
+            for i in 0..points.len() / 2 { moved.push(tsvt.Point { row: points[i * 2], x: points[i * 2 + 1] }) }
+            s[0].t.resize_with_points(cols, rows, mut moved[..])
+            for i in 0..moved.len() {
+                points[i * 2] = moved[i].row
+                points[i * 2 + 1] = moved[i].x
+            }
             cterm_give(move lease, move b)
             true
         }

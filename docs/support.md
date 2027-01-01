@@ -16,7 +16,7 @@ README](../packages/terminal/README.md#what-programs-can-use) has the details.
 | Clipboard | OSC 52 and the Kitty clipboard protocol (OSC 5522), as events that you allow or refuse |
 | Drag and drop | Drops into the terminal with the Kitty protocol (OSC 72), not drags out of it |
 | Hyperlinks | OSC 8 |
-| Shell marks | OSC 133: prompt, input and output, with selection of a command's output |
+| Shell marks | OSC 133: prompt, input and output, with selection of a command's output, jumps from prompt to prompt, and clicks that move the cursor of the shell |
 | Reports | DA1, DA2, DA3, DSR, DECRQSS, XTVERSION, in-band size reports (mode 2048), and XTGETTCAP, which stays silent for names that it does not know, as in Ghostty |
 | Rectangles | DECFRA, DECERA, DECSERA, DECCRA, DECCARA, DECRARA |
 | Programs | Status reports (OSC 7501) and, in Blood only, resume reports (OSC 7577), as events that you switch on |

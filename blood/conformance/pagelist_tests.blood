@@ -882,3 +882,43 @@ test "PageList: PageList resize (no reflow) more cols when a later row fails to 
     assert codepoints(t, active_at(t, 0, 1)).len() == 53
     assert codepoints(t, active_at(t, 1, 1)).len() == 65
 }
+
+/// Marks the rows `starts` as the first ones of a prompt and the rows `more` as continuations.
+fn prompt_rows(mut t: tsvt.Terminal, starts: [u64], more: [u64]) {
+    for y in starts { feed(mut t, "\x1b[${y + 1};1H\x1b]133;P\x07") }
+    for y in more { feed(mut t, "\x1b[${y + 1};1H\x1b]133;P;k=c\x07") }
+}
+
+test "PageList: PageList promptIterator left_up" {
+    let t = terminal_with(2, 20, 0)
+    prompt_rows(mut t, [3u64, 6], [7u64, 8, 12])
+    assert t.prompt_above(20) == .Some(12)
+    assert t.prompt_above(12) == .Some(6)
+    assert t.prompt_above(6) == .Some(3)
+    assert t.prompt_above(3) == .None
+}
+
+test "PageList: PageList promptIterator right_down" {
+    let t = terminal_with(2, 20, 0)
+    prompt_rows(mut t, [3u64, 6], [7u64, 8, 12])
+    assert t.prompt_below(0) == .Some(3)
+    assert t.prompt_below(3) == .Some(6)
+    assert t.prompt_below(6) == .Some(12)
+    assert t.prompt_below(12) == .None
+}
+
+test "Screen: jump back one prompt" {
+    let t = terminal_with(5, 6, 100)
+    prompt_rows(mut t, [1u64, 5], [])
+    t.resize(5, 3)
+    // The first row of the screen.
+    assert t.scrollback_rows() == 3
+    assert t.prompt_above(3) == .Some(1) && t.prompt_above(1) == .None
+    assert t.prompt_below(1) == .Some(5) && t.prompt_below(5) == .None
+}
+
+test "Screen: jump forward prompt skips multiline continuation" {
+    let t = terminal_with(5, 10, 100)
+    prompt_rows(mut t, [1u64, 6], [2u64, 3])
+    assert t.prompt_below(1) == .Some(6) && t.prompt_below(2) == .Some(6)
+}

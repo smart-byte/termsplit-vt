@@ -280,7 +280,7 @@ describe("VT WASM facade v4", () => {
   });
 
   test("reports its status and the Unicode version of its width tables", () => {
-    expect(facadeStatus()).toBe("tsvt-wasm-facade-v9");
+    expect(facadeStatus()).toBe("tsvt-wasm-facade-v10");
     expect(unicodeVersion()).toBe("18.0.0");
   });
 
@@ -578,6 +578,17 @@ describe("VT WASM limits", () => {
       expect(colors()[0]).toBe("0000ff on 222222");
       terminal.write("\x1b[?5l");
       expect(colors()[0]).toBe("222222 on 0000ff");
+    } finally {
+      terminal.free();
+    }
+  });
+
+  test("a click far back in a long input sends many keys, one too far back none", () => {
+    const terminal = engine.createTerminal(100, 4, { scrollbackLimit: 200 });
+    try {
+      terminal.write("\x1b]133;A;cl=line\x07\x1b]133;B\x07a\x1b[16384b");
+      expect(terminal.promptClick({ row: 0, column: 1 })).toBe("\x1b[D".repeat(16384));
+      expect(terminal.promptClick({ row: 0, column: 0 })).toBe("");
     } finally {
       terminal.free();
     }

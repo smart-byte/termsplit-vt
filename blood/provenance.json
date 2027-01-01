@@ -646,6 +646,7 @@
       "destination_path": "blood/tsvt/prompt.blood",
       "origin": "port",
       "ghostty_sources": [
+        "src/terminal/PageList.zig",
         "src/terminal/Screen.zig",
         "src/terminal/Terminal.zig",
         "src/terminal/stream.zig",
@@ -1450,6 +1451,17 @@
       "upstream_revisions": ["b2fa2931b6599f7e32a7c547b3f5520ac3333881"],
       "license": "MIT",
       "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-prompt",
+      "destination_path": "blood/tsvt/prompt_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/prompt.blood",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
       "transformation": "Tests of the file in tests_of."
     },
     {

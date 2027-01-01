@@ -129,9 +129,15 @@ export class WasmTerminal {
   readResponse(): Uint8Array;
   /**
    * Sets the size. Throws, with nothing changed, when the new width does not fit the scrollback
-   * budget.
+   * budget. `points`, at most 1,024 pairs of an absolute row and a column on the shown screen, move with
+   * their text; the row of one whose text is gone is below `firstRow()` afterwards.
    */
-  resize(columns: number, rows: number): void;
+  resize(columns: number, rows: number, points?: Float64Array): void;
+  /**
+   * What the program has to read for a click on a cell, so that the shell moves its cursor there; empty
+   * when the cursor is at no prompt whose shell asked for clicks (OSC 133). `row` is an absolute number.
+   */
+  promptClick(row: number, column: number): Uint8Array;
   /**
    * Sets the size of a cell in pixels, at most 65,535 each. Programs that ask get it, and one that
    * turned mode 2048 on hears of the change. Until the first call questions for sizes in pixels stay

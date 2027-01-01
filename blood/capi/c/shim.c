@@ -124,8 +124,15 @@ bool tsvt_compact_scrollback(tsvt_terminal terminal)
 
 bool tsvt_resize(tsvt_terminal terminal, uint64_t cols, uint64_t rows)
 {
+    return tsvt_resize_with_points(terminal, cols, rows, NULL, 0);
+}
+
+bool tsvt_resize_with_points(tsvt_terminal terminal, uint64_t cols, uint64_t rows, tsvt_point *points, size_t count)
+{
+    _Static_assert(sizeof(tsvt_point) == 2 * sizeof(uint64_t), "a point is a row and a column");
     if (cols == 0 || rows == 0 || cols > TSVT_MAX_SIDE || rows > TSVT_MAX_SIDE) return false;
-    return tsvtb_resize(terminal, cols, rows);
+    if ((!points && count != 0) || count > SIZE_MAX / sizeof *points) return false;
+    return tsvtb_resize(terminal, cols, rows, (uint64_t *)points, count * 2);
 }
 
 bool tsvt_set_cell_size(tsvt_terminal terminal, uint32_t width, uint32_t height)
@@ -249,6 +256,16 @@ size_t tsvt_scrollback_rows(tsvt_terminal terminal)
 uint64_t tsvt_first_row(tsvt_terminal terminal)
 {
     return tsvtb_first_row(terminal);
+}
+
+uint64_t tsvt_prompt_above(tsvt_terminal terminal, uint64_t row)
+{
+    return tsvtb_prompt_row(terminal, row, false);
+}
+
+uint64_t tsvt_prompt_below(tsvt_terminal terminal, uint64_t row)
+{
+    return tsvtb_prompt_row(terminal, row, true);
 }
 
 bool tsvt_cursor(tsvt_terminal terminal, uint32_t *column, uint32_t *row, uint32_t *flags)
@@ -513,6 +530,14 @@ size_t tsvt_mouse_encode(tsvt_terminal terminal, const tsvt_mouse_event *event, 
 size_t tsvt_focus_encode(tsvt_terminal terminal, bool gained, uint8_t *out, size_t capacity)
 {
     return tsvtb_focus_encode(terminal, gained, out, out ? capacity : 0);
+}
+
+size_t tsvt_prompt_click_encode(tsvt_terminal terminal, const tsvt_point *at, uint8_t *out, size_t capacity)
+{
+    if (!at) return TSVT_FAILED_COUNT;
+    size_t out_length = out ? capacity : 0;
+    if (ranges_overlap((const uint8_t *)at, sizeof *at, out, out_length)) return TSVT_FAILED_COUNT;
+    return tsvtb_prompt_click_encode(terminal, at->row, at->column, out, out_length);
 }
 
 size_t tsvt_paste_encode(tsvt_terminal terminal, const uint8_t *text, size_t length, uint8_t *out, size_t capacity)

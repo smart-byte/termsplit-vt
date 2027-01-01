@@ -308,6 +308,38 @@ pub fn tsvtb_focus_encode(handle: u64, gained: bool, mut out: [u8]) -> u64 {
     }
 }
 
+/// Writes what the program reads for a click on a cell of its prompt. Zero when nothing has to be sent.
+@export("tsvtb_prompt_click_encode")
+pub fn tsvtb_prompt_click_encode(handle: u64, row: u64, column: u64, mut out: [u8]) -> u64 {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let body = std.bytes.Bytes.new()
+            s[0].t.prompt_click_encode(tsvt.Point { row, x: column }, mut body)
+            let n = copy_out(body.view_of(), mut out)
+            cterm_give(move lease, move b)
+            n
+        }
+        .None => INVALID
+    }
+}
+
+/// The first row of the closest prompt above or below `row`, or `INVALID`.
+@export("tsvtb_prompt_row")
+pub fn tsvtb_prompt_row(handle: u64, row: u64, below: bool) -> u64 {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let found = if below { s[0].t.prompt_below(row) } else { s[0].t.prompt_above(row) }
+            cterm_give(move lease, move b)
+            found ?? INVALID
+        }
+        .None => INVALID
+    }
+}
+
 /// Prepares text to be pasted, with brackets when the program asked for them.
 @export("tsvtb_paste_encode")
 pub fn tsvtb_paste_encode(handle: u64, text: [u8], mut out: [u8]) -> u64 {

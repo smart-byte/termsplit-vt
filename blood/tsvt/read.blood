@@ -57,10 +57,10 @@ pub fn Terminal.cursor_at_prompt(t: Terminal) -> bool {
     !t.alternate && (t.screen.marks & CELL_SEMANTIC != 0 || line_at(t.screen, t.screen.y) & ROW_PROMPT_MASK != 0)
 }
 
-/// How the shell wants to hear of a click into its prompt, while `cursor_at_prompt` holds. `.Events` wants a
-/// left click as `CSI < 0 ; COLUMN ; ROW M`, counted from 1, also when no mouse mode is on: the rows are those
-/// of the screen (`.Absolute`) or begin with the first one of the prompt (`.Relative`). With `.Keys` the arrow
-/// keys bring the cursor there.
+/// How the shell wants to hear of a click into its prompt, while `cursor_at_prompt` holds.
+/// `prompt_click_encode` writes what it wants. `.Events` wants a left click as `CSI < 0 ; COLUMN ; ROW M`,
+/// counted from 1, also when no mouse mode is on: the rows are those of the screen (`.Absolute`) or begin with
+/// the first one of the prompt (`.Relative`). With `.Keys` the arrow keys bring the cursor there.
 pub fn Terminal.prompt_click(t: Terminal) -> PromptClick { t.screen.prompt_click }
 
 /// How to encode keys for the program: the modes it set, for `key_encode`. `option_as_alt` and

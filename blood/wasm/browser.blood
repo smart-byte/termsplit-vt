@@ -109,12 +109,20 @@ priv fn browser_set_cell_size(mut b: Browser, width: u32, height: u32) {
     b.t.host.cell_width = width.to_u64()
     b.t.host.cell_height = height.to_u64()
     let (cols, rows) = (b.t.cols(), b.t.rows())
-    browser_resize(mut b, cols, rows)
+    let none: [f64; 0] = []
+    browser_resize(mut b, cols, rows, mut none)
 }
 
-/// A program that turned mode 2048 on gets a reply with the size.
-priv fn browser_resize(mut b: Browser, cols: u64, rows: u64) {
-    b.t.resize(cols, rows)
+/// Moves `points`, pairs of a row and a column, with their text. A program that turned mode 2048 on gets
+/// a reply with the size.
+priv fn browser_resize(mut b: Browser, cols: u64, rows: u64, mut points: [f64]) {
+    let moved: Vec<tsvt.Point> = []
+    for i in 0..points.len() / 2 { moved.push(tsvt.Point { row: points[i * 2].to_u64(), x: points[i * 2 + 1].to_u64() }) }
+    b.t.resize_with_points(cols, rows, mut moved[..])
+    for i in 0..moved.len() {
+        points[i * 2] = moved[i].row.to_f64()
+        points[i * 2 + 1] = moved[i].x.to_f64()
+    }
     browser_drain(mut b)
 }
 

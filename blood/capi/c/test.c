@@ -496,6 +496,38 @@ static void test_resize_requests(void)
     CHECK(tsvt_free(t));
 }
 
+static void test_points_and_prompts(void)
+{
+    tsvt_terminal t = make(8, 3);
+    feed(t, "abcdefg\r\n\x1b]133;A;cl=line\x07> \x1b]133;B\x07xyz");
+    tsvt_point at[2] = {{0, 5}, {1, 4}};
+    CHECK(tsvt_resize_with_points(t, 4, 3, NULL, 1) == false);
+    CHECK(tsvt_resize_with_points(t, 0, 3, at, 2) == false);
+    CHECK(tsvt_resize_with_points(0, 4, 3, at, 2) == false);
+    CHECK(at[0].row == 0 && at[0].column == 5);
+    CHECK(tsvt_resize_with_points(t, 4, 3, at, 1));
+    CHECK(at[0].row == 1 && at[0].column == 1 && at[1].row == 1 && at[1].column == 4);
+
+    uint64_t last = tsvt_first_row(t) + tsvt_scrollback_rows(t) + 3;
+    uint64_t prompt = tsvt_prompt_above(t, last);
+    CHECK(prompt == 2 && tsvt_prompt_below(t, 0) == prompt && tsvt_prompt_above(t, prompt) == UINT64_MAX);
+    CHECK(tsvt_prompt_below(t, prompt) == UINT64_MAX && tsvt_prompt_above(0, last) == UINT64_MAX);
+    CHECK(tsvt_free(t));
+
+    t = make(8, 3);
+    uint8_t out[16];
+    feed(t, "\x1b]133;A;cl=line\x07> \x1b]133;B\x07xyz");
+    tsvt_point click = {0, 3};
+    CHECK(tsvt_prompt_click_encode(t, &click, NULL, 0) == 6);
+    CHECK(tsvt_prompt_click_encode(t, &click, out, sizeof out) == 6 && memcmp(out, "\x1b[D\x1b[D", 6) == 0);
+    memset(out, 7, sizeof out);
+    CHECK(tsvt_prompt_click_encode(t, &click, out, 5) == 6 && out[0] == 7);
+    CHECK(tsvt_prompt_click_encode(t, NULL, out, sizeof out) == SIZE_MAX);
+    CHECK(tsvt_prompt_click_encode(0, &click, out, sizeof out) == SIZE_MAX);
+    CHECK(tsvt_prompt_click_encode(t, &click, (uint8_t *)&click, sizeof click) == SIZE_MAX);
+    CHECK(tsvt_free(t));
+}
+
 static void test_resize_and_cell_size(void)
 {
     tsvt_terminal t = make(10, 3);
@@ -1904,6 +1936,7 @@ int main(void)
     test_clipboard();
     test_color_scheme_and_visibility();
     test_modes_links_and_colors();
+    test_points_and_prompts();
     test_resize_and_cell_size();
     test_resize_requests();
     test_reset_and_clear_scrollback();

@@ -90,3 +90,111 @@ pub enum PromptClick {
     Keys(PromptClickKeys)
     Events(PromptClickEvents)
 }
+
+/// The first row of the closest prompt that begins above `row`, for a view that jumps to it. Rows are
+/// absolute numbers, and `row` may be any of the stored ones or the one after the last.
+@overflow(wrap)
+pub fn Terminal.prompt_above(t: Terminal, row: u64) -> Option<u64> {
+    let oldest = t.first_row()
+    if row <= oldest || row > t.screen.scrolled + t.rows { return .None }
+    let found = prompt_first_row(t, row - 1, oldest)
+    if found == PIN_NONE { .None } else { .Some(found) }
+}
+
+/// The first row of the closest prompt that begins below `row`.
+@overflow(wrap)
+pub fn Terminal.prompt_below(t: Terminal, row: u64) -> Option<u64> {
+    let oldest = t.first_row()
+    for at in std.num.max(row.saturating_add(1), oldest)..t.screen.scrolled + t.rows {
+        let line = row_header(t, at)
+        // The rows of a prompt that lost its first one begin with a continuation.
+        if line & ROW_PROMPT != 0 || (line & ROW_PROMPT_CONT != 0 && (at == oldest || row_header(t, at - 1) & ROW_PROMPT_MASK == 0)) { return .Some(at) }
+    }
+    .None
+}
+
+/// Writes what the program has to read for a left click on `at`, so that the shell moves its cursor there:
+/// arrow keys or a mouse event, as the shell asked (see `prompt_click`). Writes nothing unless the cursor is at
+/// a prompt whose shell wants clicks, and for a click above that prompt. Call it when the button is released
+/// without a selection and no mouse mode is on.
+@overflow(wrap)
+pub fn Terminal.prompt_click_encode(t: Terminal, at: Point, mut out: std.bytes.Bytes) {
+    let bottom = t.screen.scrolled + t.rows
+    if t.screen.prompt_click is .Off || !t.cursor_at_prompt() || at.row >= bottom || at.x >= t.cols { return }
+    let row = t.screen.scrolled + t.screen.y
+    let prompt = prompt_first_row(t, row, t.first_row())
+    if prompt == PIN_NONE { prompt = row }
+    if at.row < prompt { return }
+    match t.screen.prompt_click {
+        .Off => return
+        .Events(rows) => {
+            // The absolute form has no number for a row above the screen.
+            if rows is .Absolute && at.row < t.screen.scrolled { return }
+            let first = if rows is .Absolute { t.screen.scrolled } else { prompt }
+            out.push_str("\x1b[<0;${at.x + 1};${at.row - first + 1}M")
+        }
+        .Keys(_) => {
+            let (key, count) = prompt_click_keys(t, at)
+            if count > PROMPT_KEYS_LIMIT { return }
+            for _ in 0..count {
+                out.push_str(if t.modes & MODE_CURSOR_KEYS != 0 { "\x1bO" } else { "\x1b[" })
+                out.push_byte(key)
+            }
+        }
+    }
+}
+
+/// A click that needs more arrow keys sends none.
+priv const PROMPT_KEYS_LIMIT: u64 = 0x4000
+
+/// The arrow key that leads from the cursor to `click`, and how often. One press moves over one character of
+/// the input; what the shell wrote around it is no part of that. Only rows that wrapped into each other are
+/// one line for the shell.
+@overflow(wrap)
+priv fn prompt_click_keys(t: Terminal, at_cell: Point) -> (u8, u64) {
+    let click = at_cell
+    let cursor = Point { row: t.screen.scrolled + t.screen.y, x: t.screen.x }
+    let row = Row.new()
+    let first = t.first_row()
+    // While a wrap is pending, the cursor is behind the character that it is on.
+    let (on_input, behind) = (false, if t.screen.pending_wrap { 1u64 } else { 0 })
+    if t.read_row(cursor.row - first, mut row) { on_input = sel_semantic(row, cursor.x) == SEMANTIC_INPUT }
+    if !on_input && t.screen.marks & CELL_SEMANTIC != SEMANTIC_INPUT { return ('C', 0) }
+    // A click on the second half of a wide character, or on the placeholder before one that wrapped, means
+    // that character.
+    if t.read_row(click.row - first, mut row) && click.x < row.used {
+        match row.cells.get(click.x) & CELL_WIDTH {
+            WIDTH_TAIL => click.x -= 1
+            WIDTH_HEAD => if click.row + 1 < t.screen.scrolled + t.rows { click = Point { row: click.row + 1, x: 0 } }
+            _ => {}
+        }
+    }
+    let count: u64 = 0
+    let right = click.row > cursor.row || (click.row == cursor.row && click.x > cursor.x)
+    let at = cursor.row
+    while count <= PROMPT_KEYS_LIMIT {
+        let _ = t.read_row(at - first, mut row)
+        let from = if right && at == cursor.row { cursor.x + 1 } else if !right && at == click.row { click.x } else { 0 }
+        let to = if right && at == click.row { click.x + 1 } else if !right && at == cursor.row { cursor.x + behind } else { row.used }
+        for x in from..std.num.min(to, row.used) {
+            if sel_semantic(row, x) == SEMANTIC_INPUT && row.cells.get(x) & CELL_WIDTH < WIDTH_TAIL { count += 1 }
+        }
+        if right {
+            if at != click.row && row.flags & ROW_WRAP != 0 && row_header(t, at + 1) & ROW_PROMPT_CONT != 0 {
+                at += 1
+                continue
+            }
+            // A click beside the input means the next character of it, or the place behind the last one,
+            // where the cursor can be already.
+            let hit = at == click.row && sel_semantic(row, click.x) == SEMANTIC_INPUT
+            if !hit && on_input && behind == 0 { count += 1 }
+            // Behind the character under it, the cursor is before the next one already.
+            if hit && behind != 0 && count != 0 { count -= 1 }
+            break
+        } else {
+            if at == click.row || row.flags & ROW_CONTINUED == 0 { break }
+            at -= 1
+        }
+    }
+    (if right { 'C' } else { 'D' }, count)
+}

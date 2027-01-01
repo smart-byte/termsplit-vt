@@ -25,6 +25,7 @@ const MAX_WRITE_BYTES = 8 * 1024 * 1024;
 const WRITE_CHUNK_BYTES = 4096;
 const SCRATCH_KEEP_BYTES = 16 * 1024 * 1024;
 const MAX_U32 = 0xffffffff;
+const MAX_POINT_VALUES = 2048;
 const MAX_GROUP_CELLS = 4 * 1024 * 1024;
 const MAX_GROUP_TERMINALS = 16_384;
 /** What a new terminal of one cell takes. */
@@ -351,12 +352,34 @@ export class WasmTerminal {
     } while (at < input.length);
   }
 
-  resize(columns, rows) {
+  resize(columns, rows, points = new Float64Array(0)) {
     checkDimensions(columns, rows);
+    if (
+      !(points instanceof Float64Array) ||
+      points.length % 2 !== 0 ||
+      points.length > MAX_POINT_VALUES
+    ) {
+      throw new TypeError("points must be a Float64Array with pairs of a row and a column");
+    }
+    for (const value of points) integer(value, 0, Number.MAX_SAFE_INTEGER, "point");
     const index = this.#live();
     checkMemory();
+    const address = put(new Uint8Array(points.buffer, points.byteOffset, points.byteLength));
     this.#charge(columns);
-    wasm.tsvt_resize(low, high, index, columns, rows);
+    wasm.tsvt_resize(low, high, index, columns, rows, address, points.length);
+    points.set(new Float64Array(wasm.memory.buffer, address, points.length));
+  }
+
+  promptClick(row, column) {
+    const index = this.#live();
+    integer(row, 0, Number.MAX_SAFE_INTEGER, "row");
+    integer(column, 0, MAX_U32, "column");
+    checkMemory();
+    const keys = (size) =>
+      wasm.tsvt_prompt_click(low, high, index, row, column, reserve(size), scratchBytes) >>> 0;
+    let length = keys(4096);
+    if (length > scratchBytes) length = keys(length);
+    return memory().slice(scratch, scratch + length);
   }
 
   setCellSize(width, height) {
@@ -1129,7 +1152,7 @@ export function moduleMemory() {
 }
 
 export function facadeStatus() {
-  return "tsvt-wasm-facade-v9";
+  return "tsvt-wasm-facade-v10";
 }
 
 /** The Unicode version of the width and grapheme tables. */

@@ -24,7 +24,8 @@ test "a write answers the bytes it used, and an invalid handle INVALID" {
 test "size packs the columns in the low half and the rows in the high half" {
     let h = tsvtb_new(ft_config(7, 3)[0..8])
     assert tsvtb_size(h) == (3u64 << 32) | 7u64
-    assert tsvtb_resize(h, 9, 4)
+    let none: [u64; 0] = []
+    assert tsvtb_resize(h, 9, 4, mut none)
     assert tsvtb_size(h) == (4u64 << 32) | 9u64
     assert tsvtb_free(h)
 }

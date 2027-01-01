@@ -297,7 +297,7 @@ test "packing only what changed gives the same as packing everything" {
             browser_write(mut b, std.bytes.of_str(words[(seed >> 20) % words.len()]))
         }
         seed = test_next(seed)
-        if (seed >> 20) % 16 == 0 { browser_resize(mut b, 5 + (seed >> 30) % 20, 2 + (seed >> 40) % 10) }
+        if (seed >> 20) % 16 == 0 { test_resize(mut b, 5 + (seed >> 30) % 20, 2 + (seed >> 40) % 10) }
         canvas_clear(mut c)
         for _ in 0..(seed >> 24) % 3 {
             seed = test_next(seed)

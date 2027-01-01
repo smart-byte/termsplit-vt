@@ -54,7 +54,7 @@ export {
   type RenderStateCursor,
 };
 
-const EXPECTED_FACADE_STATUS = "tsvt-wasm-facade-v9";
+const EXPECTED_FACADE_STATUS = "tsvt-wasm-facade-v10";
 /** Words of a placement, see `imagePlacements()` of the generated module. */
 const IMAGE_PLACEMENT_WORDS = 14;
 const EXPECTED_CELL_ABI_VERSION = 1;
@@ -62,6 +62,12 @@ const EXPECTED_CELL_BYTES = 24;
 const CELL_WORDS = EXPECTED_CELL_BYTES / 4;
 const MAX_KEY_EVENT_UTF8_BYTES = 4_096;
 const DEFAULT_COLOR = 0xffffffff;
+/** A cell of the scrollback or the screen. Rows have absolute numbers, as from `getFirstRow()`. */
+export interface BufferPoint {
+  row: number;
+  column: number;
+}
+
 /** Largest input that one call of the module takes; `write` splits longer input. */
 const WASM_WRITE_BYTES = 8 * 1024 * 1024;
 
@@ -405,15 +411,32 @@ export class VtTerminal {
     }
   }
 
-  /** Changes the grid size. Does nothing when the size is unchanged. */
-  resize(cols: number, rows: number): void {
+  /**
+   * Changes the grid size. Does nothing when the size is unchanged. `points` on the shown screen, at most
+   * 1,024 of them, move with their text; afterwards the row of one whose text is gone is below
+   * `getFirstRow()`.
+   */
+  resize(cols: number, rows: number, points: BufferPoint[] = []): void {
     const terminal = this.assertAlive("resize");
     validateGridDimensions(cols, rows, "VtTerminal.resize");
     if (cols === this._cols && rows === this._rows) return;
     this.invalidate();
-    terminal.resize(cols, rows);
+    const moved = Float64Array.from(points.flatMap(({ row, column }) => [row, column]));
+    terminal.resize(cols, rows, moved);
+    points.forEach((point, i) => {
+      point.row = moved[i * 2];
+      point.column = moved[i * 2 + 1];
+    });
     this._cols = cols;
     this._rows = rows;
+  }
+
+  /**
+   * What the program has to read for a click on the cell, so that its shell moves the cursor there: arrow
+   * keys or a mouse event, as the shell asked (OSC 133). Empty when there is nothing to send.
+   */
+  promptClick({ row, column }: BufferPoint): string {
+    return new TextDecoder().decode(this.assertAlive("promptClick").promptClick(row, column));
   }
 
   /**

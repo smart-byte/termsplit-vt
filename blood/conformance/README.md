@@ -14,7 +14,7 @@ blood lint conformance
 blood test conformance --all-reaching
 ```
 
-The full run of 2,109 tests passes. `blood test` skips tests that passed before and did not change; with
+The full run of 2,133 tests passes. `blood test` skips tests that passed before and did not change; with
 `BLOOD_NO_VERDICT_CACHE=1` it runs them all again.
 
 `coverage.tsv` lists every Ghostty test with its state, its reason and the name of the Blood test. The check
@@ -65,9 +65,9 @@ one named by an identifier (`test isSafe {`) keeps the identifier. An unnamed bl
 | `input/mouse.zig` | 0 | 0 | 1 | 0 | 1 |
 | `input/mouse_encode.zig` | 24 | 0 | 0 | 0 | 24 |
 | `input/paste.zig` | 10 | 0 | 4 | 3 | 17 |
-| `terminal/PageList.zig` | 55 | 5 | 192 | 73 | 325 |
+| `terminal/PageList.zig` | 59 | 5 | 192 | 69 | 325 |
 | `terminal/Parser.zig` | 0 | 0 | 26 | 0 | 26 |
-| `terminal/Screen.zig` | 129 | 7 | 58 | 44 | 238 |
+| `terminal/Screen.zig` | 149 | 7 | 58 | 24 | 238 |
 | `terminal/ScreenSet.zig` | 0 | 0 | 2 | 0 | 2 |
 | `terminal/Selection.zig` | 18 | 0 | 1 | 1 | 20 |
 | `terminal/SelectionGesture.zig` | 28 | 0 | 5 | 4 | 37 |
@@ -224,7 +224,7 @@ one named by an identifier (`test isSafe {`) keeps the identifier. An unnamed bl
 | `terminal/tmux/viewer.zig` | 0 | 0 | 0 | 19 | 19 |
 | `terminal/x11_color.zig` | 0 | 0 | 1 | 1 | 2 |
 | `terminal/xt_checksum.zig` | 0 | 0 | 3 | 9 | 12 |
-| **sum** | **1543** | **93** | **1238** | **1144** | **4018** |
+| **sum** | **1567** | **93** | **1238** | **1120** | **4018** |
 
 ## What this does not prove
 

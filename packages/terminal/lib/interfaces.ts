@@ -86,6 +86,11 @@ export interface ITerminalCommonOptions {
   convertEol?: boolean;
   /** Ignore keyboard and paste input. Default: false. */
   disableStdin?: boolean;
+  /**
+   * A click in the command line of a shell moves its cursor there, when the shell asks for it (OSC 133).
+   * Needs the focus, and no modifier key. Not used with streamed frames. Default: true.
+   */
+  clickMovesCursor?: boolean;
   /** Focus the terminal on open. Default: true. */
   autoFocus?: boolean;
   /**

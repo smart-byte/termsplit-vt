@@ -1537,3 +1537,156 @@ test "Screen: scrollClear cursor page pruned keeps per-page hyperlink id" {
     feed(mut t, "y")
     assert style_at(t, active_at(t, 0, 0)).link != 0
 }
+
+/// How many presses of the left and of the right arrow key a click on a cell of the screen takes.
+fn screen_click(t: tsvt.Terminal, x: u64, y: u64) -> (u64, u64) {
+    let out = std.bytes.Bytes.new()
+    t.prompt_click_encode(active_at(t, x, y), mut out)
+    let (left, right): (u64, u64) = (0, 0)
+    for b in out.view_of() {
+        if b == 'D' { left += 1 }
+        if b == 'C' { right += 1 }
+    }
+    assert out.len() == (left + right) * 3
+    (left, right)
+}
+
+test "Screen: promptClickMove line right basic" {
+    let t = terminal_with(20, 5, 0)
+    print(mut t, "\x1b]133;A;cl=line\x07> \x1b]133;B\x07hello")
+    feed(mut t, "\x1b[1;3H")
+    assert screen_click(t, 4, 0) == (0, 2)
+}
+
+test "Screen: promptClickMove line right cursor not on input" {
+    let t = terminal_with(20, 5, 0)
+    print(mut t, "\x1b]133;A;cl=line\x07> \x1b]133;B\x07hello\x1b]133;C\x07")
+    feed(mut t, "\x1b[1;1H")
+    assert screen_click(t, 4, 0) == (0, 0)
+}
+
+test "Screen: promptClickMove line right click on same position" {
+    let t = terminal_with(20, 5, 0)
+    print(mut t, "\x1b]133;A;cl=line\x07> \x1b]133;B\x07hello")
+    feed(mut t, "\x1b[1;5H")
+    assert screen_click(t, 4, 0) == (0, 0)
+}
+
+test "Screen: promptClickMove line right skips non-input cells" {
+    let t = terminal_with(20, 5, 0)
+    print(mut t, "\x1b]133;A;cl=line\x07> \x1b]133;B\x07h\x1b]133;C\x07X\x1b]133;B\x07llo")
+    feed(mut t, "\x1b[1;3H")
+    assert screen_click(t, 5, 0) == (0, 2)
+}
+
+test "Screen: promptClickMove line right soft-wrapped line" {
+    let t = terminal_with(10, 5, 0)
+    print(mut t, "\x1b]133;A;cl=line\x07> \x1b]133;B\x07abcdefghij")
+    feed(mut t, "\x1b[1;3H")
+    assert screen_click(t, 1, 1) == (0, 9)
+}
+
+test "Screen: promptClickMove disabled when click is none" {
+    let t = terminal_with(20, 5, 0)
+    print(mut t, "\x1b]133;A\x07> \x1b]133;B\x07hello")
+    feed(mut t, "\x1b[1;3H")
+    assert screen_click(t, 4, 0) == (0, 0)
+}
+
+test "Screen: promptClickMove line right stops at hard wrap" {
+    let t = terminal_with(20, 5, 0)
+    print(mut t, "\x1b]133;A;cl=line\x07> \x1b]133;B\x07hello\nworld")
+    feed(mut t, "\x1b[1;3H")
+    assert screen_click(t, 0, 1) == (0, 5)
+}
+
+test "Screen: promptClickMove line right stops at non-continuation row" {
+    let t = terminal_with(20, 5, 0)
+    print(mut t, "\x1b]133;A;cl=line\x07> \x1b]133;B\x07hello\n\x1b]133;P;k=c\x07\x1b]133;B\x07world\n\x1b]133;P\x07> \x1b]133;B\x07again")
+    feed(mut t, "\x1b[2;1H")
+    assert screen_click(t, 2, 2) == (0, 5)
+}
+
+test "Screen: promptClickMove line left basic" {
+    let t = terminal_with(20, 5, 0)
+    print(mut t, "\x1b]133;A;cl=line\x07> \x1b]133;B\x07hello")
+    feed(mut t, "\x1b[1;7H")
+    assert screen_click(t, 2, 0) == (4, 0)
+}
+
+test "Screen: promptClickMove line left over wide character" {
+    let t = terminal_with(20, 5, 0)
+    print(mut t, "\x1b]133;A;cl=line\x07> \x1b]133;B\x07a漢b")
+    assert screen_click(t, 2, 0) == (3, 0)
+    for x in [3u64, 4] { assert screen_click(t, x, 0) == (2, 0) }
+}
+
+test "Screen: promptClickMove line right over wide character" {
+    let t = terminal_with(20, 5, 0)
+    print(mut t, "\x1b]133;A;cl=line\x07> \x1b]133;B\x07a漢b")
+    feed(mut t, "\x1b[1;3H")
+    assert screen_click(t, 5, 0) == (0, 2)
+    for x in [3u64, 4] { assert screen_click(t, x, 0) == (0, 1) }
+}
+
+test "Screen: promptClickMove line over wide character wrapped by a spacer" {
+    let t = terminal_with(6, 5, 0)
+    print(mut t, "\x1b]133;A;cl=line\x07> \x1b]133;B\x07abc漢d")
+    assert screen_click(t, 2, 0) == (5, 0)
+    feed(mut t, "\x1b[1;3H")
+    assert screen_click(t, 5, 0) == (0, 3)
+}
+
+test "Screen: promptClickMove line left skips non-input cells" {
+    let t = terminal_with(20, 5, 0)
+    print(mut t, "\x1b]133;A;cl=line\x07> \x1b]133;B\x07h\x1b]133;C\x07X\x1b]133;B\x07llo")
+    feed(mut t, "\x1b[1;7H")
+    assert screen_click(t, 2, 0) == (3, 0)
+}
+
+test "Screen: promptClickMove line left soft-wrapped line" {
+    let t = terminal_with(10, 5, 0)
+    print(mut t, "\x1b]133;A;cl=line\x07> \x1b]133;B\x07abcdefghij")
+    feed(mut t, "\x1b[2;2H")
+    assert screen_click(t, 2, 0) == (9, 0)
+}
+
+test "Screen: promptClickMove line left stops at hard wrap" {
+    let t = terminal_with(20, 5, 0)
+    print(mut t, "\x1b]133;A;cl=line\x07> \x1b]133;B\x07hello\nworld")
+    feed(mut t, "\x1b[2;5H")
+    assert screen_click(t, 2, 0) == (4, 0)
+}
+
+test "Screen: promptClickMove click right of input same line" {
+    let t = terminal_with(20, 5, 0)
+    print(mut t, "\x1b]133;A;cl=line\x07> \x1b]133;B\x07hello")
+    feed(mut t, "\x1b[1;3H")
+    assert screen_click(t, 15, 0) == (0, 5)
+}
+
+test "Screen: promptClickMove click right of input cursor at end" {
+    let t = terminal_with(20, 5, 0)
+    print(mut t, "\x1b]133;A;cl=line\x07> \x1b]133;B\x07hello")
+    assert screen_click(t, 15, 0) == (0, 0)
+}
+
+test "Screen: promptClickMove click right of input on lower line" {
+    let t = terminal_with(20, 5, 0)
+    print(mut t, "\x1b]133;A;cl=line\x07> \x1b]133;B\x07hello")
+    feed(mut t, "\x1b[1;3H")
+    assert screen_click(t, 5, 1) == (0, 5)
+}
+
+test "Screen: promptClickMove click right of input cursor at end lower line" {
+    let t = terminal_with(20, 5, 0)
+    print(mut t, "\x1b]133;A;cl=line\x07> \x1b]133;B\x07hello")
+    assert screen_click(t, 5, 1) == (0, 0)
+}
+
+test "Screen: promptClickMove click right of input cursor on last char" {
+    let t = terminal_with(20, 5, 0)
+    print(mut t, "\x1b]133;A;cl=line\x07> \x1b]133;B\x07hello")
+    feed(mut t, "\x1b[1;7H")
+    assert screen_click(t, 15, 0) == (0, 1)
+}

@@ -1110,9 +1110,83 @@ describe("the text of a selection over soft-wrapped rows", () => {
   });
 });
 
+describe("a click in the prompt", () => {
+  const PROMPT = "\x1b]133;A;cl=line\x07> \x1b]133;B\x07hello";
+
+  async function open(options: Record<string, unknown> = {}, output = PROMPT) {
+    const host = document.body.appendChild(document.createElement("div"));
+    const term = await createIsolatedTerminal({ cols: 20, rows: 3, ...options });
+    term.open(host);
+    term.write(output);
+    term.focus();
+    const sent: string[] = [];
+    term.onData((data) => sent.push(data));
+    const canvas = host.querySelector("canvas")!;
+    const at = (type: string, col: number, init?: MouseEventInit) =>
+      canvas.dispatchEvent(canvasMouseEvent(type, (col + 0.5) * term.renderer!.charWidth, 1, init));
+    const click = (col: number, init?: MouseEventInit) => {
+      at("mousedown", col, init);
+      at("mouseup", col, init);
+    };
+    return { term, sent, at, click, [Symbol.dispose]: () => (term.dispose(), host.remove()) };
+  }
+
+  test("moves the cursor of the shell", async () => {
+    using t = await open();
+    t.click(5);
+    expect(t.sent).toEqual(["\x1b[D\x1b[D"]);
+  });
+
+  test("can be turned off", async () => {
+    using t = await open({ clickMovesCursor: false });
+    t.click(5);
+    t.term.options.clickMovesCursor = true;
+    t.term.options.disableStdin = true;
+    t.click(5);
+    expect(t.sent).toEqual([]);
+    t.term.options.disableStdin = false;
+    t.click(5);
+    expect(t.sent).toHaveLength(1);
+  });
+
+  test("does nothing else than what it is for", async () => {
+    using t = await open();
+    // A drag selects, and the next click only takes the selection away.
+    t.at("mousedown", 3);
+    t.at("mousemove", 5);
+    t.at("mouseup", 5);
+    expect(t.term.getSelection()).toBe("ell");
+    t.click(5);
+    expect(t.term.hasSelection()).toBe(false);
+
+    // A drag that ends where it began selects nothing, but it is no click.
+    t.at("mousedown", 3);
+    t.at("mousemove", 5);
+    t.at("mousemove", 3);
+    t.at("mouseup", 3);
+
+    for (const init of [{ metaKey: true }, { shiftKey: true }, { button: 2 }, { detail: 2 }]) {
+      t.click(5, init);
+    }
+
+    // The first click into a terminal without the focus gives it the focus.
+    t.term.textarea!.blur();
+    t.click(5);
+    expect(t.sent).toEqual([]);
+    t.click(5);
+    expect(t.sent).toHaveLength(1);
+  });
+
+  test("sends nothing without a shell that asks for it", async () => {
+    using t = await open({}, "> hello");
+    t.click(5);
+    expect(t.sent).toEqual([]);
+  });
+});
+
 describe("a selection follows its text", () => {
-  async function open(scrollback: number, output: string) {
-    const term = await createIsolatedTerminal({ cols: 10, rows: 2, scrollback });
+  async function open(scrollback: number, output: string, cols = 10, rows = 2) {
+    const term = await createIsolatedTerminal({ cols, rows, scrollback });
     term.open(document.createElement("div"));
     term.write(output);
     return term;
@@ -1160,19 +1234,69 @@ describe("a selection follows its text", () => {
     }
   });
 
-  test("another screen or another width clears it, another height doesn't", async () => {
-    const term = await open(10, lines(0, 5));
-    term.select(0, 1, 5);
-    term.resize(10, 3);
-    expect(term.getSelection()).toBe("line1");
+  test("another screen clears it, another size doesn't", async () => {
+    const term = await open(100, lines(0, 5));
+    const changed = vi.fn();
+    term.select(1, 1, 3);
+    term.onSelectionChange(changed);
+    for (const [cols, rows] of [
+      [10, 3],
+      [3, 3],
+      [2, 1],
+      [10, 2],
+    ] as const) {
+      term.resize(cols, rows);
+      expect(term.getSelection()).toBe("ine");
+    }
+    expect(term.getSelectionPosition()).toEqual({ start: { x: 1, y: 1 }, end: { x: 3, y: 1 } });
+    expect(changed).not.toHaveBeenCalled();
+
     term.write("\x1b[?1049h");
     expect(term.hasSelection()).toBe(false);
+    term.dispose();
+  });
 
-    term.write("\x1b[?1049l");
-    term.select(0, 1, 5);
-    term.resize(4, 3);
+  test("when a resize drops rows, until its own are gone", async () => {
+    const term = await open(3, lines(0, 5));
+    term.select(0, 1, 15);
+    const changed = vi.fn();
+    term.onSelectionChange(changed);
+    term.resize(3, 2);
+    // The oldest of the five rows that are left is the second half of line2.
+    expect(term.getSelection()).toBe("e2");
+    expect(changed).toHaveBeenCalledOnce();
+
+    term.select(0, 0, 2);
+    term.resize(1, 2);
     expect(term.hasSelection()).toBe(false);
     term.dispose();
+  });
+
+  test("of everything stays one when the terminal gets smaller both ways", async () => {
+    const term = await open(100, "11111111\r\n22222222\r\n33333333\r\n44444444", 8, 6);
+    term.selectAll();
+    term.resize(4, 2);
+    expect(term.getSelection().replaceAll("\n", "").trimEnd()).toBe(
+      "11111111222222223333333344444444",
+    );
+    term.dispose();
+  });
+
+  test("is on its text and the terminal has its size when a resize tells of it", async () => {
+    for (const event of ["selection", "scroll"] as const) {
+      const term = await open(event === "selection" ? 3 : 100, lines(0, 5));
+      term.select(0, 1, 15);
+      term.scrollToTop();
+      const sizes: number[][] = [];
+      const listener = () => {
+        sizes.push([term.cols, term.rows]);
+        term.dispose();
+      };
+      if (event === "selection") term.onSelectionChange(listener);
+      else term.onScroll(listener);
+      term.resize(3, 2);
+      expect(sizes).toEqual([[3, 2]]);
+    }
   });
 
   test("with frames, which name the first row of the history", async () => {

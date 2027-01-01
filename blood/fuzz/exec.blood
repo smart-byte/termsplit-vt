@@ -860,7 +860,14 @@ priv fn run_step(mut run: Run, step: Step) -> str {
     match step {
         Step.Write(bytes) => return run_write(mut run, bytes.view_of()),
         Step.Resize(cols, rows) => {
-            run.t.resize(cols, rows)
+            // The other terminals have no points, which must not make a difference.
+            let points: Vec<tsvt.Point> = []
+            let end = run.t.first_row() + run.t.scrollback_rows() + run.t.rows()
+            for row in end - std.num.min(end - run.t.first_row(), 200)..end { points.push(tsvt.Point { row, x: row * 7 % run.t.cols() }) }
+            run.t.resize_with_points(cols, rows, mut points[..])
+            for p in points {
+                if p.x >= cols || p.row >= run.t.first_row() + run.t.scrollback_rows() + rows { return failure("point_outside", "row ${p.row} column ${p.x}") }
+            }
             run.cols = cols
             run.rows = rows
             if run.has_twin { run.twin.resize(cols, rows) }
@@ -1029,9 +1036,32 @@ priv fn hex_of(b: [u8], limit: u64) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
+priv fn row_has_prompt(t: tsvt.Terminal, row: u64) -> bool {
+    let cells = tsvt.Row.new()
+    t.read_row(row - t.first_row(), mut cells) && cells.flags & tsvt.ROW_PROMPT_MASK != 0
+}
+
+/// Jumps from a row lead to rows of a prompt on the right side of it, and back.
+priv fn prompt_problem(t: tsvt.Terminal, at: tsvt.Point) -> str {
+    if t.prompt_above(at.row) is .Some(row) {
+        if row >= at.row || !row_has_prompt(t, row) { return failure("prompt_above", "row $row above ${at.row}") }
+        if t.prompt_below(row) is .Some(next) && next < at.row { return failure("prompt_above", "row $row above ${at.row} instead of $next") }
+    }
+    if t.prompt_below(at.row) is .Some(row) {
+        if row <= at.row || !row_has_prompt(t, row) { return failure("prompt_below", "row $row below ${at.row}") }
+        if t.prompt_above(row) is .Some(last) && last > at.row { return failure("prompt_below", "row $row below ${at.row} instead of $last") }
+    }
+    let out = std.bytes.Bytes.new()
+    t.prompt_click_encode(at, mut out)
+    if out.len() > (t.scrollback_rows() + t.rows()) * t.cols() * 3 + 32 { return failure("prompt_click", "${out.len()} bytes") }
+    ""
+}
+
 priv fn select_step(mut run: Run, kind: u64, x: u64, y: u64) -> str {
     let kept = run.t.scrollback_rows() + run.t.rows()
     let at = tsvt.Point { row: run.t.first_row() + y % kept, x: x % run.t.cols() }
+    let prompts = prompt_problem(run.t, at)
+    if prompts != "" { return prompts }
     let sel: Option<tsvt.Selection> = if kind == 0 {
         run.t.select_all()
     } else if kind == 1 {

@@ -4,6 +4,7 @@ import type { TerminalRenderer } from "./renderer";
 import type { IStateSource } from "./state-source";
 import type { Terminal } from "./terminal";
 import { leadingColumn, type TerminalCell } from "./types";
+import type { BufferPoint } from "./vt-engine";
 
 /**
  * The part of a selection that shows, in rows of the view. Row -1 is the one above the first whole row,
@@ -59,6 +60,10 @@ export class SelectionManager {
   // Block/column selection: set from Alt at drag start (iTerm2/xterm convention).
   private rectangular: boolean = false;
   private mouseDownTarget: EventTarget | null = null;
+  /** Whether the terminal had the focus when the button went down. */
+  private hadFocus = false;
+  /** Whether the press only says where, so far: the start of no drag, double click or shortcut. */
+  private plainPress = false;
 
   // A Set prevents mousemove from clobbering the rows marked by `clearSelection()`.
   private dirtySelectionRows: Set<number> = new Set();
@@ -174,11 +179,40 @@ export class SelectionManager {
     if (Math.min(row, endRow) < dropped) this.selectionChangedEmitter.fire();
   }
 
+  /**
+   * Resizes with `resize`, which moves the cells that it gets with their text, and the selection with them.
+   * Returns what tells the listeners, for when the rest of the terminal has its new size.
+   */
+  resizeWith(resize: (ends: BufferPoint[]) => void): () => void {
+    this.followText();
+    const first = this.rowBase?.origin ?? 0;
+    const ends = [this.selectionStart, this.selectionEnd]
+      .filter((end) => end !== null)
+      .map((end) => ({ row: first + end.absoluteRow, column: end.col }));
+    resize(ends);
+    if (ends.length === 0) return () => {};
+
+    this.rowBase = this.readRowBase();
+    const origin = this.rowBase.origin ?? 0;
+    if (ends.every((end) => end.row < origin)) return () => this.clearSelection();
+    const [start, end] = ends.map(({ row, column }) =>
+      row >= origin
+        ? { col: column, absoluteRow: row - origin }
+        : { col: this.rectangular ? column : 0, absoluteRow: 0 },
+    );
+    this.selectionStart = start;
+    this.selectionEnd = end ?? null;
+    return () => {
+      if (ends.some((end) => end.row < origin)) this.selectionChangedEmitter.fire();
+    };
+  }
+
   /** Ends the drag at `end`. A drag that is back on its first cell selects nothing. */
   private dragTo(end: { col: number; absoluteRow: number }): void {
     const start = this.selectionStart;
     if (!start) return;
     const moved = start.col !== end.col || start.absoluteRow !== end.absoluteRow;
+    if (moved) this.plainPress = false;
     this.selectionEnd = moved ? end : null;
   }
 
@@ -197,6 +231,8 @@ export class SelectionManager {
     textarea: HTMLTextAreaElement,
     onRequestRender: () => void,
     onTextareaWrite?: () => void,
+    /** Gets the cell of a plain click, with its row counted from the oldest. */
+    private readonly onPlainClick?: (cell: { col: number; absoluteRow: number }) => void,
   ) {
     this.terminal = terminal;
     this.renderer = renderer;
@@ -552,6 +588,8 @@ export class SelectionManager {
         this.selectionEnd = null;
         this.isSelecting = true;
         this.rectangular = e.altKey;
+        const modified = e.shiftKey || e.altKey || e.ctrlKey || e.metaKey;
+        this.plainPress = this.hadFocus && !hadSelection && !modified && e.detail < 2;
       }
     });
 
@@ -630,6 +668,8 @@ export class SelectionManager {
     // clear a drag-selection that merely RELEASED outside the canvas.
     this.boundDocumentMouseDownHandler = (e: MouseEvent) => {
       this.mouseDownTarget = e.target;
+      const root = this.textarea.getRootNode() as Document | ShadowRoot;
+      this.hadFocus = root.activeElement === this.textarea;
     };
     this.document.addEventListener("mousedown", this.boundDocumentMouseDownHandler, true);
 
@@ -639,6 +679,11 @@ export class SelectionManager {
       if (this.isSelecting) {
         this.isSelecting = false;
         this.stopAutoScroll();
+
+        this.followText();
+        if (this.plainPress && this.selectionStart && !this.selectionEnd) {
+          this.onPlainClick?.(this.selectionStart);
+        }
 
         const text = this.getSelection();
         if (text) {

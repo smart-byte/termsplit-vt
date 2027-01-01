@@ -124,6 +124,15 @@ encoder decides. Three cases remain:
 | Text with a control character from U+0080 to U+009F, with the Kitty flag 16 | The character is left out, as the specification demands | It is sent |
 | A keypad key on which the layout has another character than the US layout, such as the comma of a German keyboard, outside of the application mode and of the Kitty protocol | That character, as in xterm | The character of the US layout |
 
+A click into the command line of a shell (OSC 133) moves its cursor by the same rules, except for these places:
+
+| Click | Here | Ghostty |
+| --- | --- | --- |
+| On a cell of the command line that is not input, such as a prompt on the right or an indentation that the shell wrote | The cursor goes to the next character of the input, or behind the last one | It goes to the end or to the beginning of the input in that row |
+| Behind an input whose last row is full, when the row below belongs to something else | Behind the last character | On the last character |
+| While the cursor waits in the last column to wrap | It counts as behind the character there, where the shell has it | It counts as on that character, so it stops one character too far to the right |
+| In a view that is scrolled back, for a shell that asked with `click_events=1` | The row on the screen; nothing is sent for a row above the screen | The row in the view |
+
 ## Selecting, searching and copying
 
 | Case | Here | Ghostty |
@@ -186,8 +195,8 @@ Interface:
 - Events for sequences that the engine does not know, and for the start and the end of synchronized output. Mode
   2026 can be read here.
 - References to cells that move with the text, and a position of the viewport. Rows have absolute numbers here,
-  which stay the same while the text scrolls; the viewport belongs to the application.
-- The number of cursor keys for a click into a prompt. `Terminal.prompt_click` tells what the shell wants.
+  which stay the same while the text scrolls, and `resize_with_points` moves points with the text when a resize
+  rewraps it; the viewport belongs to the application.
 - Changing the limits of the scrollback and of the images, or the default modes of a terminal that exists.
 - A formatter that replaces characters or that tells which cell each character came from.
 - Restoring a snapshot in parts. `Terminal.compact_scrollback` packs rows of the scrollback; the pages are not

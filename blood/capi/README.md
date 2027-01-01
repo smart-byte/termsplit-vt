@@ -191,7 +191,11 @@ of the program.
 is the first row of the scrollback, and the screen starts at index `tsvt_scrollback_rows`. The
 absolute number of index zero is `tsvt_first_row`. A row keeps its absolute number while text scrolls;
 `tsvt_first_row` grows when the oldest rows leave a full scrollback. A resize rewraps the text, which
-`tsvt_resizes` counts, and absolute numbers stored before that name other text.
+`tsvt_resizes` counts, and absolute numbers stored before that name other text. To keep a selection or the
+place of a view, resize with `tsvt_resize_with_points`, which moves such points with their text.
+
+**Prompts.** With a shell that marks its prompts (OSC 133), `tsvt_prompt_above` and `tsvt_prompt_below` find
+the row to scroll to, and `tsvt_prompt_click_encode` turns a click into what moves the cursor of the shell.
 
 **Drawing with damage.** Call `tsvt_update` before drawing. `TSVT_DAMAGE_NONE` means nothing changed,
 `TSVT_DAMAGE_ROWS` means draw the rows for which `tsvt_row_changed` is true, and `TSVT_DAMAGE_ALL`

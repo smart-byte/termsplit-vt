@@ -19,10 +19,20 @@ All notable changes to `@termsplit/terminal` are documented in this file.
   `VtTerminal` call `compactScrollback()`.
 - State sources can have `advanceImages()` for animated images.
 - `VtTerminal.snapshot({ images: true })` keeps the images of the terminal.
+- A click in the command line of a shell moves its cursor there, when the shell asks for it (OSC 133). The
+  option `clickMovesCursor: false` turns it off.
+- `VtTerminal.resize()` takes points that move with their text, and `promptClick()` gives what to send for a
+  click.
 
 ### Changed
 
 - The engine is built with Blood 0.0.28 and optimized as a whole.
+- A new size keeps the selection, and the text at the top of a view that is scrolled back. Before, another width
+  cleared the selection, and the view showed other text. Streamed frames are as before.
+
+### Fixed
+
+- A new width no longer takes seconds when thousands of images are on rows with wide characters.
 
 ## [0.1.0] - 2026-12-31
 

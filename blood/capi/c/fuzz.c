@@ -112,6 +112,9 @@ static void step_rest(tsvt_terminal t, uint64_t op)
         tsvt_scrollback_rows(t);
         tsvt_first_row(t);
         tsvt_resizes(t);
+        tsvt_prompt_above(t, below(60));
+        tsvt_prompt_below(t, below(60));
+        tsvt_prompt_click_encode(t, &(tsvt_point){below(60), below(60)}, out, below(100));
         tsvt_is_alternate(t);
         tsvt_rows_moved(t);
         tsvt_row_changed(t, below(50));
@@ -179,7 +182,12 @@ static void step(tsvt_terminal *pool)
         break;
     }
     case 4:
-        tsvt_resize(t, below(300), below(100));
+        if (below(2)) {
+            tsvt_resize(t, below(300), below(100));
+        } else {
+            tsvt_point points[3] = {{below(100), below(300)}, {below(20), below(10)}, {UINT64_MAX - below(2), UINT64_MAX}};
+            tsvt_resize_with_points(t, below(300), below(100), points, (size_t)below(4));
+        }
         break;
     case 5: {
         tsvt_key_event e;
