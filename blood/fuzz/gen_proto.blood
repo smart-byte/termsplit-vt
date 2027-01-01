@@ -105,8 +105,7 @@ priv fn gen_known_osc(mut r: Rng, mut b: std.bytes.Bytes) {
         b.push_str(slots[r.below(slots.len())])
         gen_color(mut r, mut b)
     } else if k == 11 {
-        b.push_str("99;i=1:p=title;")
-        put_word(mut r, mut b, r.below(20))
+        gen_notification(mut r, mut b)
     } else if k == 12 {
         b.push_str("9;4;")
         put_num(mut b, r.below(5))
@@ -127,6 +126,30 @@ priv fn gen_known_osc(mut r: Rng, mut b: std.bytes.Bytes) {
     } else {
         put_esc(mut b)
         b.push_byte('\\')
+    }
+}
+
+/// A part of a Kitty notification (OSC 99), often of one that others complete.
+priv fn gen_notification(mut r: Rng, mut b: std.bytes.Bytes) {
+    b.push_str("99;i=")
+    put_num(mut b, r.below(3))
+    for field in [":d=0", ":a=report,-focus", ":c=1", ":o=unfocused", ":u=2", ":f=Zm9v", ":t=Zm9v", ":n=Zm9v", ":s=Zm9v", ":d=1"] {
+        if r.chance(25) { b.push_str(field) }
+    }
+    if r.chance(25) {
+        b.push_str(":w=")
+        // Also more digits than a number of 64 bits has.
+        for _ in 0..r.below(24) { put_num(mut b, r.below(10)) }
+    }
+    let kinds = ["title", "body", "buttons", "close", "?", "icon", "alive"]
+    if r.chance(70) { b.push_str(":p=${kinds[r.below(kinds.len())]}") }
+    if r.chance(40) {
+        b.push_str(":e=1;")
+        // Also without the rest of a group of four, which the next part can bring.
+        gen_b64(mut r, mut b, r.below(32))
+    } else {
+        b.push_byte(';')
+        put_word(mut r, mut b, r.below(20))
     }
 }
 

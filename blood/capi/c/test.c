@@ -984,6 +984,57 @@ static void test_image_files(void)
     CHECK(tsvt_free(t));
 }
 
+static bool replied(tsvt_terminal t, const char *text)
+{
+    uint8_t r[256];
+    size_t n = tsvt_take_replies(t, r, sizeof r);
+    return n == strlen(text) && memcmp(r, text, n) == 0;
+}
+
+static void test_notifications(void)
+{
+    tsvt_terminal t = make(10, 2);
+    uint8_t p[256];
+    feed(t, "\x1b]99;;a\x07\x1b]99;p=?;\x07");
+    CHECK(tsvt_take_replies(t, p, sizeof p) == 0);
+    CHECK(tsvt_set_notifications(t, 256) == false && tsvt_set_notifications(0, 1) == false);
+    CHECK(tsvt_set_notifications(t, TSVT_NOTIFY_SHOW | TSVT_NOTIFY_CLOSE_EVENTS));
+    feed(t, "\x1b]99;i=7:p=?;\x07");
+    CHECK(replied(t, "\x1b]99;i=7:p=?;p=title,body,close,?:o=always:c=1\x07"));
+
+    feed(t, "\x1b]99;i=7:d=0:a=report:c=1:o=invisible:u=2:w=300:f=Zg==:t=dA==:n=bg==;Hi\x1b\\"
+            "\x1b]99;i=7:p=buttons;y\xe2\x80\xa8n\x1b\\");
+    static const uint8_t wanted[] = "\x02\x02\x07\x2c\x01\0\0" "\x01\0\0\0" "7" "\x02\0\0\0" "Hi" "\0\0\0\0"
+                                    "\x01\0\0\0" "f" "\x06\0\0\0" "system" "\x02\0\0\0" "\x01\0\0\0" "y"
+                                    "\x01\0\0\0" "n" "\x01\0\0\0" "\x01\0\0\0" "t" "\x01\0\0\0" "\x01\0\0\0" "n";
+    size_t n = expect_event(t, TSVT_EVENT_KITTY_NOTIFICATION, p, sizeof p);
+    CHECK(n == sizeof wanted - 1 && memcmp(p, wanted, n) == 0);
+
+    feed(t, "\x1b]99;i=7:p=close;\x1b\\\x1b]99;;a\x1b\\");
+    CHECK(expect_event(t, TSVT_EVENT_CLOSE_NOTIFICATION, p, sizeof p) == 5 && p[4] == '7');
+    CHECK(expect_event(t, TSVT_EVENT_KITTY_NOTIFICATION, p, sizeof p) != SIZE_MAX && get_u32(p + 3) == UINT32_MAX);
+
+    CHECK(tsvt_notification_activated(t, (const uint8_t *)"7", 1, 2) && replied(t, "\x1b]99;i=7;2\x1b\\"));
+    CHECK(tsvt_notification_activated(t, NULL, 0, 0) && replied(t, "\x1b]99;i=0;\x1b\\"));
+    CHECK(tsvt_notification_closed(t, (const uint8_t *)"7", 1) && replied(t, "\x1b]99;i=7:p=close;\x1b\\"));
+    CHECK(tsvt_notification_closed(t, (const uint8_t *)"\r", 1) && replied(t, ""));
+    CHECK(!tsvt_notification_activated(t, NULL, 1, 0) && !tsvt_notification_closed(t, NULL, 1));
+    CHECK(!tsvt_notification_activated(0, NULL, 0, 0) && !tsvt_notification_closed(0, NULL, 0));
+    CHECK(tsvt_free(t));
+}
+
+static void test_unknown_sequences(void)
+{
+    tsvt_terminal t = make(10, 2);
+    uint8_t p[64];
+    feed(t, "\x1b]7400;a\x07");
+    CHECK(tsvt_set_unknown_sequences(t, 6) && tsvt_set_unknown_sequences(0, 6) == false);
+    feed(t, "\x1b]7400;ab\x07\x1b_hello\x1b\\");
+    CHECK(expect_event(t, TSVT_EVENT_UNKNOWN_SEQUENCE, p, sizeof p) == 13 && memcmp(p, "\0\1\0\6\0\0\0" "7400;a", 13) == 0);
+    CHECK(expect_event(t, TSVT_EVENT_UNKNOWN_SEQUENCE, p, sizeof p) == 12 && memcmp(p, "\1\0\1\5\0\0\0" "hello", 12) == 0);
+    CHECK(tsvt_free(t));
+}
+
 static void test_images(void)
 {
     tsvt_config c;
@@ -1952,6 +2003,8 @@ int main(void)
     test_search();
     test_images_without_graphics();
     test_image_files();
+    test_notifications();
+    test_unknown_sequences();
     test_images();
     test_snapshot();
     test_snapshot_with_images();

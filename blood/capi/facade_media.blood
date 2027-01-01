@@ -133,6 +133,22 @@ pub fn tsvtb_tick_images(handle: u64, now_ms: u64, mut out: [u64]) -> bool {
     }
 }
 
+/// Reports a click on a notification, or with `closed` that it is gone.
+@export("tsvtb_notification_reply")
+pub fn tsvtb_notification_reply(handle: u64, id: [u8], button: u32, closed: bool) -> bool {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let name = std.text.from_utf8_lossy(id)
+            if closed { s[0].t.notification_closed(name) } else { s[0].t.notification_activated(name, button.to_u64()) }
+            cterm_give(move lease, move b)
+            true
+        }
+        .None => false
+    }
+}
+
 /// Answers a request for an image in a file with `data`, or refuses it. False when none waits.
 @export("tsvtb_answer_image_file")
 pub fn tsvtb_answer_image_file(handle: u64, data: [u8], refuse: bool) -> bool {

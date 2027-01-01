@@ -19,6 +19,8 @@ README](../packages/terminal/README.md#what-programs-can-use) has the details.
 | Shell marks | OSC 133: prompt, input and output, with selection of a command's output, jumps from prompt to prompt, and clicks that move the cursor of the shell |
 | Reports | DA1, DA2, DA3, DSR, DECRQSS, XTVERSION, in-band size reports (mode 2048), and XTGETTCAP, which stays silent for names that it does not know, as in Ghostty |
 | Rectangles | DECFRA, DECERA, DECSERA, DECCRA, DECCARA, DECRARA |
+| Notifications | OSC 9, OSC 777 and, as events that you switch on, the Kitty protocol (OSC 99) with buttons, names of icons and answers |
+| Your own protocols | OSC and APC sequences that the engine does not handle, as events that you switch on |
 | Programs | Status reports (OSC 7501) and, in Blood only, resume reports (OSC 7577), as events that you switch on |
 | Extensions | Kitty multiple cursors and, in Blood only, glyphs that a program registers |
 | Resize | Reflow of wrapped lines when the width changes, in the scrollback too |

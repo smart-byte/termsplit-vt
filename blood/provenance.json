@@ -785,6 +785,19 @@
       "transformation": "Written for the Blood engine. Ghostty behavior is the reference."
     },
     {
+      "id": "blood-tsvt-notify",
+      "destination_path": "blood/tsvt/notify.blood",
+      "origin": "new",
+      "ghostty_sources": [
+        "src/terminal/osc/kitty_metadata.zig",
+        "src/terminal/osc/parsers/kitty_desktop_notification.zig"
+      ],
+      "upstream_revisions": ["44d45fd828674ec65077366c9aa725a7e4741c71"],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md", "blood/licenses/Ghostty-MIT.txt"],
+      "transformation": "Written for the Blood engine. Ghostty behavior is the reference."
+    },
+    {
       "id": "blood-tsvt-strings",
       "destination_path": "blood/tsvt/strings.blood",
       "origin": "new",
@@ -1563,6 +1576,28 @@
       "license": "MIT",
       "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
       "transformation": "Tests of behavior that several files implement together."
+    },
+    {
+      "id": "blood-tsvt-tests-notify",
+      "destination_path": "blood/tsvt/notify_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/notify.blood",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-unknown",
+      "destination_path": "blood/tsvt/unknown_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/strings.blood",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Tests of the file in tests_of."
     },
     {
       "id": "blood-tsvt-tests-strings",

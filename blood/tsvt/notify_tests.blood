@@ -1,0 +1,195 @@
+/// Tests of Kitty's desktop notifications (OSC 99).
+namespace tsvt
+
+priv const NTEST_ALL: NotificationSupport = NotificationSupport {
+    actions: true, close_events: true, occasions: true, buttons: true, sounds: true, urgency: true, expiry: true,
+}
+
+priv fn ntest_terminal(support: Option<NotificationSupport>) -> Terminal {
+    let t = test_terminal(20, 2, "")
+    t.host.notifications = support
+    t
+}
+
+/// What comes of sequences without their `ESC ] 99 ;` and terminator.
+priv fn ntest_events(parts: [str]) -> Vec<Event> {
+    let t = ntest_terminal(.Some(NotificationSupport {}))
+    for part in parts { let _ = t.write(std.bytes.of_str("\x1b]99;$part\x1b\\")) }
+    let out: Vec<Event> = []
+    while (t.next_event()) is .Some(event) { out.push(move event) }
+    assert t.replies.len() == 0
+    out
+}
+
+priv fn ntest_one(parts: [str]) -> KittyNotification {
+    let events = ntest_events(parts)
+    assert events.len() == 1
+    let event = events.pop() ?? return KittyNotification { buttons: [], kinds: [], icons: [] }
+    match move event {
+        .KittyNotification(n) => move n
+        _ => KittyNotification { buttons: [], kinds: [], icons: [] }
+    }
+}
+
+priv fn ntest_base64(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    b64_encode(std.bytes.of_str(text), mut out)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn ntest_replies(support: Option<NotificationSupport>, input: str) -> str {
+    let t = ntest_terminal(support)
+    let _ = t.write(std.bytes.of_str(input))
+    std.text.from_utf8_lossy(t.replies.view_of())
+}
+
+test "a notification has a title, and everything else is what the protocol says without it" {
+    assert ntest_one([";Hello"]) == KittyNotification { title: "Hello", buttons: [], kinds: [], icons: [] }
+    // The body is the title when there is no other.
+    assert ntest_one(["p=body;Hello"]).title == "Hello" && ntest_one(["p=body;Hello"]).body == ""
+    assert ntest_events([";"]).len() == 0 && ntest_events(["p=buttons;yes"]).len() == 0
+}
+
+test "the parts of a notification come together by their id" {
+    let n = ntest_one(["i=a:d=0;One ", "i=a:d=0:p=body;first", "i=a:d=0;two", "i=a:p=body:u=2; second"])
+    assert n.title == "One two" && n.body == "first second" && n.id == "a" && n.urgency == .Critical
+    // Without an id, too. Another id takes the place of what wasn't finished.
+    assert ntest_one(["d=0;a", ";b"]).title == "ab"
+    assert ntest_one(["i=a:d=0;a", "i=b;b"]).title == "b"
+    // A notification that is complete isn't continued.
+    assert ntest_events(["i=a;a", "i=a;b"]).len() == 2
+}
+
+test "base64 can be cut before or after it is encoded" {
+    let text = "Grüße aus Köln"
+    let whole = ntest_base64(text)
+    assert ntest_one(["e=1;$whole"]).title == text
+    for cut in 1..whole.len() {
+        assert ntest_one(["d=0:e=1;${whole[0..cut]}", "e=1;${whole[cut..whole.len()]}"]).title == text
+    }
+    assert ntest_one(["d=0:e=1;${ntest_base64("ab")}", "e=1;${ntest_base64("cde")}"]).title == "abcde"
+    assert ntest_one(["d=0:e=1;YWI", "p=body;c"]).title == "ab"
+    assert ntest_one(["d=0:e=1;YWI", ";c"]).title == "abc"
+    let n = ntest_one(["d=0:e=1;YWI", "e=1:p=body;Yw"])
+    assert n.title == "ab" && n.body == "c"
+    // A damaged part loses what is wrong with it.
+    assert ntest_one(["d=0:e=1;YWJj!", ";d"]).title == "abcd"
+}
+
+test "a text has no control characters" {
+    assert ntest_one(["e=1:f=${ntest_base64("a\u{1}b")};${ntest_base64("\x1b[1ma\n\tb\u{7F}c\u{85}d\u{A0}é\u{0}")}"]).title == "[1ma\n\tbcd\u{A0}é"
+    assert ntest_one(["f=${ntest_base64("a\u{1}b")};c"]).application == "ab"
+}
+
+test "the metadata of a notification" {
+    let n = ntest_one(["i=x-1_+.:a=report,-focus:c=1:o=unfocused:u=0:w=500:f=R2hvc3R0eQ==:t=bWFpbA==:t=Y2hhdA==:n=aW5mbw==:s=c2lsZW50;a"])
+    assert n == KittyNotification {
+        id: "x-1_+."
+        title: "a"
+        application: "Ghostty"
+        kinds: ["mail", "chat"]
+        icons: ["info"]
+        buttons: []
+        sound: "silent"
+        occasion: .Unfocused
+        urgency: .Low
+        expires_ms: .Some(500)
+        focus: false
+        report_activation: true
+        report_close: true
+    }
+    for (value, wanted) in [("-1", Option<u32>.None), ("-2", .None), ("", .None), ("0", .Some(0u32)), ("2147483648", .None), ("99999999999999999999", .None), ("36893488147419103239", .None), ("1a", .None)] {
+        assert ntest_one(["w=$value;a"]).expires_ms == wanted
+    }
+    assert ntest_one(["a=bogus,report;a"]).report_activation == false
+    assert ntest_one(["o=invisible;a"]).occasion == .Invisible
+    // Names that aren't valid base64 or text count as left out.
+    assert ntest_one(["f=abc:n=/w==;a"]) == ntest_one([";a"])
+}
+
+test "buttons are numbered in the order of their labels" {
+    assert ntest_one(["d=0;a", "p=buttons;yes\u{2028}no\u{2028}"]).buttons == ["yes", "no", ""]
+}
+
+test "what a program sends in vain" {
+    let parts = ["i=a", "p=bogus;a", "p=alive:i=a;", "p=icon:e=1;AAAA", ";a\u{85}b", "p=close;", "i=a b:p=close;", ";${test_repeat("a", 2049)}", "e=1;${test_repeat("a", 4097)}", "i=${test_repeat("a", 4095)};b"]
+    for i in 0..parts.len() { assert ntest_events(parts[i..i + 1]).len() == 0 }
+    let t = ntest_terminal(.Some(NTEST_ALL))
+    let _ = t.write(b"\x1b]99;;a\xff\x1b\\")
+    assert t.next_event() is .None
+    // A part of an unknown kind can end a notification all the same.
+    assert ntest_one(["d=0;a", "p=icon:e=1;AAAA"]).title == "a"
+    // An id that the answers must not repeat counts as none.
+    assert ntest_one(["i=a*b;a"]).id == ""
+}
+
+test "the texts of a notification are bounded" {
+    let parts: Vec<str> = []
+    for _ in 0..5 { parts.push("d=0;${test_repeat("€", 600)}") }
+    for _ in 0..40 { parts.push("d=0:t=YQ==;") }
+    parts.push("p=body;b")
+    let n = ntest_one(parts[..])
+    assert n.title == test_repeat("€", 1365) && n.kinds.len() == 16 && n.body == "b"
+    assert ntest_one(["d=0;a", "p=buttons;${test_repeat("b\u{2028}", 20)}"]).buttons.len() == 16
+    assert ntest_one(["i=${test_repeat("a", 4094)};b"]).id.len() == 4094
+}
+
+test "a program can close its notification" {
+    let events = ntest_events(["i=a:d=0;x", "i=b:p=close;", "i=a;y"])
+    assert events.len() == 2
+    assert events[0] is .CloseNotification(id) && id == "b"
+    assert events[1] is .KittyNotification(n) && n.title == "xy"
+}
+
+test "a program hears what the embedder can do with notifications" {
+    let ask = "\x1b]99;i=q:p=?;\x07"
+    assert ntest_replies(.None, ask) == ""
+    assert ntest_replies(.Some(NotificationSupport {}), ask) == "\x1b]99;i=q:p=?;p=title,body,close,?:o=always\x07"
+    assert NotificationSupport.from_bits(254) is .None && NotificationSupport.from_bits(1) == .Some(NotificationSupport {})
+    assert NotificationSupport.from_bits(255) == .Some(NTEST_ALL)
+    assert ntest_replies(.Some(NTEST_ALL), ask) == "\x1b]99;i=q:p=?;p=title,body,close,?,buttons:o=always,unfocused,invisible:a=focus,report:c=1:s=system,silent:u=0,1,2:w=1\x07"
+    let t = ntest_terminal(.None)
+    let _ = t.write(b"\x1b]99;;a\x1b\\")
+    assert t.next_event() is .None
+    let silent = Terminal.new(Config { cols: 20, rows: 2, events: false })
+    silent.host.notifications = .Some(NTEST_ALL)
+    let _ = silent.write(std.bytes.of_str(ask))
+    assert silent.replies.len() == 0
+}
+
+test "answers about a notification" {
+    let t = ntest_terminal(.Some(NTEST_ALL))
+    t.notification_activated("a", 0)
+    t.notification_activated("", 2)
+    t.notification_closed("a")
+    t.notification_closed("a\rb")
+    assert std.text.from_utf8_lossy(t.replies.view_of()) == "\x1b]99;i=a;\x1b\\\x1b]99;i=0;2\x1b\\\x1b]99;i=a:p=close;\x1b\\"
+    // They count for the most that may wait.
+    while t.replies.len() < REPLY_LIMIT { t.notification_closed("a") }
+    assert t.write(b"x") == 0
+}
+
+test "a reset forgets a notification that isn't complete" {
+    let t = ntest_terminal(.Some(NTEST_ALL))
+    let _ = t.write(b"\x1b]99;d=0;a\x1b\\\x1bc\x1b]99;;b\x1b\\")
+    assert t.next_event() is .Some(first) && first is .Reset
+    assert t.next_event() is .Some(second) && second is .KittyNotification(n) && n.title == "b"
+}
+
+test "names in the metadata need no padding" {
+    let n = ntest_one(["f=bWFrZQ:n=ZXJyb3I:t=bWFpbA:s=ZXJyb3I;Hello"])
+    assert n.application == "make" && n.sound == "error"
+    assert n.icons.len() == 1 && n.icons[0] == "error" && n.kinds.len() == 1 && n.kinds[0] == "mail"
+    // Too long, no UTF-8, and no Base64.
+    let long = ntest_base64(test_repeat("x", NOTIFY_NAME_LIMIT + 1))
+    for name in [long, "/w", "a"] { assert ntest_one(["f=$name;Hello"]).application == "" }
+}
+
+test "actions add up over fields and parts" {
+    for parts in [["i=1:d=0:a=report;Title", "i=1:a=-focus:p=body;Body"], ["d=0:a=report:a=-focus;Title", "p=body;Body"]] {
+        let n = ntest_one(parts)
+        assert n.report_activation && !n.focus
+    }
+    let n = ntest_one(["a=report:a=bogus;Title"])
+    assert n.report_activation && n.focus
+}

@@ -190,6 +190,17 @@ bool tsvt_set_capabilities(tsvt_terminal terminal, uint32_t capabilities)
     return tsvtb_set_capabilities(terminal, capabilities);
 }
 
+bool tsvt_set_notifications(tsvt_terminal terminal, uint32_t support)
+{
+    if (support > 255) return false;
+    return tsvtb_set_notifications(terminal, support);
+}
+
+bool tsvt_set_unknown_sequences(tsvt_terminal terminal, size_t max_bytes)
+{
+    return tsvtb_set_unknown_sequences(terminal, max_bytes);
+}
+
 bool tsvt_set_device(tsvt_terminal terminal, uint16_t conformance, const uint16_t *features,
                      size_t feature_count, uint16_t type, uint16_t firmware, uint32_t unit_id)
 {
@@ -934,6 +945,20 @@ bool tsvt_answer_image_file(tsvt_terminal terminal, const uint8_t *data, size_t 
 {
     if (!data && length != 0) return false;
     return tsvtb_answer_image_file(terminal, data, length, data == NULL);
+}
+
+/* --- Notifications --- */
+
+bool tsvt_notification_activated(tsvt_terminal terminal, const uint8_t *id, size_t length, uint32_t button)
+{
+    if (!id && length != 0) return false;
+    return tsvtb_notification_reply(terminal, id, length, button, false);
+}
+
+bool tsvt_notification_closed(tsvt_terminal terminal, const uint8_t *id, size_t length)
+{
+    if (!id && length != 0) return false;
+    return tsvtb_notification_reply(terminal, id, length, 0, true);
 }
 
 /* --- Clipboard, and drag and drop --- */

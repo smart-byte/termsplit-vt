@@ -24,7 +24,7 @@ drain what it reports, and read the rows that it changed. The first program of t
 ```
 
 `write` takes the bytes of one read and returns how many of them it used. It stops early when the event queue
-or the reply buffer is full, after an event with more than 64 KiB of clipboard data, after a request for
+or the reply buffer is full, after an event with more than 64 KiB of data, after a request for
 another size (`ResizeRequest`) or an image in a file (`ImageFile`), and after about 10 ms of slow sequences.
 The caller keeps the rest, drains the events and the replies, and writes again. Drain both even when you have
 no use for one of them: while either is full, `write` uses no more input. After a size request, call
@@ -121,7 +121,9 @@ back to the program in the order they were made.
 | --- | --- |
 | `Bell` | BEL, outside a string |
 | `TitleChanged`, `DirectoryChanged` | The new title or working directory; `t.title()` and `t.working_directory()` return the current one |
-| `Notification`, `Progress` | OSC 9 and OSC 9;4 |
+| `Notification`, `Progress` | OSC 9 and OSC 777, and OSC 9;4 |
+| `KittyNotification`, `CloseNotification` | The [notifications of Kitty](https://sw.kovidgoyal.net/kitty/desktop-notifications/) (OSC 99), put together from their parts. They come only after the embedder has set `t.host.notifications`, which says what it can do with them. `t.notification_activated(id, button)` and `t.notification_closed(id)` tell the program what became of one. Data of icons and the question which notifications are open are ignored. |
+| `UnknownSequence` | An OSC or APC that the engine does not handle, for a protocol of your own. It comes only after the embedder has set `t.host.unknown_bytes`, the most bytes to keep of one. |
 | `ClipboardText` | OSC 52: a text for the clipboard. It always comes; the embedder decides whether it gets there. |
 | `ClipboardQuery`, `ClipboardWrite`, `ClipboardRead` | OSC 52 and OSC 5522. They come only after the embedder has set `t.host.clipboard_read` or `t.host.clipboard_write`; `t.host.clipboard_query` is enough for `ClipboardQuery`. The answers go through `answer_clipboard`, `finish_clipboard_write` and `finish_clipboard_read`. |
 | `DragAndDrop` | The Kitty drag and drop protocol. A program gets an answer only after the embedder has set `t.host.drag_and_drop`. |
@@ -132,7 +134,7 @@ back to the program in the order they were made.
 
 `Config.events: false` switches the queue off. The queue holds 1024 events and the reply buffer 1 MiB; at
 either limit `write` stops early, as described above, and also after an event with more than 64 KiB of
-clipboard data. With the queue off, `write` does not stop for size requests, and the size requests are not
+data. With the queue off, `write` does not stop for size requests, and the size requests are not
 reported. Images in files are then refused.
 
 The example `examples/pty_shell.blood` starts `/bin/sh` on a pseudo-terminal. The shell runs one short
@@ -351,12 +353,12 @@ pub fn images_report() -> str {
 
 `snapshot` writes both screens, the scrollback, the modes, the styles and hyperlinks, and a sequence that is
 still incomplete, and with `images` the Kitty graphics as plain pixels; `images_bytes` tells how much they
-add. Left out are extra cursors, registered glyphs, a clipboard write that is still arriving (OSC 5522), the
-permissions that the user gave for such writes and reads, the registration of a program for drops (OSC 72)
-and an image in a file that waits for its answer. `restore` takes the size and the state from the bytes and
-keeps the `Config`, the `Host` and the default colors of the terminal that restores; it returns an error for
-bytes it cannot read and for a screen of more than 4,194,304 cells. Apart from what is left out, a restored
-terminal goes on exactly like the original:
+add. Left out are extra cursors, registered glyphs, a clipboard write and a notification that are still
+arriving (OSC 5522 and OSC 99), the permissions that the user gave for such writes and reads, the registration
+of a program for drops (OSC 72) and an image in a file that waits for its answer. `restore` takes the size and
+the state from the bytes and keeps the `Config`, the `Host` and the default colors of the terminal that
+restores; it returns an error for bytes it cannot read and for a screen of more than 4,194,304 cells. Apart
+from what is left out, a restored terminal goes on exactly like the original:
 
 ```blood
 pub fn snapshot_report() -> str {
@@ -410,7 +412,7 @@ Every input is bounded. The limits are these:
 
 | Limit | Value |
 | --- | --- |
-| Queued events | 1024, or one with more than 64 KiB of clipboard data; `write` stops after the sequence that reaches the limit, and one sequence adds at most about 1,000 |
+| Queued events | 1024, or one with more than 64 KiB of data; `write` stops after the sequence that reaches the limit, and one sequence adds at most about 1,000 |
 | Waiting replies | 1 MiB; `write` stops after the sequence that reaches the limit |
 | Scrollback | `Config.scrollback_rows`, default 10,000 rows; `scrollback_bytes`, by default without a limit, caps what the contents of all but the newest rows need, at most 1,024; their buffers can be larger by half |
 | Kitty graphics memory per screen | `Config.graphics_bytes`, default 320,000,000 bytes (0 in the C library), and as much again for an image that is still arriving; zero turns the protocol off |
@@ -425,6 +427,8 @@ Every input is bounded. The limits are these:
 | DCS query (XTGETTCAP) request | 8 KiB, the capture limit of a DCS string; a longer query gets no answer |
 | Clipboard | 8 MiB per OSC 52 command; 64 MiB per OSC 5522 write, with the copies for its aliases |
 | Arrow keys for a click in a prompt | 16,384; a click that needs more sends none |
+| Kitty notifications (OSC 99) | 4,096 bytes of metadata, and 2,048 of payload, or 4,096 in base64, in a sequence; 4,096 bytes for the title, the body and the labels of the buttons each; 16 buttons, kinds and icons each, and 256 bytes for a name |
+| Unknown sequences | `Host.unknown_bytes` of one, zero by default |
 | Titles, working directories | 1024 bytes for a title (cut between two characters); 2047 bytes of body for OSC 7 |
 | Title stack | 10 entries |
 | Extra cursors | 4096 |

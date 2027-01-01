@@ -167,7 +167,7 @@ test "every query that is answered stops write once the replies are full" {
         "\x05", "\x1bZ", "\x1b[c", "\x1b[>c", "\x1b[=c", "\x1b[5n", "\x1b[6n", "\x1b[?6n", "\x1b[?996n", "\x1b[?998n", "\x1b[?15n", "\x1b[?26n", "\x1b[?63;1n",
         "\x1b[4$$p", "\x1b[?7$$p", "\x1b[>q", "\x1b[?u", "\x1b[?4m", "\x1b[14t", "\x1b[16t", "\x1b[18t",
         "\x1b[>q", "\x1b[>100 q", "\x1b[>101 q", "\x1bP$$qm\x1b\\", "\x1bP+q544e\x1b\\",
-        "\x1b]4;1;?\x07", "\x1b]10;?\x07", "\x1b]21;foreground=?\x07", "\x1b]7501;?\x07",
+        "\x1b]4;1;?\x07", "\x1b]10;?\x07", "\x1b]21;foreground=?\x07", "\x1b]7501;?\x07", "\x1b]99;p=?;\x07",
         "\x1b_Ga=q,i=1,f=24,s=1,v=1;AAAA\x1b\\", "\x1b_25a1;s\x1b\\",
     ] {
         let t = Terminal.new(Config { cols: 5, rows: 2 })
@@ -177,6 +177,7 @@ test "every query that is answered stops write once the replies are full" {
         t.host.cell_height = 16
         t.host.color_scheme = .Some(.Dark)
         t.host.program_status = true
+        t.host.notifications = .Some(NotificationSupport {})
         t.set_default_color(.Foreground, Rgb { r: 1, g: 2, b: 3 })
         test_feed(mut t, query)
         let one = test_replies(mut t).len()

@@ -22,6 +22,9 @@ priv const EVENT_PROGRESS: u8 = 2
 priv const EVENT_DIRECTORY: u8 = 3
 priv const EVENT_CLIPBOARD_TEXT: u8 = 4
 priv const EVENT_CLIPBOARD_QUERY: u8 = 5
+priv const EVENT_KITTY_NOTIFICATION: u8 = 6
+priv const EVENT_CLOSE_NOTIFICATION: u8 = 7
+priv const EVENT_UNKNOWN_SEQUENCE: u8 = 8
 priv const LINK_LIMIT: u64 = 0xFFFF
 priv const LINK_BYTES_LIMIT: u64 = 0x40_0000
 
@@ -139,6 +142,12 @@ priv fn browser_drain(mut b: Browser) {
             .Bell => if b.bells != 0xFFFF_FFFF { b.bells += 1 }
             .TitleChanged(title) => browser_title(mut b, title.view_of())
             .Notification { title, body } => browser_event(mut b, EVENT_NOTIFICATION, 0, 0, title.view_of(), body.view_of())
+            .KittyNotification(n) => browser_notification(mut b, n)
+            .CloseNotification(id) => browser_event(mut b, EVENT_CLOSE_NOTIFICATION, 0, 0, std.bytes.of_str(id), b"")
+            .UnknownSequence(unknown) => {
+                let flags: u8 = (if unknown.kind == .Apc { 1 } else { 0 }) | (if unknown.truncated { 2 } else { 0 })
+                browser_event(mut b, EVENT_UNKNOWN_SEQUENCE, flags, if unknown.end is .Bel { 0 } else { 1 }, unknown.content.view_of(), b"")
+            }
             .Progress { state, value } => browser_event(mut b, EVENT_PROGRESS, state, value ?? 0xFF, b"", b"")
             .Reset => browser_event(mut b, EVENT_PROGRESS, 0, 0xFF, b"", b"")
             .DirectoryChanged(uri) => browser_event(mut b, EVENT_DIRECTORY, 0, 0, uri.view_of(), b"")
@@ -200,6 +209,30 @@ priv fn browser_event(mut b: Browser, kind: u8, a: u8, z: u8, first: [u8], secon
     }
 }
 
+/// Queues a notification: bit 0 of the first value for a click that brings the page to the front, 1 and 2 for
+/// the answers that the program wants, 3 and 4 when to show it; the second value is the urgency. Zero bytes,
+/// which no text of a notification has, end the texts behind the title, and bytes of one those of a list.
+priv fn browser_notification(mut b: Browser, n: tsvt.KittyNotification) {
+    let flags: u8 = (if n.focus { 1 } else { 0 }) | (if n.report_activation { 2 } else { 0 }) | (if n.report_close { 4 } else { 0 })
+    flags |= match n.occasion { .Always => 0, .Unfocused => 8, .Invisible => 16 }
+    let urgency: u8 = match n.urgency { .Low => 0, .Normal => 1, .Critical => 2 }
+    let rest = std.bytes.Bytes.new()
+    rest.push_str("${n.id}\0${n.body}\0${n.application}\0${n.sound}\0")
+    if n.expires_ms is .Some(ms) { rest.push_str("$ms") }
+    browser_push_list(mut rest, n.buttons)
+    browser_push_list(mut rest, n.kinds)
+    browser_push_list(mut rest, n.icons)
+    browser_event(mut b, EVENT_KITTY_NOTIFICATION, flags, urgency, std.bytes.of_str(n.title), rest.view_of())
+}
+
+priv fn browser_push_list(mut out: std.bytes.Bytes, texts: Vec<str>) {
+    out.push_byte(0)
+    for i in 0..texts.len() {
+        if i != 0 { out.push_byte(1) }
+        out.push_str(texts[i])
+    }
+}
+
 /// Copies the oldest waiting event to `out`, see `browser_event`, and removes it. Returns its length, or
 /// zero when none waits. An event longer than `out` stays where it is.
 priv fn browser_take_event(mut b: Browser, mut out: [u8]) -> u32 {
@@ -226,6 +259,15 @@ priv fn browser_answer_clipboard(mut b: Browser, kind: u8, st: bool, text: [u8])
     if room < frame { return }
     let fits = (text.len() + 2) / 3 * 4 + frame <= room
     b.t.answer_clipboard(kind, if st { .St } else { .Bel }, if fits { text } else { text[0..0] })
+    browser_drain(mut b)
+}
+
+/// Tells the program of a click on a notification or, with `closed`, that it is gone. Without room for all
+/// of that it is not told, because a part of it would never end.
+priv fn browser_notification_reply(mut b: Browser, id: str, button: u64, closed: bool) {
+    browser_drain(mut b)
+    if closed { b.t.notification_closed(id) } else { b.t.notification_activated(id, button) }
+    if b.t.replies.len() > REPLY_LIMIT - browser_pending(b) { b.t.replies.clear() }
     browser_drain(mut b)
 }
 

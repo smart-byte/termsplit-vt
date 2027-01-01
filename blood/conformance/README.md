@@ -14,7 +14,7 @@ blood lint conformance
 blood test conformance --all-reaching
 ```
 
-The full run of 2,133 tests passes. `blood test` skips tests that passed before and did not change; with
+The full run of 2,197 tests passes. `blood test` skips tests that passed before and did not change; with
 `BLOOD_NO_VERDICT_CACHE=1` it runs them all again.
 
 `coverage.tsv` lists every Ghostty test with its state, its reason and the name of the Blood test. The check
@@ -75,7 +75,7 @@ one named by an identifier (`test isSafe {`) keeps the identifier. An unnamed bl
 | `terminal/Tabstops.zig` | 1 | 0 | 6 | 0 | 7 |
 | `terminal/Terminal.zig` | 418 | 26 | 66 | 14 | 524 |
 | `terminal/UTF8Decoder.zig` | 3 | 0 | 0 | 0 | 3 |
-| `terminal/apc.zig` | 12 | 0 | 6 | 4 | 22 |
+| `terminal/apc.zig` | 14 | 0 | 4 | 4 | 22 |
 | `terminal/apc/glyph.zig` | 0 | 0 | 1 | 0 | 1 |
 | `terminal/apc/glyph/Glossary.zig` | 10 | 1 | 0 | 0 | 11 |
 | `terminal/apc/glyph/execute.zig` | 12 | 0 | 0 | 0 | 12 |
@@ -171,7 +171,7 @@ one named by an identifier (`test isSafe {`) keeps the identifier. An unnamed bl
 | `terminal/osc/parsers/iterm2.zig` | 18 | 0 | 0 | 1 | 19 |
 | `terminal/osc/parsers/kitty_clipboard_protocol.zig` | 9 | 0 | 18 | 0 | 27 |
 | `terminal/osc/parsers/kitty_color.zig` | 1 | 0 | 4 | 0 | 5 |
-| `terminal/osc/parsers/kitty_desktop_notification.zig` | 0 | 0 | 0 | 58 | 58 |
+| `terminal/osc/parsers/kitty_desktop_notification.zig` | 50 | 0 | 3 | 5 | 58 |
 | `terminal/osc/parsers/kitty_dnd_protocol.zig` | 1 | 0 | 4 | 0 | 5 |
 | `terminal/osc/parsers/kitty_text_sizing.zig` | 0 | 0 | 0 | 9 | 9 |
 | `terminal/osc/parsers/mouse_shape.zig` | 1 | 0 | 0 | 0 | 1 |
@@ -180,7 +180,7 @@ one named by an identifier (`test isSafe {`) keeps the identifier. An unnamed bl
 | `terminal/osc/parsers/report_pwd.zig` | 2 | 0 | 0 | 0 | 2 |
 | `terminal/osc/parsers/rxvt_extension.zig` | 1 | 0 | 0 | 0 | 1 |
 | `terminal/osc/parsers/semantic_prompt.zig` | 58 | 0 | 1 | 6 | 65 |
-| `terminal/osc/parsers/unknown.zig` | 0 | 0 | 9 | 4 | 13 |
+| `terminal/osc/parsers/unknown.zig` | 5 | 0 | 8 | 0 | 13 |
 | `terminal/page.zig` | 3 | 0 | 66 | 0 | 69 |
 | `terminal/parse_table.zig` | 3 | 0 | 1 | 0 | 4 |
 | `terminal/paste.zig` | 0 | 0 | 1 | 0 | 1 |
@@ -214,7 +214,7 @@ one named by an identifier (`test isSafe {`) keeps the identifier. An unnamed bl
 | `terminal/snapshot/terminal.zig` | 0 | 0 | 12 | 0 | 12 |
 | `terminal/stream.zig` | 40 | 8 | 8 | 41 | 97 |
 | `terminal/stream_continuation.zig` | 0 | 0 | 5 | 6 | 11 |
-| `terminal/stream_terminal.zig` | 102 | 9 | 21 | 26 | 158 |
+| `terminal/stream_terminal.zig` | 103 | 10 | 21 | 24 | 158 |
 | `terminal/style.zig` | 32 | 0 | 5 | 4 | 41 |
 | `terminal/sys.zig` | 0 | 0 | 1 | 0 | 1 |
 | `terminal/tmux.zig` | 0 | 0 | 1 | 0 | 1 |
@@ -224,7 +224,7 @@ one named by an identifier (`test isSafe {`) keeps the identifier. An unnamed bl
 | `terminal/tmux/viewer.zig` | 0 | 0 | 0 | 19 | 19 |
 | `terminal/x11_color.zig` | 0 | 0 | 1 | 1 | 2 |
 | `terminal/xt_checksum.zig` | 0 | 0 | 3 | 9 | 12 |
-| **sum** | **1567** | **93** | **1238** | **1120** | **4018** |
+| **sum** | **1625** | **94** | **1238** | **1061** | **4018** |
 
 ## What this does not prove
 

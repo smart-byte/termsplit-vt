@@ -1,7 +1,11 @@
 /** What a program tells the page through the engine: messages, progress, its directory and the clipboard. */
 
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { IClipboardProvider } from "../lib/interfaces";
+import type {
+  IClipboardProvider,
+  IKittyNotificationSupport,
+  ITerminalOptions,
+} from "../lib/interfaces";
 import type { Terminal } from "../lib/terminal";
 import { createIsolatedTerminal } from "../lib/test-helpers";
 
@@ -9,8 +13,8 @@ let container: HTMLElement;
 let term: Terminal;
 let sent: string[];
 
-async function open(clipboardProvider?: IClipboardProvider) {
-  term = await createIsolatedTerminal({ cols: 20, rows: 4, clipboardProvider });
+async function open(clipboardProvider?: IClipboardProvider, options?: ITerminalOptions) {
+  term = await createIsolatedTerminal({ cols: 20, rows: 4, clipboardProvider, ...options });
   term.open(container);
   sent = [];
   term.onData((data) => sent.push(data));
@@ -28,6 +32,109 @@ afterEach(() => {
 
 const question = "\x1b]52;c;?\x07";
 const answer = (text: string) => `\x1b]52;c;${btoa(text)}\x07`;
+
+describe("notifications of Kitty", () => {
+  async function openWith(kittyNotifications?: IKittyNotificationSupport) {
+    await open(undefined, { kittyNotifications });
+  }
+
+  test("are ignored without the option, and programs hear what the page can do", async () => {
+    await openWith();
+    const shown = vi.fn();
+    term.onNotification(shown);
+    term.write("\x1b]99;;Hi\x1b\\\x1b]99;i=1:p=?;\x1b\\");
+    expect(shown).not.toHaveBeenCalled();
+    expect(sent).toEqual([]);
+
+    term.options.kittyNotifications = { reportClose: true, expiresAfter: true };
+    term.write("\x1b]99;i=1:p=?;\x1b\\");
+    expect(sent).toEqual(["\x1b]99;i=1:p=?;p=title,body,close,?:o=always:c=1:w=1\x1b\\"]);
+  });
+
+  test("come whole, with all that the program said", async () => {
+    await openWith({});
+    const shown: unknown[] = [];
+    term.onNotification((event) => shown.push(event));
+    term.onNotificationClose((id) => shown.push(id));
+    const keys = `a=report,-focus:c=1:o=unfocused:u=2:w=0:f=${btoa("make")}:t=${btoa("ci")}:n=${btoa("x")}`;
+    term.write(`\x1b]99;i=b1:d=0:${keys};Build\x1b\\\x1b]99;i=b1:d=0:p=body;done\x1b\\`);
+    expect(shown).toEqual([]);
+    term.write(
+      "\x1b]99;i=b1:p=buttons;Open\u2028Later\x1b\\\x1b]99;;Short\x1b\\\x1b]99;i=b1:p=close;\x1b\\",
+    );
+    expect(shown).toEqual([
+      {
+        title: "Build",
+        body: "done",
+        kitty: {
+          id: "b1",
+          application: "make",
+          buttons: ["Open", "Later"],
+          kinds: ["ci"],
+          icons: ["x"],
+          sound: "system",
+          occasion: "unfocused",
+          urgency: "critical",
+          expiresAfter: 0,
+          focusOnClick: false,
+          reportClick: true,
+          reportClose: true,
+        },
+      },
+      {
+        title: "Short",
+        body: "",
+        kitty: {
+          id: "",
+          application: "",
+          buttons: [],
+          kinds: [],
+          icons: [],
+          sound: "system",
+          occasion: "always",
+          urgency: "normal",
+          expiresAfter: null,
+          focusOnClick: true,
+          reportClick: false,
+          reportClose: false,
+        },
+      },
+      "b1",
+    ]);
+  });
+
+  test("report what became of them", async () => {
+    await openWith({});
+    term.notificationActivated("b1");
+    term.notificationActivated("b1", 2);
+    term.notificationClosed("b1");
+    term.notificationClosed("b\r1");
+    expect(sent).toEqual([
+      "\x1b]99;i=b1;\x1b\\",
+      "\x1b]99;i=b1;2\x1b\\",
+      "\x1b]99;i=b1:p=close;\x1b\\",
+    ]);
+  });
+});
+
+test("sequences that the engine doesn't handle reach their listener up to the limit", async () => {
+  await open(undefined, { unknownSequences: 5 });
+  const seen: unknown[] = [];
+  term.onUnknownSequence((event) => seen.push(event));
+  term.write("\x1b]7400;a\x07");
+  expect(seen.splice(0)).toEqual([
+    { kind: "osc", content: "7400;", truncated: true, terminator: "\x07" },
+  ]);
+  term.options.unknownSequences = 0;
+  term.write("\x1b]7400;a\x07");
+  term.options.unknownSequences = 7;
+  term.write("\x1b]7400;\u00fc\x07\x1b_hello you\x1b\\\x1b]2;title\x07");
+  expect(seen).toEqual([
+    { kind: "osc", content: "7400;\u00fc", truncated: false, terminator: "\x07" },
+    { kind: "apc", content: "hello y", truncated: true, terminator: "\x1b\\" },
+  ]);
+  expect(() => (term.options.unknownSequences = -1)).toThrow(RangeError);
+});
 
 describe("messages of a program", () => {
   test("notifications, progress and the directory reach their listeners", async () => {

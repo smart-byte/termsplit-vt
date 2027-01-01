@@ -1,0 +1,396 @@
+/// Kitty's desktop notifications (OSC 99), put together from the parts that programs send.
+///
+/// The metadata follows Ghostty's parser. A program can spread a notification over several sequences, which
+/// have the same id and all but the last `d=0`; one of another id takes the place of an unfinished one.
+namespace tsvt
+
+/// Most metadata and most payload that a sequence may have.
+priv const NOTIFY_METADATA_LIMIT: u64 = 4096
+priv const NOTIFY_PLAIN_LIMIT: u64 = 2048
+priv const NOTIFY_ENCODED_LIMIT: u64 = 4096
+/// Most bytes of the title, of the body and of the labels of all buttons. What goes beyond is cut off.
+priv const NOTIFY_TEXT_LIMIT: u64 = 4096
+/// Most bytes of a name in the metadata, and most names of a kind.
+priv const NOTIFY_NAME_LIMIT: u64 = 256
+priv const NOTIFY_NAMES_LIMIT: u64 = 16
+
+/// What of the protocol the embedder can do beyond showing and closing a notification. Programs are told when
+/// they ask. A `KittyNotification` carries what the program wants in any case.
+@derive(Copy, Eq, Show)
+pub struct NotificationSupport {
+    /// It can bring the window to the front after a click, and calls `Terminal.notification_activated`.
+    pub actions: bool = false
+    /// It calls `Terminal.notification_closed`.
+    pub close_events: bool = false
+    /// It looks at `KittyNotification.occasion`.
+    pub occasions: bool = false
+    pub buttons: bool = false
+    /// It knows the sounds `system` and `silent`.
+    pub sounds: bool = false
+    pub urgency: bool = false
+    pub expiry: bool = false
+}
+
+/// What the bits of a library in another language say: 1 showing notifications, without which the others
+/// mean nothing, and then the fields of `NotificationSupport` in their order from 2 on.
+pub fn NotificationSupport.from_bits(bits: u32) -> Option<NotificationSupport> {
+    if bits & 1 == 0 { return .None }
+    .Some(NotificationSupport {
+        actions: bits & 2 != 0
+        close_events: bits & 4 != 0
+        occasions: bits & 8 != 0
+        buttons: bits & 16 != 0
+        sounds: bits & 32 != 0
+        urgency: bits & 64 != 0
+        expiry: bits & 128 != 0
+    })
+}
+
+/// A notification to show. While one with the same id is open, and the id isn't empty, this one takes its place.
+///
+/// All texts come from the program. They are plain text without any markup, and have no control characters
+/// but line feeds and tabs.
+@derive(Eq, Show)
+pub struct KittyNotification {
+    /// Letters, digits and `-_+.`, or empty.
+    pub id: str = ""
+    /// Never empty.
+    pub title: str = ""
+    pub body: str = ""
+    /// Labels of the buttons, numbered from 1 in `Terminal.notification_activated`.
+    pub buttons: Vec<str>
+    /// Name of the program.
+    pub application: str = ""
+    /// What kind of notification it is, in the words of the program, for filters.
+    pub kinds: Vec<str>
+    /// Names of icons, the best first: a program, a desktop file or one of `error`, `warn`, `warning`, `info`,
+    /// `question`, `help`, `file-manager`, `system-monitor` and `text-editor`.
+    pub icons: Vec<str>
+    /// `system` for the usual one, `silent` for none, or another name.
+    pub sound: str = "system"
+    pub occasion: NotificationOccasion = .Always
+    pub urgency: NotificationUrgency = .Normal
+    /// After how many milliseconds to close it; zero means never, and `None` leaves it to the system.
+    pub expires_ms: Option<u32> = .None
+    /// A click brings the terminal to the front.
+    pub focus: bool = true
+    /// The program waits for `Terminal.notification_activated` and for `Terminal.notification_closed`.
+    pub report_activation: bool = false
+    pub report_close: bool = false
+}
+
+/// When to show a notification.
+@derive(Copy, Eq, Show)
+pub enum NotificationOccasion {
+    Always
+    /// While the terminal doesn't have the keyboard focus.
+    Unfocused
+    /// While it also can't be seen.
+    Invisible
+}
+
+@derive(Copy, Eq, Show)
+pub enum NotificationUrgency {
+    Low
+    Normal
+    Critical
+}
+
+/// The notification that is still arriving.
+priv struct NotifyState {
+    open: bool = false
+    notification: KittyNotification
+    title: std.bytes.Bytes
+    body: std.bytes.Bytes
+    buttons: std.bytes.Bytes
+    /// Base64 characters whose group of four isn't complete, and what they belong to.
+    decoder: KclipDecoder
+    decoding: NotifyPayload = .Title
+}
+
+fn NotifyState.new() -> NotifyState {
+    NotifyState {
+        notification: KittyNotification { buttons: [], kinds: [], icons: [] }
+        title: std.bytes.Bytes.new()
+        body: std.bytes.Bytes.new()
+        buttons: std.bytes.Bytes.new()
+        decoder: kclip_decoder_new()
+    }
+}
+
+@derive(Copy, Eq, Show)
+priv enum NotifyPayload {
+    Title
+    Body
+    Buttons
+    Close
+    Query
+    /// Icon data, questions for the open notifications, and what nobody knows yet.
+    Other
+}
+
+priv fn notify_value_byte(c: u8) -> bool {
+    if kclip_is_id_byte(c) { return true }
+    // The protocol forgets `=`, which base64 needs, and `?`, which is a payload type.
+    for other in b"/,(){}[]*&^%$$#@!`~=?" { if c == other { return true } }
+    false
+}
+
+priv fn notify_trim(s: [u8]) -> [u8] from { s } {
+    let (from, to): (u64, u64) = (0, s.len())
+    while from < to && kclip_is_ws(s[from]) { from += 1 }
+    while to > from && kclip_is_ws(s[to - 1]) { to -= 1 }
+    s[from..to]
+}
+
+/// The next value of `key` in metadata from `at` on, as its range. Fields that are malformed are skipped.
+priv fn notify_value(metadata: [u8], key: u8, mut at: u64) -> Option<[u8]> from { metadata } {
+    while at < metadata.len() {
+        let end = at
+        while end < metadata.len() && metadata[end] != ':' { end += 1 }
+        let field = metadata[at..end]
+        at = end + 1
+        let equals: u64 = 0
+        while equals < field.len() && field[equals] != '=' { equals += 1 }
+        if equals == field.len() { continue }
+        let name = notify_trim(field[0..equals])
+        if name.len() != 1 || name[0] != key { continue }
+        let value = notify_trim(field[equals + 1..field.len()])
+        let valid = true
+        for c in value { if !notify_value_byte(c) { valid = false } }
+        if valid { return .Some(value) }
+    }
+    .None
+}
+
+priv fn notify_first(metadata: [u8], key: u8) -> Option<[u8]> from { metadata } {
+    let at: u64 = 0
+    notify_value(metadata, key, mut at)
+}
+
+/// A flag, or what it was before.
+priv fn notify_flag(metadata: [u8], key: u8, before: bool) -> bool {
+    match notify_first(metadata, key) {
+        .Some(value) => if value.eq(b"1") { true } else if value.eq(b"0") { false } else { before }
+        .None => before
+    }
+}
+
+/// The id, without those that could type something into the program when they come back to it.
+priv fn notify_id(metadata: [u8]) -> str {
+    let .Some(value) = notify_first(metadata, 'i') else { return "" }
+    for c in value { if !kclip_is_id_byte(c) { return "" } }
+    std.text.from_utf8_lossy(value)
+}
+
+priv fn notify_payload_kind(metadata: [u8]) -> NotifyPayload {
+    let .Some(value) = notify_first(metadata, 'p') else { return .Title }
+    if value.eq(b"title") { .Title } else if value.eq(b"body") { .Body } else if value.eq(b"buttons") { .Buttons }
+        else if value.eq(b"close") { .Close } else if value.eq(b"?") { .Query } else { .Other }
+}
+
+/// Whether the text has no control characters, as a payload must be that is not in base64.
+priv fn notify_is_safe(text: [u8]) -> bool {
+    if !text.is_valid_utf8() { return false }
+    for i in 0..text.len() {
+        if text[i] < 0x20 || text[i] == 0x7F || (text[i] == 0xC2 && text[i + 1] < 0xA0) { return false }
+    }
+    true
+}
+
+priv fn notify_metadata(mut n: KittyNotification, metadata: [u8]) {
+    let at: u64 = 0
+    while notify_value(metadata, 'a', mut at) is .Some(value) { notify_actions(mut n, std.text.from_utf8_lossy(value)) }
+    n.report_close = notify_flag(metadata, 'c', n.report_close)
+    if notify_first(metadata, 'o') is .Some(value) {
+        n.occasion = if value.eq(b"unfocused") { .Unfocused } else if value.eq(b"invisible") { .Invisible } else { .Always }
+    }
+    if notify_first(metadata, 'u') is .Some(value) {
+        n.urgency = if value.eq(b"0") { .Low } else if value.eq(b"2") { .Critical } else { .Normal }
+    }
+    if notify_first(metadata, 'w') is .Some(value) {
+        let ms = osc_decimal_i32(value) ?? -1
+        n.expires_ms = if ms < 0 { .None } else { .Some(ms.to_u32()) }
+    }
+    if notify_first(metadata, 'f') is .Some(value) { n.application = notify_name(value) }
+    if notify_first(metadata, 's') is .Some(value) {
+        let name = notify_name(value)
+        if name != "" { n.sound = name }
+    }
+    notify_names(metadata, 't', mut n.kinds)
+    notify_names(metadata, 'n', mut n.icons)
+}
+
+/// What a click does, as changes of what came before. A list with an unknown action changes nothing.
+priv fn notify_actions(mut n: KittyNotification, list: str) {
+    let (focus, report) = (n.focus, n.report_activation)
+    for action in list.split(",") {
+        match action {
+            "focus" => focus = true
+            "-focus" => focus = false
+            "report" => report = true
+            "-report" => report = false
+            _ => return
+        }
+    }
+    n.focus = focus
+    n.report_activation = report
+}
+
+priv fn notify_names(metadata: [u8], key: u8, mut names: Vec<str>) {
+    let at: u64 = 0
+    while names.len() < NOTIFY_NAMES_LIMIT {
+        let .Some(value) = notify_value(metadata, key, mut at) else { return }
+        let name = notify_name(value)
+        if name != "" { names.push(name) }
+    }
+}
+
+priv fn notify_append(mut st: NotifyState, kind: NotifyPayload, text: [u8]) {
+    match kind {
+        .Body => notify_push(mut st.body, text)
+        .Buttons => notify_push(mut st.buttons, text)
+        _ => notify_push(mut st.title, text)
+    }
+}
+
+priv fn notify_push(mut to: std.bytes.Bytes, text: [u8]) {
+    to.push_bytes(text[0..std.num.min(text.len(), NOTIFY_TEXT_LIMIT - to.len())])
+}
+
+/// Decodes what is left of a base64 text without its padding.
+priv fn notify_flush(mut st: NotifyState) {
+    let left = st.decoder.pending_len
+    if left == 0 { return }
+    let text = std.bytes.Bytes.new()
+    let whole = b64_decode(st.decoder.pending[0..left], mut text) is .Some(_)
+    st.decoder = kclip_decoder_new()
+    let kind = st.decoding
+    if whole { notify_append(mut st, kind, text.view_of()) }
+}
+
+/// The collected text as UTF-8, without control characters and without a character that the limit cut in two.
+priv fn notify_str(text: [u8]) -> str {
+    let end = text.len()
+    if end == NOTIFY_TEXT_LIMIT {
+        let lead = end - 1
+        while lead > 0 && end - lead < 4 && text[lead] & 0xC0 == 0x80 { lead -= 1 }
+        if !text[lead..end].is_valid_utf8() { end = lead }
+    }
+    notify_clean(std.text.from_utf8_lossy(text[0..end]))
+}
+
+priv fn notify_clean(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let bytes = std.bytes.of_str(text)
+    for i in 0..bytes.len() {
+        let c = bytes[i]
+        // A C1 control is two bytes, and the second can't be the first of another.
+        let c1 = c == 0xC2 && bytes[i + 1] < 0xA0 || (i != 0 && bytes[i - 1] == 0xC2 && c < 0xA0)
+        if (c >= 0x20 || c == '\n' || c == '\t') && c != 0x7F && !c1 { out.push_byte(c) }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn notify_name(value: [u8]) -> str {
+    let text = std.bytes.Bytes.new()
+    if b64_decode(value, mut text) is .None || text.len() > NOTIFY_NAME_LIMIT || !text.view_of().is_valid_utf8() { return "" }
+    notify_clean(std.text.from_utf8_lossy(text.view_of()))
+}
+
+/// OSC 99.
+priv fn notify_run(mut t: Terminal, raw: [u8], end: StringEnd) {
+    let .Some(support) = t.host.notifications else { return }
+    let split = kclip_semi_index(raw)
+    if !t.config.events || split == raw.len() || split > NOTIFY_METADATA_LIMIT { return }
+    let metadata = raw[0..split]
+    let payload = raw[split + 1..raw.len()]
+    let encoded = notify_flag(metadata, 'e', false)
+    if payload.len() > (if encoded { NOTIFY_ENCODED_LIMIT } else { NOTIFY_PLAIN_LIMIT }) || !notify_is_safe(payload) { return }
+    let id = notify_id(metadata)
+    let kind = notify_payload_kind(metadata)
+    if kind == .Query {
+        notify_reply(mut t, id, "p=?", notify_support_text(support), end)
+        return
+    }
+    if kind == .Close {
+        if id != "" { event_push(mut t, .CloseNotification(id)) }
+        return
+    }
+
+    extras_need(mut t)
+    if !t.extras[0].notification.open || t.extras[0].notification.notification.id != id {
+        t.extras[0].notification = NotifyState.new()
+        t.extras[0].notification.open = true
+        t.extras[0].notification.notification.id = id
+    }
+    notify_metadata(mut t.extras[0].notification.notification, metadata)
+    notify_payload(mut t.extras[0].notification, kind, payload, encoded)
+    if notify_flag(metadata, 'd', true) {
+        notify_flush(mut t.extras[0].notification)
+        let st = std.mem.replace(mut t.extras[0].notification, NotifyState.new())
+        if notify_finish(move st) is .Some(n) { event_push(mut t, .KittyNotification(move n)) }
+    }
+}
+
+priv fn notify_payload(mut st: NotifyState, kind: NotifyPayload, payload: [u8], encoded: bool) {
+    if kind == .Other { return }
+    if !encoded || st.decoding != kind { notify_flush(mut st) }
+    if !encoded {
+        notify_append(mut st, kind, payload)
+        return
+    }
+    st.decoding = kind
+    let text = std.bytes.Bytes.new()
+    if kclip_feed(mut st.decoder, payload, mut text) is .Err(_) { st.decoder = kclip_decoder_new() }
+    notify_append(mut st, kind, text.view_of())
+}
+
+/// `None` for a notification without a title and a body, which is none.
+priv fn notify_finish(move st: NotifyState) -> Option<KittyNotification> {
+    let n = move st.notification
+    n.title = notify_str(st.title.view_of())
+    n.body = notify_str(st.body.view_of())
+    if n.title == "" {
+        if n.body == "" { return .None }
+        n.title = std.mem.replace(mut n.body, "")
+    }
+    let labels = notify_str(st.buttons.view_of())
+    if labels != "" {
+        for label in labels.split("\u{2028}") { if n.buttons.len() < NOTIFY_NAMES_LIMIT { n.buttons.push(label.clone()) } }
+    }
+    .Some(move n)
+}
+
+priv fn notify_support_text(support: NotificationSupport) -> str {
+    let out = "p=title,body,close,?"
+    if support.buttons { out = "$out,buttons" }
+    out = if support.occasions { "$out:o=always,unfocused,invisible" } else { "$out:o=always" }
+    if support.actions { out = "$out:a=focus,report" }
+    if support.close_events { out = "$out:c=1" }
+    if support.sounds { out = "$out:s=system,silent" }
+    if support.urgency { out = "$out:u=0,1,2" }
+    if support.expiry { out = "$out:w=1" }
+    out
+}
+
+/// `metadata` follows the id. An empty id becomes 0, as the protocol wants it.
+priv fn notify_reply(mut t: Terminal, id: str, metadata: str, payload: str, end: StringEnd) {
+    for c in std.bytes.of_str(id) { if !kclip_is_id_byte(c) { return } }
+    t.replies.push_str("\x1b]99;i=${if id == "" { "0" } else { id }}")
+    if metadata != "" { t.replies.push_str(":$metadata") }
+    t.replies.push_str(";$payload")
+    end.write(mut t.replies)
+    replies_check(mut t)
+}
+
+/// Tells the program that the user clicked on its notification, when `KittyNotification.report_activation` asks
+/// for it. `button` is the number of the button, or zero for the notification itself. `id` is
+/// `KittyNotification.id`; nothing is sent for one with other characters than that has.
+pub fn Terminal.notification_activated(mut t: Terminal, id: str, button: u64) {
+    notify_reply(mut t, id, "", if button == 0 { "" } else { "$button" }, .St)
+}
+
+/// Tells the program that its notification is gone, for whatever reason, when `KittyNotification.report_close`
+/// asks for it. One that another with the same id replaced isn't gone.
+pub fn Terminal.notification_closed(mut t: Terminal, id: str) { notify_reply(mut t, id, "p=close", "", .St) }

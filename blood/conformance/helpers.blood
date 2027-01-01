@@ -1720,3 +1720,14 @@ fn filled_rows(line: str, rows: u64) -> str {
     for _ in 0..rows { parts.push(line.clone()) }
     std.text.join(parts, "\n")
 }
+
+/// The unknown sequences of `all`, one in a line: the content, `+` when it is not all, and the end.
+fn unknown_text(all: Vec<tsvt.Event>) -> str {
+    let out = ""
+    for event in all {
+        let .UnknownSequence(u) = event else { continue }
+        if out != "" { out = "$out\n" }
+        out = "$out${std.text.from_utf8_lossy(u.content.view_of())}${if u.truncated { "+" } else { "" }} ${if u.end == .Bel { "bel" } else { "st" }}"
+    }
+    out
+}

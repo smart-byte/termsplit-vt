@@ -257,6 +257,10 @@ static void step(tsvt_terminal *pool)
     case 13:
         tsvt_answer_image_file(t, below(4) ? buffer : NULL, (size_t)below(64));
         tsvt_finish_clipboard_write(t, (uint32_t)below(4), (uint32_t)below(6), below(2) == 0);
+        tsvt_set_notifications(t, (uint32_t)below(300));
+        tsvt_set_unknown_sequences(t, (size_t)below(100));
+        if (below(2)) tsvt_notification_activated(t, below(4) ? buffer : NULL, (size_t)below(9), (uint32_t)below(3));
+        else tsvt_notification_closed(t, below(4) ? buffer : NULL, (size_t)below(9));
         break;
     case 14: {
         size_t n = fill_text(buffer, 16);

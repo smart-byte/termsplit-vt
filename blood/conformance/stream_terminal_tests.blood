@@ -1549,3 +1549,35 @@ test "stream_terminal: full reset drops kitty clipboard grants" {
     let r = stream_read_flags(mut t, "\x1B]5522;type=read:pw=cHc=:name=YXBw;dGV4dC9wbGFpbg==\x1B\\", false)
     assert r.0 == 1 && !r.1
 }
+
+test "stream_terminal: unknown APC effect callback" {
+    let t = terminal(80, 24)
+    t.host.unknown_bytes = 8
+    feed(mut t, "\x1b_abcd;payload\x1b\\")
+    let all = events(mut t)
+    assert all.len() == 1
+    assert all[0] is .UnknownSequence(u) && u.kind == .Apc && u.truncated && std.text.from_utf8_lossy(u.content.view_of()) == "abcd;pay"
+    feed(mut t, "\x1b_Xpayload\x18")
+    assert events(mut t).len() == 0
+}
+
+test "stream_terminal: unknown OSC effect callback" {
+    let t = terminal(80, 24)
+    t.host.unknown_bytes = 24
+    feed(mut t, "\x1b]7400;status=busy\x1b\\")
+    let all = events(mut t)
+    assert all.len() == 1
+    assert all[0] is .UnknownSequence(u) && u.kind == .Osc && std.text.from_utf8_lossy(u.content.view_of()) == "7400;status=busy" && u.end == .St
+    feed(mut t, "\x1b]7400;?\x07")
+    for part in ["\x1b]74", "00;a", "b\x07"] { feed(mut t, part) }
+    let bytes = b"\x1b]7400;cd\x1b\\"
+    for i in 0..bytes.len() { feed_bytes(mut t, bytes[i..i + 1]) }
+    assert unknown_text(events(mut t)) == "7400;? bel\n7400;ab bel\n7400;cd st"
+    feed(mut t, "\x1b]7400;x\x18\x1b]7400;x\x1a")
+    assert events(mut t).len() == 0
+    feed(mut t, "\x1b]2;title\x07")
+    assert unknown_text(events(mut t)) == "" && std.text.from_utf8_lossy(t.title()) == "title"
+    t.host.unknown_bytes = 0
+    feed(mut t, "\x1b]7400;x\x07")
+    assert events(mut t).len() == 0
+}

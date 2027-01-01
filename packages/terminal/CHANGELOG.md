@@ -21,6 +21,11 @@ All notable changes to `@termsplit/terminal` are documented in this file.
 - `VtTerminal.snapshot({ images: true })` keeps the images of the terminal.
 - A click in the command line of a shell moves its cursor there, when the shell asks for it (OSC 133). The
   option `clickMovesCursor: false` turns it off.
+- The option `kittyNotifications` takes the notifications of Kitty (OSC 99) with buttons, icons and urgency:
+  `onNotification` has them as `kitty`, `onNotificationClose` tells when the program takes one back, and
+  `notificationActivated()` and `notificationClosed()` answer it.
+- The option `unknownSequences` with `onUnknownSequence` passes on OSC and APC sequences that the engine doesn't
+  handle, for a protocol of your own. `VtTerminal` has `setReportedEvents()` for both.
 - `VtTerminal.resize()` takes points that move with their text, and `promptClick()` gives what to send for a
   click.
 

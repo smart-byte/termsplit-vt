@@ -34,7 +34,7 @@ priv enum OscColorReset {
 
 /// A parsed OSC command with the effects this engine implements.
 ///
-/// Families not listed here (other ConEmu forms, OSC 66 and 99, OSC 3008, and the
+/// Families not listed here (other ConEmu forms, OSC 66, OSC 3008, and the
 /// iTerm2 keys other than `CurrentDir` and `Copy`) are reported as `None`.
 priv enum OscCommand {
     /// Nothing to apply: malformed, too long, or a family this engine does not handle.
@@ -66,6 +66,8 @@ priv enum OscCommand {
     ProgressReport { state: u8, value: Option<u8> }
     /// OSC 72 body after the number and separator, not parsed here.
     KittyDnd { raw: std.bytes.Bytes, end: StringEnd }
+    /// OSC 99 body after the number and separator, not parsed here.
+    KittyNotification { raw: std.bytes.Bytes, end: StringEnd }
     /// OSC 5522 body after the number and separator, not parsed here.
     KittyClipboard { raw: std.bytes.Bytes, end: StringEnd }
     /// OSC 7501 body after the number and separator, not parsed here.
@@ -100,7 +102,9 @@ priv fn osc_body_limit_for_number(n: u64) -> u64 {
         OSC_MAX_FIXED_CAPTURE - 1
     } else if n == 52 || n == 66 {
         OSC_MAX_ALLOCATING_CAPTURE - 1
-    } else if n == 72 || n == 99 || n == 5522 {
+    } else if n == 99 {
+        NOTIFY_METADATA_LIMIT + 1 + NOTIFY_ENCODED_LIMIT
+    } else if n == 72 || n == 5522 {
         OSC_MAX_ALLOCATING_CAPTURE
     } else if n == 7501 || n == 7577 {
         OSC_PROGRAM_MAX_BODY
@@ -369,6 +373,7 @@ priv fn osc_parse_clean(payload: [u8], end: StringEnd) -> OscCommand {
     if number == 1337 { return osc_iterm2(body) }
     if osc_is_color_number(number) { return osc_color_command(number, body, end) }
     if number == 72 { return OscCommand.KittyDnd { raw: osc_bytes(body), end: end } }
+    if number == 99 { return OscCommand.KittyNotification { raw: osc_bytes(body), end: end } }
     if number == 5522 { return OscCommand.KittyClipboard { raw: osc_bytes(body), end: end } }
     if number == 7501 { return OscCommand.ProgramStatus { raw: osc_bytes(body), end: end } }
     if number == 7577 { return OscCommand.ProgramResume { raw: osc_bytes(body), end: end } }

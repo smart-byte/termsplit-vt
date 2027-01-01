@@ -41,6 +41,7 @@ import type {
   ITerminalCore,
   ITerminalDecorations,
   ITerminalNotification,
+  IUnknownSequence,
   ITerminalOptions,
   ITerminalProgress,
   ITerminalRuntimeOptions,
@@ -143,6 +144,8 @@ export type TerminalPublicEventName =
   | "key"
   | "title-change"
   | "notification"
+  | "notification-close"
+  | "unknown-sequence"
   | "progress"
   | "directory-change"
   | "clipboard"
@@ -350,6 +353,8 @@ export class Terminal implements ITerminalCore {
   private keyEmitter = this.createPublicEmitter<IKeyEvent>("key");
   private titleChangeEmitter = this.createPublicEmitter<string>("title-change");
   private notificationEmitter = this.createPublicEmitter<ITerminalNotification>("notification");
+  private notificationCloseEmitter = this.createPublicEmitter<string>("notification-close");
+  private unknownSequenceEmitter = this.createPublicEmitter<IUnknownSequence>("unknown-sequence");
   private progressEmitter = this.createPublicEmitter<ITerminalProgress>("progress");
   private directoryChangeEmitter = this.createPublicEmitter<string>("directory-change");
   private scrollEmitter = this.createPublicEmitter<number>("scroll");
@@ -402,12 +407,22 @@ export class Terminal implements ITerminalCore {
    */
   public readonly onTitleChange: IEvent<string> = this.titleChangeEmitter.event;
   /**
-   * Fires when the program has a message for the user (OSC 9 and OSC 777). The text comes from the
-   * program: show it as text, never as HTML. Of everything that a program tells the page in one
-   * `write()` (messages, progress, directories, clipboard requests and resets), the newest 64 are
-   * passed on. Does not fire with the frame backend.
+   * Fires when the program has a message for the user (OSC 9 and OSC 777, and OSC 99 with the option
+   * `kittyNotifications`). The text comes from the program: show it as text, never as HTML. Of everything
+   * that a program tells the page in one `write()` (messages, progress, directories, clipboard requests and
+   * resets), the newest 64 are passed on. Does not fire with the frame backend.
    */
   public readonly onNotification: IEvent<ITerminalNotification> = this.notificationEmitter.event;
+  /**
+   * Fires with the id of a notification that the program takes back (OSC 99), which can be closed already.
+   * Needs the option `kittyNotifications`.
+   */
+  public readonly onNotificationClose: IEvent<string> = this.notificationCloseEmitter.event;
+  /**
+   * Fires for a sequence that the engine doesn't handle, for a protocol of your own. Needs the option
+   * `unknownSequences`. Any program can send one, so check what it holds.
+   */
+  public readonly onUnknownSequence: IEvent<IUnknownSequence> = this.unknownSequenceEmitter.event;
   /**
    * Fires when the program reports progress (OSC 9;4), and with state 0 when a reset ends it. Does not
    * fire with the frame backend.
@@ -590,6 +605,8 @@ export class Terminal implements ITerminalCore {
       urlLinks: options.urlLinks,
       onPasteImage: options.onPasteImage,
       clipboardProvider: options.clipboardProvider,
+      kittyNotifications: options.kittyNotifications,
+      unknownSequences: options.unknownSequences ?? 0,
       disableDefaultAddons: options.disableDefaultAddons,
     };
     validateAccessibilityLabel(baseOptions.accessibilityLabel);
@@ -676,6 +693,11 @@ export class Terminal implements ITerminalCore {
       case "clipboardProvider":
         this.clipboardRequests = [];
         if (this.wasmTerm) this.allowClipboard(this.wasmTerm);
+        break;
+
+      case "kittyNotifications":
+      case "unknownSequences":
+        if (this.wasmTerm) this.reportEvents(this.wasmTerm);
         break;
 
       case "fontSize":
@@ -872,7 +894,15 @@ export class Terminal implements ITerminalCore {
       ...this.engineColors(),
     });
     this.allowClipboard(vt);
+    this.reportEvents(vt);
     return vt;
+  }
+
+  private reportEvents(vt: VtTerminal): void {
+    vt.setReportedEvents({
+      notifications: this.options.kittyNotifications,
+      unknownSequences: this.options.unknownSequences,
+    });
   }
 
   private allowClipboard(vt: VtTerminal): void {
@@ -1424,8 +1454,20 @@ export class Terminal implements ITerminalCore {
   private passOn(event: VtTerminalEvent): void {
     switch (event.type) {
       case "notification":
-        this.notificationEmitter.fire({ title: event.title, body: event.body });
+        this.notificationEmitter.fire({
+          title: event.title,
+          body: event.body,
+          ...(event.kitty && { kitty: event.kitty }),
+        });
         break;
+      case "notification-close":
+        this.notificationCloseEmitter.fire(event.id);
+        break;
+      case "unknown-sequence": {
+        const { kind, content, truncated, terminator } = event;
+        this.unknownSequenceEmitter.fire({ kind, content, truncated, terminator });
+        break;
+      }
       case "progress":
         if (event.state === 0 && this.progressState === 0) break;
         this.progressState = event.state;
@@ -1487,6 +1529,24 @@ export class Terminal implements ITerminalCore {
       this.wasmTerm.answerClipboard(request, typeof text === "string" ? text : "");
       this.processTerminalResponses();
     }
+  }
+
+  /**
+   * Tells the program that the user clicked on its notification, when `kitty.reportClick` asks for it. `button`
+   * is the number of the button, or 0 for the notification itself.
+   */
+  notificationActivated(id: string, button = 0): void {
+    this.wasmTerm?.notificationActivated(id, button);
+    this.processTerminalResponses();
+  }
+
+  /**
+   * Tells the program that its notification is gone, for whatever reason, when `kitty.reportClose` asks for
+   * it. One that another with the same id replaced isn't gone.
+   */
+  notificationClosed(id: string): void {
+    this.wasmTerm?.notificationClosed(id);
+    this.processTerminalResponses();
   }
 
   /** Same as `write()`, followed by CRLF. */
@@ -2436,6 +2496,8 @@ export class Terminal implements ITerminalCore {
       this.keyEmitter,
       this.titleChangeEmitter,
       this.notificationEmitter,
+      this.notificationCloseEmitter,
+      this.unknownSequenceEmitter,
       this.progressEmitter,
       this.directoryChangeEmitter,
       this.scrollEmitter,

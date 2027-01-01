@@ -1,0 +1,161 @@
+/// Tests of the sequences that only the embedder knows.
+namespace tsvt
+
+/// One line for each event: `kind content`, with `+` for content that was cut off.
+priv fn utest_events(mut t: Terminal) -> str {
+    let text = ""
+    while (t.next_event()) is .Some(event) {
+        let .UnknownSequence(u) = event else {
+            text = "${text}other\n"
+            continue
+        }
+        text = "${text}${if u.kind == .Osc { "osc" } else { "apc" }} ${std.text.from_utf8_lossy(u.content.view_of())}${if u.truncated { "+" } else { "" }}${if u.end == .Bel { " bel" } else { "" }}\n"
+    }
+    text
+}
+
+priv fn utest(limit: u64, input: str) -> str {
+    let t = test_terminal(20, 2, "")
+    t.host.unknown_bytes = limit
+    let bytes = std.bytes.of_str(input)
+    assert t.write(bytes) == bytes.len()
+    let split = test_terminal(20, 2, "")
+    split.host.unknown_bytes = limit
+    for i in 0..bytes.len() { let _ = split.write(bytes[i..i + 1]) }
+    let text = utest_events(mut t)
+    assert text == utest_events(mut split) && test_row(t, 0) == test_row(split, 0)
+    text
+}
+
+test "a sequence that only the embedder knows comes as an event" {
+    let long = test_repeat("x", 100)
+    for body in ["7400;a=b", "7400", "3;x", "300", "1338;x", "0133;x", "I;name", "133 x", ";x", "66;s=2;Hi", "3008;start=a", "99;;Hello", "7400;$long"] {
+        assert utest(1000, "\x1b]$body\x07") == "osc $body bel\n"
+        assert utest(1000, "\x1b]$body\x1b\\") == "osc $body\n"
+        assert utest(0, "\x1b]$body\x1b\\") == ""
+    }
+    for body in ["abc", "25a", "25a2;x", "X$long"] { assert utest(1000, "\x1b_$body\x1b\\") == "apc $body\n" }
+}
+
+test "a sequence for the embedder is cut off at its limit" {
+    for limit in [1u64, 8, 16, 17, 40] {
+        let cut = "7400;${test_repeat("x", 100)}"[0..limit]
+        assert utest(limit, "\x1b]7400;${test_repeat("x", 100)}\x1b\\") == "osc $cut+\n"
+        assert utest(limit, "\x1b_7400;${test_repeat("x", 100)}\x1b\\") == "apc $cut+\n"
+    }
+    assert utest(6, "\x1b]7400;x\x1b\\") == "osc 7400;x\n"
+    assert utest(5, "\x1b]7400;x\x1b\\") == "osc 7400;+\n"
+}
+
+test "what the engine knows, or nobody finished, is not for the embedder" {
+    let long = test_repeat("x", 3000)
+    for input in ["\x1b]\x1b\\", "\x1b_\x1b\\", "\x1b]7\x1b\\", "\x1b]1337;SetUserVar=a=b\x1b\\", "\x1b]52;c;$long!\x1b\\", "\x1b]1;$long\x1b\\", "\x1b]7400;x\x18", "\x1b_abc\x1a", "\x1bXabc\x1b\\", "\x1b^abc\x1b\\", "\x1bP1;2zabc\x1b\\", "\x1b_Gbad\x1b\\", "\x1b_25a1;s\x1b\\"] {
+        assert utest(4000, input) == ""
+    }
+    let t = test_terminal(20, 2, "")
+    t.host.unknown_bytes = 4000
+    t.host.notifications = .Some(NotificationSupport {})
+    let _ = t.write(b"\x1b]99;;a\x1b\\")
+    assert utest_events(mut t) == "other\n"
+}
+
+test "a large sequence for the embedder waits alone" {
+    let t = test_terminal(20, 2, "")
+    t.host.unknown_bytes = 0x10_0000
+    let input = "\x1b]7400;${test_repeat("x", EVENT_BYTES)}\x07"
+    assert t.write(std.bytes.of_str("$input$input")) == std.bytes.of_str(input).len()
+    assert t.next_event() is .Some(event) && event is .UnknownSequence(u) && u.content.len() == EVENT_BYTES + 5
+    assert t.write(b"x") == 1
+}
+
+test "a snapshot inside of a string keeps what the embedder gets" {
+    let long = test_repeat("x", 3000)
+    for start in ["\x1b]7400;ab", "\x1b]7400;$long", "\x1b_ab", "\x1b_ab$long", "\x1b]1;$long", "\x1bXabc", "\x1b^$long"] {
+        let t = test_terminal(20, 2, "")
+        t.host.unknown_bytes = 100
+        let _ = t.write(std.bytes.of_str(start))
+        let copy = test_terminal(20, 2, "")
+        copy.host.unknown_bytes = 100
+        let saved = snap_save(mut t)
+        assert copy.restore(saved.view_of()) is .Ok(_)
+        assert std.text.to_hex(snap_save(mut copy).into_vec()) == std.text.to_hex(saved.view_of().to_vec())
+        for more in ["cd\x1b\\", "x"] {
+            let _ = t.write(std.bytes.of_str(more))
+            let _ = copy.write(std.bytes.of_str(more))
+        }
+        assert utest_events(mut t) == utest_events(mut copy)
+        assert test_row(t, 0) == test_row(copy, 0) && test_row(t, 0) == "x"
+    }
+    let t = test_terminal(20, 2, "")
+    t.host.unknown_bytes = 100
+    let _ = t.write(b"\x1b]7400;abcdefgh")
+    let copy = test_terminal(20, 2, "")
+    copy.host.unknown_bytes = 50
+    assert copy.restore(snap_save(mut t).view_of()) is .Ok(_)
+    let _ = copy.write(std.bytes.of_str(test_repeat("x", 1000)))
+    assert copy.parser.capture.len() == 50
+}
+
+test "a limit that shrinks inside of a string cuts it there" {
+    for (start, later) in [("\x1b]7400;${test_repeat("x", 30)}", 20u64), ("\x1b_7400;${test_repeat("x", 30)}", 20), ("\x1b]7400;${test_repeat("x", 30)}", 1)] {
+        let t = test_terminal(20, 2, "")
+        t.host.unknown_bytes = 100
+        let _ = t.write(std.bytes.of_str(start))
+        t.host.unknown_bytes = later
+        let _ = t.write(std.bytes.of_str("${test_repeat("y", 90)}\x1b\\"))
+        let text = utest_events(mut t)
+        assert text.len() == later + 6 && text.ends_with("+\n")
+    }
+    let t = test_terminal(20, 2, "")
+    t.host.unknown_bytes = 20
+    t.host.notifications = .Some(NotificationSupport {})
+    let _ = t.write(std.bytes.of_str("\x1b]99;;${test_repeat("x", 50)}"))
+    t.host.notifications = .None
+    let _ = t.write(std.bytes.of_str("${test_repeat("x", 8200)}\x1b\\"))
+    assert utest_events(mut t) == "osc 99;;${test_repeat("x", 16)}+\n"
+}
+
+test "a string that was cut off stays so in a terminal that takes more" {
+    for start in ["\x1b]7400;${test_repeat("x", 30)}", "\x1b_7400;${test_repeat("x", 30)}", "\x1b_7400;${test_repeat("x", 30)}é"] {
+        let t = test_terminal(20, 2, "")
+        t.host.unknown_bytes = 20
+        let _ = t.write(std.bytes.of_str(start))
+        let saved = snap_save(mut t)
+        let copy = test_terminal(20, 2, "")
+        copy.host.unknown_bytes = 100
+        assert copy.restore(saved.view_of()) is .Ok(_)
+        let _ = copy.write(b"tail\x1b\\")
+        let _ = t.write(b"tail\x1b\\")
+        assert utest_events(mut copy) == utest_events(mut t)
+    }
+    let t = test_terminal(20, 2, "")
+    t.host.unknown_bytes = 20
+    let _ = t.write(std.bytes.of_str("\x1b]99;;${test_repeat("x", 30)}"))
+    let saved = snap_save(mut t)
+    let copy = test_terminal(20, 2, "")
+    copy.host.notifications = .Some(NotificationSupport {})
+    assert copy.restore(saved.view_of()) is .Ok(_)
+    let _ = copy.write(b"\x1b\\")
+    assert utest_events(mut copy) == ""
+}
+
+test "a snapshot keeps all of a string whose limit went down" {
+    let t = test_terminal(20, 2, "")
+    t.host.unknown_bytes = 24
+    let _ = t.write(std.bytes.of_str("\x1b]7400;${test_repeat("x", 15)}"))
+    t.host.unknown_bytes = 18
+    let saved = snap_save(mut t)
+    let copy = test_terminal(20, 2, "")
+    copy.host.unknown_bytes = 18
+    assert copy.restore(saved.view_of()) is .Ok(_)
+    assert std.text.to_hex(snap_save(mut copy).into_vec()) == std.text.to_hex(saved.view_of().to_vec())
+    let _ = copy.write(b"yyy\x1b\\")
+    assert utest_events(mut copy) == "osc 7400;${test_repeat("x", 13)}+\n"
+}
+
+test "a terminal without events keeps no unknown sequence" {
+    let t = Terminal.new(Config { cols: 20, rows: 2, events: false })
+    t.host.unknown_bytes = 1000
+    let _ = t.write(std.bytes.of_str("\x1b]7400;${test_repeat("x", 500)}"))
+    assert t.parser.overflow && t.parser.capture.len() == 0
+}

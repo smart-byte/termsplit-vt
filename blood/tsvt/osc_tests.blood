@@ -150,7 +150,6 @@ test "osc 72, 5522, 7501 and 7577 forward the raw body and the terminator" {
 test "unknown numbers and families without an effect give None" {
     assert osc_parse(b"9999;x", .Bel) is .None
     assert osc_parse(b"66;x", .Bel) is .None
-    assert osc_parse(b"99;x", .Bel) is .None
     assert osc_parse(b"3008;x", .Bel) is .None
     assert osc_parse(b"1;", .Bel) is .WindowIcon(_)
 }

@@ -376,6 +376,25 @@ pub fn tsvt_set_clipboard(low: u32, high: u32, index: u32, allowed: u32) {
     tables[0].slots[index.to_u64()][0].t.host.clipboard_query = allowed & 2 != 0
 }
 
+/// Which Kitty notifications become events, see `tsvt.NotificationSupport.from_bits`, and how many bytes of an
+/// unknown sequence.
+@export("tsvt_set_events")
+pub fn tsvt_set_events(low: u32, high: u32, index: u32, notifications: u32, unknown_bytes: u32) {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    tables[0].slots[index.to_u64()][0].t.host.notifications = tsvt.NotificationSupport.from_bits(notifications)
+    tables[0].slots[index.to_u64()][0].t.host.unknown_bytes = unknown_bytes.to_u64()
+}
+
+/// Tells the program of a click on button `button` of a notification, zero for the notification itself, or with
+/// `closed` that it is gone.
+@export("tsvt_notification_reply")
+pub fn tsvt_notification_reply(low: u32, high: u32, index: u32, button: u32, closed: u32, id: [u8]) {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    browser_notification_reply(mut tables[0].slots[index.to_u64()][0], std.text.from_utf8_lossy(id), button.to_u64(), closed != 0)
+}
+
 /// Answers a question for the clipboard, see `browser_answer_clipboard`.
 @export("tsvt_answer_clipboard")
 pub fn tsvt_answer_clipboard(low: u32, high: u32, index: u32, kind: u32, st: u32, text: [u8]) {

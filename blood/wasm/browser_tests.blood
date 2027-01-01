@@ -300,3 +300,26 @@ test "a write returns after a lot of work, so that the page can look at the memo
     while at < bytes.len() { at += browser_write(mut b, bytes[at..bytes.len()]) }
     assert browser_write(mut b, b"") == 0
 }
+
+test "a reply about a notification is whole or missing when the replies are nearly full" {
+    for (room, closed, want) in [(12u64, false, "\x1b]99;i=7;1\x1b\\"), (11, false, ""), (19, true, "\x1b]99;i=7:p=close;\x1b\\"), (18, true, "")] {
+        let b = browser_of(10, 2, "")
+        for _ in 0..REPLY_LIMIT - room { b.replies.push_byte('x') }
+        browser_notification_reply(mut b, "7", 1, closed)
+        assert b.replies.view_range(REPLY_LIMIT - room, b.replies.len()).eq(std.bytes.of_str(want))
+    }
+}
+
+test "notifications and unknown sequences reach the page" {
+    let b = browser_of(10, 2, "")
+    b.t.host.notifications = .Some(tsvt.NotificationSupport {})
+    b.t.host.unknown_bytes = 8
+    browser_write(mut b, b"\x1b]99;i=a;Hi\x1b\\\x1b]99;i=a:p=close;\x1b\\\x1b]7400;abcdef\x07\x1b_abc\x1b\\")
+    let out = [0u8; 128]
+    let kinds: Vec<u8> = []
+    for _ in 0..4 {
+        let _ = browser_take_event(mut b, mut out)
+        kinds.push(out[0])
+    }
+    assert kinds.view_of().eq([EVENT_KITTY_NOTIFICATION, EVENT_CLOSE_NOTIFICATION, EVENT_UNKNOWN_SEQUENCE, EVENT_UNKNOWN_SEQUENCE])
+}

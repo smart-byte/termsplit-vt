@@ -142,7 +142,11 @@ pub fn Terminal.restore(mut t: Terminal, data: [u8]) -> Result<(), SnapshotError
     links_rehash(mut next.links)
     styles_collect(mut next)
     print_flags_restore(mut next)
+    // All of a string that waited is taken. The next byte of it is held against the limit of this terminal.
+    next.host.unknown_bytes = std.u64.MAX
     let _ = next.write(unfinished.view_of())
+    if next.parser.state != STATE_DCS_STRING { next.parser.capture_limit = 0 }
+    if unfinished.len() != 0 && unfinished.byte(0) == INPUT_CUT_OFF { next.parser.overflow = true }
 
     std.mem.swap(mut next.host, mut t.host)
     std.mem.swap(mut next.colors.base, mut t.colors.base)
@@ -663,6 +667,10 @@ priv fn row_is_sound(cells: [u64], cols: u64) -> bool {
     !half
 }
 
+/// Stands before the input of a string that was cut off at the limit of the embedder, which the restored
+/// terminal may not share. As input it does nothing.
+priv const INPUT_CUT_OFF: u8 = 0
+
 /// The input that brings a parser in ground state to the state of `p`.
 @overflow(wrap)
 priv fn parser_input(p: Parser) -> std.bytes.Bytes {
@@ -686,15 +694,19 @@ priv fn parser_input(p: Parser) -> std.bytes.Bytes {
             parser_input_header(p, mut out)
         }
         _ => {
-            // A string that is not kept is as good as any other of its kind that is too long.
+            if p.overflow && p.capture.len() != 0 { out.push_byte(INPUT_CUT_OFF) }
+            // A string whose content was dropped is saved as another one of its kind that is too long. That must
+            // not be one that an embedder gets as an unknown sequence.
             if p.state == STATE_DCS_STRING {
                 out.push_str("\x1bP")
                 if !p.overflow { parser_input_header(p, mut out) }
                 out.push_byte('q')
             } else {
-                out.push_str(if p.state == STATE_OSC_STRING { "\x1b]" } else { "\x1b_" })
-                if p.overflow {
-                    for _ in 0..STRING_SLACK + 1 { out.push_byte('9') }
+                let dropped = p.overflow && p.capture.len() == 0
+                out.push_str(if p.state == STATE_OSC_STRING { "\x1b]" } else if dropped { "\x1bX" } else { "\x1b_" })
+                if dropped && p.state == STATE_OSC_STRING {
+                    out.push_str("1;")
+                    for _ in 0..OSC_MAX_FIXED_CAPTURE + STRING_SLACK { out.push_byte('9') }
                 }
             }
             out.push_bytes(p.capture.view_of())

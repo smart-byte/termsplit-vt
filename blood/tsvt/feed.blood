@@ -858,7 +858,13 @@ priv fn string_put(mut t: Terminal, bytes: [u8]) {
         t.parser.capture_limit = string_limit(t, head[0..known])
         if t.parser.capture.len() + bytes.len() > t.parser.capture_limit {
             t.parser.overflow = true
-            t.parser.capture = std.bytes.Bytes.new()
+            if string_unknown(t, head[0..known]) {
+                // The embedder can lower the limit in the middle of a string.
+                let room = std.num.max(t.parser.capture_limit, t.parser.capture.len()) - t.parser.capture.len()
+                t.parser.capture.push_bytes(bytes[0..room])
+            } else {
+                t.parser.capture = std.bytes.Bytes.new()
+            }
             return
         }
     }

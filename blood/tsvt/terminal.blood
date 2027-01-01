@@ -145,6 +145,10 @@ pub struct Host {
     pub clipboard_write: bool = false
     /// Takes `Event.ImageFile`: images that programs leave in files or shared memory.
     pub image_files: bool = false
+    /// Takes `Event.KittyNotification` and `Event.CloseNotification` (OSC 99), with what it can do.
+    pub notifications: Option<NotificationSupport> = .None
+    /// Takes `Event.UnknownSequence`, with up to this many bytes of what the sequence holds. Zero for none.
+    pub unknown_bytes: u64 = 0
     pub program_status: bool = false
     pub program_resume: bool = false
     /// OSC 72: the embedder passes drags to `Terminal.drag_move`, `drag_leave` and `drag_drop`.

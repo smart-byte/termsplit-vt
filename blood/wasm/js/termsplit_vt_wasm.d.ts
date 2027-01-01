@@ -25,9 +25,43 @@ export interface WasmClipboardRead {
   end: number;
 }
 
+/** What a notification of Kitty (OSC 99) has besides its texts. */
+export interface WasmKittyNotification {
+  /** Letters, digits and `-_+.`, or empty. */
+  id: string;
+  /** Name of the program. */
+  application: string;
+  /** Labels of the buttons; the first has the number 1. */
+  buttons: string[];
+  /** What kind of notification it is, in the words of the program. */
+  kinds: string[];
+  /** Names of icons, the best first: a program, or one such as `error`, `warning`, `info` or `question`. */
+  icons: string[];
+  /** `system` for the usual sound, `silent` for none, or another name. */
+  sound: string;
+  /** When to show it: always, while the terminal has no focus, or while it can't be seen either. */
+  occasion: "always" | "unfocused" | "invisible";
+  urgency: "low" | "normal" | "critical";
+  /** After how many milliseconds to close it. 0 means never, and `null` leaves it to the system. */
+  expiresAfter: number | null;
+  /** A click brings the terminal to the front. */
+  focusOnClick: boolean;
+  /** The program waits for `notificationActivated` and for `notificationClosed`. */
+  reportClick: boolean;
+  reportClose: boolean;
+}
+
 /** What the program told the terminal, see `WasmTerminal.takeEvent`. */
 export type WasmTerminalEvent =
-  | { type: "notification"; title: string; body: string }
+  | { type: "notification"; title: string; body: string; kitty?: WasmKittyNotification }
+  | { type: "notification-close"; id: string }
+  | {
+      type: "unknown-sequence";
+      kind: "osc" | "apc";
+      content: string;
+      truncated: boolean;
+      terminator: string;
+    }
   /** 0 ended, also by a reset, 1 running, 2 failed, 3 running without a known end, 4 paused; `value` is a percentage. */
   | { type: "progress"; state: number; value: number | null }
   | { type: "directory"; uri: string }
@@ -97,6 +131,18 @@ export class WasmTerminal {
    * questions for what it holds. Both are off in a new terminal.
    */
   setClipboard(write: boolean, read: boolean): void;
+  /**
+   * Which notifications of Kitty (OSC 99) become events: 0 for none, or 1 plus 2 for clicks that are
+   * reported, 4 for closing that is reported, 8 for `occasion`, 16 for buttons, 32 for sounds, 64 for
+   * urgency and 128 for `expiresAfter`. Programs hear of it when they ask. `unknownBytes` is how much of an
+   * OSC or APC sequence that the engine doesn't handle becomes an event; 0 for none. Both are off in a new
+   * terminal.
+   */
+  setEvents(notifications: number, unknownBytes: number): void;
+  /** Tells the program of a click on its notification, or on its button from 1 on. */
+  notificationActivated(id: string, button: number): void;
+  /** Tells the program that its notification is gone. */
+  notificationClosed(id: string): void;
   /**
    * Makes the scrollback take less memory without changing it, at most 1,024 rows in a call. Returns
    * whether there is more to do.

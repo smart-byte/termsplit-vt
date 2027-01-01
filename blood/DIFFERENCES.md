@@ -50,6 +50,8 @@ The library either does not know them or leaves them to the application around i
 | A program asks for the name and version (XTVERSION), and the application set none | `tsvt` | `libghostty` |
 | `CSI ? 1003 h CSI ? 1000 l`: a program switches one mouse mode on and another one off | `mouse_events` and the encoder agree: no mouse events | The getter reports the mode that is still set, the encoder sends nothing |
 | A drag enters the terminal while the program takes drops | `drag_move` returns true: the program was told | It returns true only when the drag ends an earlier drop that the program had not concluded |
+| Unknown sequences | One limit, `Host.unknown_bytes`, for OSC and APC. The content of an OSC is without the bytes below 0x20 | Each has a limit of its own |
+| A notification of Kitty (OSC 99) | With `Host.notifications` the application gets whole notifications, and programs get answers | The parser reads the sequence, the terminal does nothing with it |
 | A program asks for the data of a drop (OSC 72) | It gets it at once: the application gives the data with `drag_drop` | The application can give it later |
 
 ## Characters
@@ -186,14 +188,13 @@ Protocols:
 - Win32 input mode (mode 9001) as an option of the key encoder.
 - Checksums of rectangles (DECRQCRA) and reports of the title, which Ghostty answers if the application allows it.
 
-Ghostty's parser also knows OSC 66, OSC 99, OSC 3008, more of the ConEmu commands of OSC 9, and the colors of the
+Ghostty's parser also knows OSC 66, OSC 3008, more of the ConEmu commands of OSC 9, and the colors of the
 selection, the text under the cursor and the visual bell in OSC 21, but its terminal does nothing with them. The same
 is true here, without the parser.
 
 Interface:
 
-- Events for sequences that the engine does not know, and for the start and the end of synchronized output. Mode
-  2026 can be read here.
+- Events for the start and the end of synchronized output. Mode 2026 can be read here.
 - References to cells that move with the text, and a position of the viewport. Rows have absolute numbers here,
   which stay the same while the text scrolls, and `resize_with_points` moves points with the text when a resize
   rewraps it; the viewport belongs to the application.

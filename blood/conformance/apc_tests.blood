@@ -80,3 +80,20 @@ test "apc: feedSlice valid glyph command" {
     feed(mut t, "\x1b_25a1;q;cp=E0A0\x1b\\")
     assert replies(mut t) == "\x1b_25a1;q;cp=e0a0;status=\x1b\\"
 }
+
+test "apc: capture unknown APC command" {
+    let t = terminal(80, 24)
+    t.host.unknown_bytes = 5
+    feed(mut t, "\x1b_abcd;payload\x1b\\")
+    assert unknown_text(events(mut t)) == "abcd;+ st"
+}
+
+test "apc: capture short unknown APC command" {
+    let t = terminal(80, 24)
+    t.host.unknown_bytes = 16
+    feed(mut t, "\x1b_X\x1b\\")
+    assert unknown_text(events(mut t)) == "X st"
+    t.host.unknown_bytes = 1
+    feed(mut t, "\x1b_XYZ\x1b\\")
+    assert unknown_text(events(mut t)) == "X+ st"
+}

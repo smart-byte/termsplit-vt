@@ -140,6 +140,18 @@ export interface ITerminalCommonOptions {
    */
   clipboardProvider?: IClipboardProvider;
 
+  /**
+   * Takes notifications of Kitty (OSC 99) as `onNotification` and `onNotificationClose`, and says what the page
+   * can do with them; `{}` is enough to show them. Without it they are ignored. Not used with the frame
+   * backend.
+   */
+  kittyNotifications?: IKittyNotificationSupport;
+  /**
+   * The most bytes of an OSC or APC sequence that the engine doesn't handle, for `onUnknownSequence`, up to
+   * 1,048,576. Default: 0, which turns the event off. Not used with the frame backend.
+   */
+  unknownSequences?: number;
+
   /** Built-in addons to NOT load. Defaults to loading search + links. */
   disableDefaultAddons?: DefaultAddonName[];
 }
@@ -180,6 +192,7 @@ type OptionalRuntimeOption =
   | "urlLinks"
   | "onPasteImage"
   | "clipboardProvider"
+  | "kittyNotifications"
   | "disableDefaultAddons";
 
 /**
@@ -355,6 +368,70 @@ export interface IClipboardProvider {
 export interface ITerminalNotification {
   title: string;
   body: string;
+  /** What only the protocol of Kitty (OSC 99) has. */
+  kitty?: IKittyNotification;
+}
+
+/**
+ * What a notification of Kitty (OSC 99) has besides its texts. While one with the same `id` is open, and the
+ * id isn't empty, a new one takes its place.
+ */
+export interface IKittyNotification {
+  /** Letters, digits and `-_+.`, or empty. */
+  id: string;
+  /** Name of the program. */
+  application: string;
+  /** Labels of the buttons; the first has the number 1. */
+  buttons: string[];
+  /** What kind of notification it is, in the words of the program. */
+  kinds: string[];
+  /** Names of icons, the best first: a program, or one such as `error`, `warning`, `info` or `question`. */
+  icons: string[];
+  /** `system` for the usual sound, `silent` for none, or another name. */
+  sound: string;
+  /** When to show it: always, while the terminal has no focus, or while it can't be seen either. */
+  occasion: "always" | "unfocused" | "invisible";
+  urgency: "low" | "normal" | "critical";
+  /** After how many milliseconds to close it. 0 means never, and `null` leaves it to the system. */
+  expiresAfter: number | null;
+  /** A click brings the terminal to the front. */
+  focusOnClick: boolean;
+  /** The program waits for `Terminal.notificationActivated()`. */
+  reportClick: boolean;
+  /** The program waits for `Terminal.notificationClosed()`. */
+  reportClose: boolean;
+}
+
+/**
+ * What the page can do with notifications of Kitty (OSC 99) beyond showing and closing them. Programs hear of
+ * it when they ask.
+ */
+export interface IKittyNotificationSupport {
+  /** It calls `Terminal.notificationActivated()`, and brings the terminal to the front for `focusOnClick`. */
+  reportClick?: boolean;
+  /** It calls `Terminal.notificationClosed()`. */
+  reportClose?: boolean;
+  /** It looks at `occasion`. */
+  occasion?: boolean;
+  buttons?: boolean;
+  /** It knows the sounds `system` and `silent`. */
+  sounds?: boolean;
+  urgency?: boolean;
+  expiresAfter?: boolean;
+}
+
+/** An OSC or APC sequence that the engine doesn't handle. One of a known kind that is malformed is none. */
+export interface IUnknownSequence {
+  kind: "osc" | "apc";
+  /**
+   * What is between the introducer and the terminator: for an OSC the number, `;` and the rest, without the
+   * bytes below 0x20. An APC is without what isn't ASCII.
+   */
+  content: string;
+  /** The sequence was longer than the option `unknownSequences` allows. */
+  truncated: boolean;
+  /** How the program ended the sequence, for an answer in the same form. */
+  terminator: string;
 }
 
 /** Progress of a program. */

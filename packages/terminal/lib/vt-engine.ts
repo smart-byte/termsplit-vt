@@ -18,6 +18,7 @@ import initWasm, {
 import bundledWasm from "./generated/termsplit_vt_wasm_bg.wasm?url&no-inline";
 import type { PackedSource, RowPacker } from "./renderers/frame-accelerator";
 import { ImageBitmaps } from "./image-bitmaps";
+import type { IKittyNotificationSupport } from "./interfaces";
 import type { IStateSource } from "./state-source";
 import {
   CellFlags,
@@ -54,7 +55,17 @@ export {
   type RenderStateCursor,
 };
 
-const EXPECTED_FACADE_STATUS = "tsvt-wasm-facade-v10";
+/** In the order of the bits of `WasmTerminal.setEvents()`, from 2 on. */
+const NOTIFICATION_SUPPORT = [
+  "reportClick",
+  "reportClose",
+  "occasion",
+  "buttons",
+  "sounds",
+  "urgency",
+  "expiresAfter",
+] as const satisfies readonly (keyof IKittyNotificationSupport)[];
+const EXPECTED_FACADE_STATUS = "tsvt-wasm-facade-v11";
 /** Words of a placement, see `imagePlacements()` of the generated module. */
 const IMAGE_PLACEMENT_WORDS = 14;
 const EXPECTED_CELL_ABI_VERSION = 1;
@@ -646,6 +657,33 @@ export class VtTerminal {
       access.write === true,
       access.read === true,
     );
+  }
+
+  /**
+   * Which notifications of Kitty (OSC 99) `takeEvent()` returns: none without `notifications`, which says what
+   * the page can do with them. `unknownSequences` is how many bytes of an OSC or APC sequence that the engine
+   * doesn't handle it returns. Both are off in a new terminal.
+   */
+  setReportedEvents(reported: {
+    notifications?: IKittyNotificationSupport;
+    unknownSequences?: number;
+  }): void {
+    const support = reported.notifications;
+    let bits = support ? 1 : 0;
+    NOTIFICATION_SUPPORT.forEach((name, i) => {
+      if (support?.[name]) bits |= 2 << i;
+    });
+    this.assertAlive("setReportedEvents").setEvents(bits, reported.unknownSequences ?? 0);
+  }
+
+  /** Tells the program of a click on its notification, or on its button from 1 on. */
+  notificationActivated(id: string, button = 0): void {
+    this.assertAlive("notificationActivated").notificationActivated(id, button);
+  }
+
+  /** Tells the program that its notification is gone. */
+  notificationClosed(id: string): void {
+    this.assertAlive("notificationClosed").notificationClosed(id);
   }
 
   /**

@@ -304,6 +304,33 @@ Messages for the user (OSC 9 and OSC 777), progress (OSC 9;4) and the working di
 (OSC 7) come as `onNotification`, `onProgress` and `onWorkingDirectoryChange`. They carry
 text of the program: show it as text, never as HTML.
 
+Kitty's notifications (OSC 99) have an id, buttons, icons and an urgency, and they can
+tell the program what the user did. The option `kittyNotifications` turns them on and says
+what your page can do with them:
+
+```ts
+import { createWasmTerminal } from "@termsplit/terminal/wasm";
+
+const term = await createWasmTerminal({
+  kittyNotifications: { reportClick: true, reportClose: true },
+});
+
+term.onNotification(({ title, body, kitty }) => {
+  const shown = new Notification(title, { body, tag: kitty?.id || undefined });
+  shown.onclick = () => {
+    if (kitty?.focusOnClick) term.focus();
+    if (kitty?.reportClick) term.notificationActivated(kitty.id);
+  };
+  shown.onclose = () => {
+    if (kitty?.reportClose) term.notificationClosed(kitty.id);
+  };
+});
+```
+
+For a protocol of your own, set `unknownSequences` to the most bytes of a sequence that
+you need: every OSC and APC that the engine doesn't handle then comes as
+`onUnknownSequence`. Any program can send one, so check what it holds.
+
 Programs reach the clipboard (OSC 52) only through the option `clipboardProvider`, and
 only as far as you give it methods:
 

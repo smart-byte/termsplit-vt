@@ -9,6 +9,7 @@ export const TERMINAL_RUNTIME_LIMITS = Object.freeze({
   maxGridCells: 1_048_576,
   maxScrollbackRows: 10_000_000,
   maxImageStorageBytes: 160_000_000,
+  maxUnknownSequenceBytes: 1_048_576,
   minFontSize: 1,
   maxFontSize: 512,
   minLineHeight: 0.1,
@@ -26,6 +27,7 @@ export interface NumericTerminalOptions {
   rows: number;
   scrollback: number;
   imageStorageLimit: number;
+  unknownSequences: number;
   fontSize: number;
   stemDarkening: number;
   lineHeight: number;
@@ -122,6 +124,10 @@ function validateScrollbackLimit(value: unknown, path: string): number {
 
 function validateImageStorageLimit(value: unknown, path: string): number {
   return safeInteger(value, path, 0, TERMINAL_RUNTIME_LIMITS.maxImageStorageBytes);
+}
+
+function validateUnknownSequences(value: unknown, path: string): number {
+  return safeInteger(value, path, 0, TERMINAL_RUNTIME_LIMITS.maxUnknownSequenceBytes);
 }
 
 function validatePackedRgb(value: unknown, path: string): number {
@@ -258,6 +264,7 @@ export function validateTerminalNumericOptions(
   validateGridDimensions(options.cols, options.rows, path);
   validateScrollbackLimit(options.scrollback, `${path}.scrollback`);
   validateImageStorageLimit(options.imageStorageLimit, `${path}.imageStorageLimit`);
+  validateUnknownSequences(options.unknownSequences, `${path}.unknownSequences`);
   validateFontSize(options.fontSize, `${path}.fontSize`);
   validateStemDarkening(options.stemDarkening, `${path}.stemDarkening`);
   validateLineHeight(options.lineHeight, `${path}.lineHeight`);
@@ -285,6 +292,9 @@ export function validateTerminalNumericOptionMutation(
       break;
     case "imageStorageLimit":
       validateImageStorageLimit(candidate.imageStorageLimit, "Terminal options.imageStorageLimit");
+      break;
+    case "unknownSequences":
+      validateUnknownSequences(candidate.unknownSequences, "Terminal options.unknownSequences");
       break;
     case "fontSize":
       validateFontSize(candidate.fontSize, "Terminal options.fontSize");

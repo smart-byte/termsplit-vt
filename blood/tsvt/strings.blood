@@ -14,13 +14,32 @@ priv const COMMAND_LINE_LIMIT: u64 = 4096
 @overflow(wrap)
 priv fn string_limit(t: Terminal, head: [u8]) -> u64 {
     match t.parser.state {
-        STATE_OSC_STRING => osc_capture_limit(head) + STRING_SLACK
+        STATE_OSC_STRING => if string_unknown(t, head) { std.num.max(t.host.unknown_bytes, STRING_SLACK) } else { osc_capture_limit(head) + STRING_SLACK }
         STATE_APC_STRING => {
             let off = t.config.graphics_bytes == 0 && apc_identify(head).0 is .Kitty
-            (if off { 0 } else { apc_capture_limit(head) }) + STRING_SLACK
+            let limit = (if off { 0 } else { apc_capture_limit(head) }) + STRING_SLACK
+            if string_unknown(t, head) { std.num.max(t.host.unknown_bytes, limit) } else { limit }
         }
         _ => t.parser.capture_limit
     }
+}
+
+/// Whether nothing here handles the current string, which starts with `head`, and the embedder wants it.
+priv fn string_unknown(t: Terminal, head: [u8]) -> bool {
+    if t.host.unknown_bytes == 0 || !t.config.events { return false }
+    if t.parser.state == STATE_APC_STRING { return apc_identify(head).0 is .Unknown }
+    if t.parser.state != STATE_OSC_STRING { return false }
+    let number = osc_prefix_number(head[0..osc_find_semicolon(head)])
+    osc_body_limit_for_number(number) == 0 || number == 66 || number == 3008 || (number == 99 && t.host.notifications is .None)
+}
+
+/// `payload` may be cut off where `string_limit` says.
+priv fn unknown_report(mut t: Terminal, kind: UnknownKind, move payload: std.bytes.Bytes, end: StringEnd) {
+    let limit = t.host.unknown_bytes
+    if payload.len() == 0 { return }
+    let cut = t.parser.overflow || payload.len() > limit
+    payload.truncate(std.num.min(payload.len(), limit))
+    event_push(mut t, .UnknownSequence(UnknownSequence { kind: kind, content: move payload, truncated: cut, end: end }))
 }
 
 /// A device control string begins; its header is complete.
@@ -36,8 +55,12 @@ priv fn dcs_begin(mut t: Terminal, final: u8) {
 
 /// The current string is complete.
 priv fn string_end(mut t: Terminal, state: u8, end: StringEnd) {
-    if t.parser.overflow { return }
     let payload = std.mem.replace(mut t.parser.capture, std.bytes.Bytes.new())
+    if string_unknown(t, payload.view_of()) {
+        unknown_report(mut t, if state == STATE_OSC_STRING { .Osc } else { .Apc }, move payload, end)
+        return
+    }
+    if t.parser.overflow { return }
     match state {
         STATE_OSC_STRING => osc_apply(mut t, osc_parse(payload.view_of(), end), end)
         STATE_DCS_STRING => {
@@ -93,6 +116,7 @@ priv fn osc_apply(mut t: Terminal, move command: OscCommand, end: StringEnd) {
         .SemanticPrompt(prompt) => prompt_apply(mut t, prompt)
         .ClipboardContents { kind, data } => clipboard_contents(mut t, kind, data.view_of(), end)
         .KittyDnd { raw, end: _ } => drops_run(mut t, raw.view_of(), end)
+        .KittyNotification { raw, end: _ } => notify_run(mut t, raw.view_of(), end)
         .KittyClipboard { raw, end: _ } => clipboard_run(mut t, raw.view_of(), end)
         .ProgramStatus { raw, end: _ } => program_run(mut t, raw.view_of(), end)
         .ProgramResume { raw, end: _ } => program_resume_run(mut t, raw.view_of())

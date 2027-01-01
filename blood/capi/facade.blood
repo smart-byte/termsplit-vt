@@ -275,6 +275,36 @@ pub fn tsvtb_set_capabilities(handle: u64, bits: u32) -> bool {
     }
 }
 
+/// Takes Kitty notifications, see `NotificationSupport.from_bits`.
+@export("tsvtb_set_notifications")
+pub fn tsvtb_set_notifications(handle: u64, bits: u32) -> bool {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            s[0].t.host.notifications = tsvt.NotificationSupport.from_bits(bits)
+            cterm_give(move lease, move b)
+            true
+        }
+        .None => false
+    }
+}
+
+/// Takes unknown sequences, up to `bytes` bytes of each.
+@export("tsvtb_set_unknown_sequences")
+pub fn tsvtb_set_unknown_sequences(handle: u64, bytes: u64) -> bool {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            s[0].t.host.unknown_bytes = bytes
+            cterm_give(move lease, move b)
+            true
+        }
+        .None => false
+    }
+}
+
 /// Sets the answers to the device attributes requests. `head` is `[conformance, type, firmware,
 /// unit_id]`; `features` lists the feature numbers of DA1.
 @export("tsvtb_set_device")

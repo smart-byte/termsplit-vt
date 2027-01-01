@@ -3,6 +3,8 @@
  * The numeric contracts retain libghostty-vt compatibility.
  */
 
+import type { ITerminalNotification, IUnknownSequence } from "./interfaces";
+
 /**
  * Kitty keyboard protocol flags. From include/ghostty/vt/key/encoder.h
  */
@@ -365,7 +367,9 @@ export interface VtClipboardRead {
 /**
  * What the program told the terminal, as `VtTerminal.takeEvent()` returns it.
  *
- * - `notification`: a message for the user (OSC 9 and OSC 777).
+ * - `notification`: a message for the user (OSC 9 and OSC 777, and with `kitty` OSC 99).
+ * - `notification-close`: the program takes the notification with this id back (OSC 99).
+ * - `unknown-sequence`: an OSC or APC sequence that the engine doesn't handle.
  * - `progress`: OSC 9;4. `state` is 0 ended, 1 running, 2 failed, 3 running without a known end or
  *   4 paused, and `value` a percentage. State 0 also comes with every reset (RIS).
  * - `directory`: the URI of the working directory (OSC 7).
@@ -373,7 +377,9 @@ export interface VtClipboardRead {
  * - `clipboard-read`: a question for the clipboard. Answer with `VtTerminal.answerClipboard()`.
  */
 export type VtTerminalEvent =
-  | { type: "notification"; title: string; body: string }
+  | ({ type: "notification" } & ITerminalNotification)
+  | { type: "notification-close"; id: string }
+  | ({ type: "unknown-sequence" } & IUnknownSequence)
   | { type: "progress"; state: number; value: number | null }
   | { type: "directory"; uri: string }
   | { type: "clipboard-write"; selection: "c" | "p" | "s"; text: string }

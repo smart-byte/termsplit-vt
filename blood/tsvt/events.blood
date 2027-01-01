@@ -20,7 +20,13 @@ pub enum Event {
     TitleChanged(std.bytes.Bytes)
     /// The URI that the program reported. `Terminal.working_directory` has the newest one.
     DirectoryChanged(std.bytes.Bytes)
+    /// OSC 9 and OSC 777.
     Notification { title: std.bytes.Bytes, body: std.bytes.Bytes }
+    /// OSC 99. Only with `Host.notifications`. Answer with `Terminal.notification_activated` and
+    /// `Terminal.notification_closed` if the program asks for it.
+    KittyNotification(KittyNotification)
+    /// OSC 99: close the notification with this id, if it is open. Only with `Host.notifications`.
+    CloseNotification(str)
     /// OSC 9;4. `state` is 0 to 4; `value` is a percentage.
     Progress { state: u8, value: Option<u8> }
     /// OSC 52: put `text` on the clipboard. `kind` is `s` for the selection, `p` for the primary
@@ -43,8 +49,30 @@ pub enum Event {
     /// `Terminal.answer_image_file` before you write the rest of the output.
     ImageFile(ImageFile)
     Prompt(PromptEvent)
+    /// An OSC or APC sequence that nothing here handles, for a protocol of the embedder's own. Only with
+    /// `Host.unknown_bytes`.
+    UnknownSequence(UnknownSequence)
     /// RIS. Also ends the progress and the program status that the program reported.
     Reset
+}
+
+/// A whole sequence that the engine doesn't handle, among them OSC 66 and OSC 3008, and OSC 99 without
+/// `Host.notifications`. One of a known kind that is malformed isn't reported.
+pub struct UnknownSequence {
+    pub kind: UnknownKind
+    /// What is between the introducer and the terminator, at most `Host.unknown_bytes`. Without the bytes
+    /// below 0x20 in an OSC, and without what isn't ASCII in an APC.
+    pub content: std.bytes.Bytes
+    /// There was more.
+    pub truncated: bool
+    /// How an answer to an OSC should end.
+    pub end: StringEnd
+}
+
+@derive(Copy, Eq, Show)
+pub enum UnknownKind {
+    Osc
+    Apc
 }
 
 /// Where a program put the data of an image, on the machine that it runs on.
@@ -114,6 +142,7 @@ priv fn event_holds(event: Event) -> bool {
         .ResizeRequest { .. } => true
         .ImageFile(_) => true
         .ClipboardText { text, .. } => text.len() > EVENT_BYTES
+        .UnknownSequence(unknown) => unknown.content.len() > EVENT_BYTES
         .ClipboardWrite(write) => {
             let bytes: u64 = 0
             for c in write.contents { bytes += c.data.len() }

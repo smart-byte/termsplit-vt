@@ -182,6 +182,27 @@ function put(input) {
   return address;
 }
 
+/** What `browser_notification` queued. */
+function notification(title, texts, flags, urgency) {
+  const [id, body, application, sound, expires, ...lists] = texts;
+  const [buttons, kinds, icons] = lists.map((list) => (list === "" ? [] : list.split("\x01")));
+  const kitty = {
+    id,
+    application,
+    buttons,
+    kinds,
+    icons,
+    sound,
+    occasion: ["always", "unfocused", "invisible"][flags >> 3],
+    urgency: ["low", "normal", "critical"][urgency],
+    expiresAfter: expires === "" ? null : Number(expires),
+    focusOnClick: (flags & 1) !== 0,
+    reportClick: (flags & 2) !== 0,
+    reportClose: (flags & 4) !== 0,
+  };
+  return { type: "notification", title, body, kitty };
+}
+
 /** The clipboard that an OSC 52 names. */
 function selectionOf(code) {
   return code === 0x70 ? "p" : code === 0x73 ? "s" : "c";
@@ -481,6 +502,31 @@ export class WasmTerminal {
     wasm.tsvt_set_clipboard(low, high, this.#live(), (write ? 1 : 0) | (read ? 2 : 0));
   }
 
+  /** Which notifications of Kitty (OSC 99) and how many bytes of an unknown sequence become events. */
+  setEvents(notifications, unknownBytes) {
+    integer(notifications, 0, 255, "notifications");
+    integer(unknownBytes, 0, MAX_U32, "unknownBytes");
+    wasm.tsvt_set_events(low, high, this.#live(), notifications, unknownBytes);
+  }
+
+  /** Tells the program of a click on its notification, or on its button from 1 on. */
+  notificationActivated(id, button) {
+    integer(button, 0, MAX_U32, "button");
+    this.#notificationReply(id, button, 0);
+  }
+
+  /** Tells the program that its notification is gone. */
+  notificationClosed(id) {
+    this.#notificationReply(id, 0, 1);
+  }
+
+  #notificationReply(id, button, closed) {
+    const index = this.#live();
+    const bytes = encoder.encode(id);
+    checkMemory();
+    wasm.tsvt_notification_reply(low, high, index, button, closed, put(bytes), bytes.length);
+  }
+
   /** Makes the scrollback smaller, at most 1,024 rows in a call. Returns whether there is more to do. */
   compactScrollback() {
     return wasm.tsvt_compact_scrollback(low, high, this.#live()) !== 0;
@@ -508,8 +554,20 @@ export class WasmTerminal {
         return { type: "directory", uri: text };
       case 4:
         return { type: "clipboard-write", selection: selectionOf(first), text };
-      default:
+      case 5:
         return { type: "clipboard-read", selection: selectionOf(first), code: first, end: second };
+      case 6:
+        return notification(text, decoder.decode(event.subarray(split)).split("\0"), first, second);
+      case 7:
+        return { type: "notification-close", id: text };
+      default:
+        return {
+          type: "unknown-sequence",
+          kind: (first & 1) !== 0 ? "apc" : "osc",
+          content: text,
+          truncated: (first & 2) !== 0,
+          terminator: second === 0 ? "\x07" : "\x1b\\",
+        };
     }
   }
 
@@ -1152,7 +1210,7 @@ export function moduleMemory() {
 }
 
 export function facadeStatus() {
-  return "tsvt-wasm-facade-v10";
+  return "tsvt-wasm-facade-v11";
 }
 
 /** The Unicode version of the width and grapheme tables. */

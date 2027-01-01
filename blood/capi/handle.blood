@@ -49,6 +49,9 @@ pub const EVENT_CLIPBOARD_WRITE: u32 = 13
 pub const EVENT_CLIPBOARD_READ: u32 = 14
 pub const EVENT_DRAG_AND_DROP: u32 = 15
 pub const EVENT_IMAGE_FILE: u32 = 16
+pub const EVENT_KITTY_NOTIFICATION: u32 = 17
+pub const EVENT_CLOSE_NOTIFICATION: u32 = 18
+pub const EVENT_UNKNOWN_SEQUENCE: u32 = 19
 
 /// A clipboard write that the program made and that waits for its answer.
 priv struct OpenWrite {
@@ -362,6 +365,21 @@ priv fn event_encode(e: tsvt.Event, id: u32, mut out: std.bytes.Bytes) -> u32 {
             push_text(mut out, body.view_of())
             EVENT_NOTIFICATION
         }
+        .KittyNotification(n) => {
+            encode_notification(mut out, n)
+            EVENT_KITTY_NOTIFICATION
+        }
+        .CloseNotification(id) => {
+            push_str_text(mut out, id)
+            EVENT_CLOSE_NOTIFICATION
+        }
+        .UnknownSequence(unknown) => {
+            out.push_byte(match unknown.kind { .Osc => 0, .Apc => 1 })
+            out.push_byte(if unknown.truncated { 1 } else { 0 })
+            out.push_byte(end_code(unknown.end))
+            push_text(mut out, unknown.content.view_of())
+            EVENT_UNKNOWN_SEQUENCE
+        }
         .Progress { state, value } => {
             out.push_byte(state)
             out.push_byte(match value {
@@ -424,6 +442,26 @@ priv fn event_encode(e: tsvt.Event, id: u32, mut out: std.bytes.Bytes) -> u32 {
         }
         _ => EVENT_NONE
     }
+}
+
+priv fn encode_notification(mut out: std.bytes.Bytes, n: tsvt.KittyNotification) {
+    out.push_byte(match n.occasion { .Always => 0, .Unfocused => 1, .Invisible => 2 })
+    out.push_byte(match n.urgency { .Low => 0, .Normal => 1, .Critical => 2 })
+    out.push_byte((if n.focus { 1 } else { 0 }) | (if n.report_activation { 2 } else { 0 }) | (if n.report_close { 4 } else { 0 }))
+    out.push_u32_le(n.expires_ms ?? 0xFFFF_FFFF)
+    push_str_text(mut out, n.id)
+    push_str_text(mut out, n.title)
+    push_str_text(mut out, n.body)
+    push_str_text(mut out, n.application)
+    push_str_text(mut out, n.sound)
+    push_list(mut out, n.buttons)
+    push_list(mut out, n.kinds)
+    push_list(mut out, n.icons)
+}
+
+priv fn push_list(mut out: std.bytes.Bytes, texts: Vec<str>) {
+    out.push_u32_le(texts.len().to_u32())
+    for text in texts { push_str_text(mut out, text) }
 }
 
 /// Writes a text as a u32 length and the bytes.

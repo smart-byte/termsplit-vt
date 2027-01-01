@@ -246,7 +246,27 @@ enum tsvt_event_kind {
      * below /proc, /sys or /dev except /dev/shm (look at the path with links and ".." resolved), and
      * read no more than `graphics_bytes` of the configuration. Only with TSVT_CAN_READ_IMAGE_FILES;
      * without it the program gets an error. */
-    TSVT_EVENT_IMAGE_FILE = 16
+    TSVT_EVENT_IMAGE_FILE = 16,
+    /* OSC 99: show a notification. While one with the same id is open, and the id is not empty, this
+     * one takes its place. u8 when to show it (0 always, 1 while the terminal has no keyboard focus, 2
+     * while it also can not be seen), u8 urgency (0 low, 1 normal, 2 critical), u8 flags (1 a click
+     * brings the terminal to the front, 2 the program waits for tsvt_notification_activated, 4 and for
+     * tsvt_notification_closed), u32 after how many milliseconds to close it (zero never, 0xFFFFFFFF
+     * as the system does), text id, text title (never empty), text body, text name of the program,
+     * text sound ("system", "silent" or another name), then three lists, each a u32 number of texts
+     * and those: the labels of the buttons, what kind of notification it is in the words of the
+     * program, and names of icons, the best first. The texts are UTF-8 without control characters but
+     * line feeds and tabs; do not take them for markup. Only with tsvt_set_notifications. */
+    TSVT_EVENT_KITTY_NOTIFICATION = 17,
+    /* OSC 99: close the notification with this id, if it is open. text id. Only with
+     * tsvt_set_notifications. */
+    TSVT_EVENT_CLOSE_NOTIFICATION = 18,
+    /* A whole OSC or APC sequence that the library does not handle, for a protocol of your own. u8
+     * kind (0 OSC, 1 APC), u8 whether it was longer, u8 end (0 BEL, 1 ST), text what is between the
+     * introducer and the end: without the bytes below 0x20 in an OSC, and without what is not ASCII in
+     * an APC. A malformed sequence of a known kind does not come. Only with
+     * tsvt_set_unknown_sequences. */
+    TSVT_EVENT_UNKNOWN_SEQUENCE = 19
 };
 
 enum tsvt_image_source {
@@ -300,6 +320,24 @@ enum tsvt_capability {
     TSVT_CAN_DRAG_AND_DROP = 8,
     /* It answers TSVT_EVENT_IMAGE_FILE. */
     TSVT_CAN_READ_IMAGE_FILES = 16
+};
+
+/* What you can do with Kitty's notifications, for tsvt_set_notifications. Programs hear of it when they
+ * ask. The event has what the program wants in any case. */
+enum tsvt_notification_support {
+    /* You show and close them. Without this bit the others mean nothing. */
+    TSVT_NOTIFY_SHOW = 1,
+    /* You can bring the terminal to the front after a click, and call tsvt_notification_activated. */
+    TSVT_NOTIFY_ACTIONS = 2,
+    /* You call tsvt_notification_closed. */
+    TSVT_NOTIFY_CLOSE_EVENTS = 4,
+    /* You show them only when the program wants it. */
+    TSVT_NOTIFY_OCCASIONS = 8,
+    TSVT_NOTIFY_BUTTONS = 16,
+    /* You know the sounds "system" and "silent". */
+    TSVT_NOTIFY_SOUNDS = 32,
+    TSVT_NOTIFY_URGENCY = 64,
+    TSVT_NOTIFY_EXPIRY = 128
 };
 
 /* What tsvt_format writes. */
@@ -1268,6 +1306,27 @@ size_t tsvt_placeholder_images(tsvt_terminal terminal, uint64_t row, tsvt_image_
  * and so does a tsvt_write without an answer. Returns false when no request waits, for a null `data` with another
  * length and for an invalid handle. */
 bool tsvt_answer_image_file(tsvt_terminal terminal, const uint8_t *data, size_t length);
+
+/* --- Notifications --- */
+
+/* Takes TSVT_EVENT_KITTY_NOTIFICATION and TSVT_EVENT_CLOSE_NOTIFICATION, with the TSVT_NOTIFY_* bits of what
+ * you can do; zero, as in a new terminal, turns them off. Returns false for other bits and for an invalid
+ * handle. */
+bool tsvt_set_notifications(tsvt_terminal terminal, uint32_t support);
+
+/* Tells the program that the user clicked on its notification, when the event asks for it. `button` is the
+ * number of the button, from 1 on, or zero for the notification itself. Pass the id of the event; nothing is
+ * sent for one with other characters than an id can have. Returns false for a null `id` with a length and
+ * for an invalid handle. */
+bool tsvt_notification_activated(tsvt_terminal terminal, const uint8_t *id, size_t length, uint32_t button);
+
+/* Tells the program that its notification is gone, for whatever reason, when the event asks for it. One that
+ * another with the same id replaced is not gone. Returns what tsvt_notification_activated does. */
+bool tsvt_notification_closed(tsvt_terminal terminal, const uint8_t *id, size_t length);
+
+/* Takes TSVT_EVENT_UNKNOWN_SEQUENCE, with at most `max_bytes` bytes of each sequence; zero, as in a new
+ * terminal, turns it off. Returns false for an invalid handle. */
+bool tsvt_set_unknown_sequences(tsvt_terminal terminal, size_t max_bytes);
 
 /* --- Clipboard, and drag and drop --- */
 

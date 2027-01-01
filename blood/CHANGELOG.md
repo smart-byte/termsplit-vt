@@ -30,6 +30,13 @@ All notable changes to TermSplit VT for Blood are documented in this file. The e
 - `Terminal.prompt_above` and `prompt_below` find the prompts of the shell (OSC 133) for a view that jumps, and
   `prompt_click_encode` writes what moves the cursor of the shell to a click. The C library has
   `tsvt_prompt_above`, `tsvt_prompt_below` and `tsvt_prompt_click_encode`, the browser module `promptClick`.
+- Notifications of Kitty (OSC 99) with buttons, icons, urgency and answers: `Host.notifications` turns on
+  `Event.KittyNotification` and `Event.CloseNotification`, and `Terminal.notification_activated` and
+  `notification_closed` answer the program. The C library has `tsvt_set_notifications`,
+  `tsvt_notification_activated` and `tsvt_notification_closed`, the browser module `setEvents`,
+  `notificationActivated` and `notificationClosed`. Without it they are ignored as before.
+- `Host.unknown_bytes` turns on `Event.UnknownSequence` for OSC and APC sequences that the engine does not
+  handle: `tsvt_set_unknown_sequences` in the C library, `setEvents` in the browser module.
 
 ### Changed
 

@@ -16,6 +16,7 @@ const validOptions = (): NumericTerminalOptions => ({
   rows: 24,
   scrollback: 10_000,
   imageStorageLimit: 0,
+  unknownSequences: 0,
   fontSize: 15,
   stemDarkening: 0,
   lineHeight: 1,
@@ -33,6 +34,17 @@ describe("runtime numeric validation", () => {
       expect(() => validateWasmTerminalConfig({ imageStorageLimit })).toThrow(RangeError);
     }
     validateTerminalNumericOptionMutation("imageStorageLimit", validOptions());
+  });
+
+  test("checks how much of an unknown sequence to keep", () => {
+    for (const unknownSequences of [-1, 1.5, Number.NaN, 2 ** 20 + 1]) {
+      const options = { ...validOptions(), unknownSequences };
+      expect(() => validateTerminalNumericOptions(options)).toThrow(RangeError);
+      expect(() => validateTerminalNumericOptionMutation("unknownSequences", options)).toThrow(
+        RangeError,
+      );
+    }
+    validateTerminalNumericOptionMutation("unknownSequences", validOptions());
   });
 
   test("accepts bounded terminal grids, including an explicitly empty internal grid", () => {

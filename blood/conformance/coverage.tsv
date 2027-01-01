@@ -1464,8 +1464,8 @@ terminal/UTF8Decoder.zig	ASCII	same		UTF8Decoder: ASCII
 terminal/UTF8Decoder.zig	Well formed utf-8	same		UTF8Decoder: Well formed utf-8
 terminal/UTF8Decoder.zig	Partially invalid utf-8	same		UTF8Decoder: Partially invalid utf-8
 terminal/apc.zig	unknown APC command	same		apc: unknown APC command
-terminal/apc.zig	capture unknown APC command	internal	The Handler keeps unknown APC content up to a private limit; the public interface does not expose unknown APC content.	
-terminal/apc.zig	capture short unknown APC command	internal	The Handler keeps unknown APC content up to a private limit; the public interface does not expose unknown APC content.	
+terminal/apc.zig	capture unknown APC command	same		apc: capture unknown APC command
+terminal/apc.zig	capture short unknown APC command	same		apc: capture short unknown APC command
 terminal/apc.zig	disabled known APC protocol is not unknown	absent	Handler.enable(.glyph, false) switches the Glyph Protocol off; the public Config has no such switch.	
 terminal/apc.zig	garbage Kitty command	same		apc: garbage Kitty command
 terminal/apc.zig	Kitty command with overflow u32	same		apc: Kitty command with overflow u32
@@ -2029,7 +2029,7 @@ terminal/c/terminal.zig	set progress_report callback	absent	C ABI: result codes,
 terminal/c/terminal.zig	set program_status callback	absent	C ABI: result codes, sized option structs and null pointer rules are not run by this package	c/terminal: set program_status callback
 terminal/c/terminal.zig	set semantic_prompt callback	absent	clearing a callback has no counterpart; PromptEvent.error carries the OSC 133 D err= text and is checked with the other marks	c/terminal: set semantic_prompt callback
 terminal/c/terminal.zig	set reset callback	internal	userdata and callback registration of the C API are internal; the visible part (one Reset event) is the test in the last column	c/terminal: set reset callback
-terminal/c/terminal.zig	set unknown_sequence callback	absent	the public interface reports no unknown sequences	
+terminal/c/terminal.zig	set unknown_sequence callback	absent	C ABI: result codes, sized option structs and null pointer rules are not run by this package	
 terminal/c/terminal.zig	set pwd_changed callback	absent	C ABI: result codes, sized option structs and null pointer rules are not run by this package	c/terminal: set pwd_changed callback
 terminal/c/terminal.zig	set clipboard_write callback	absent	clearing the callback (set null) has no public counterpart; OSC 52 texts, selectors, malformed input and iTerm2 Copy are translated	c/terminal: set clipboard_write callback
 terminal/c/terminal.zig	clipboard_write without callback is unsupported and silent	internal	C effect install state (the trampoline); no callback exists in the public interface	
@@ -2890,64 +2890,64 @@ terminal/osc/parsers/kitty_color.zig	OSC 21: kitty color protocol without alloca
 terminal/osc/parsers/kitty_color.zig	OSC 21: kitty color protocol double reset	internal	checks the parser state after a reset; the parser is internal	
 terminal/osc/parsers/kitty_color.zig	OSC 21: kitty color protocol reset after invalid	internal	checks the parser state after a reset and an invalid byte; the parser is internal	
 terminal/osc/parsers/kitty_color.zig	OSC 21: kitty color protocol no key	same		osc/parsers/kitty_color: OSC 21: kitty color protocol no key
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: empty metadata and payload	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: empty metadata with payload	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: payload size limits	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: unknown prefix does not hide dotted identifier	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: single parameter i	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: repeated parameter i	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: multiple types	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: a 1	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: a 2	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: a 3	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: a 4	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: c 1	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: c 2	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: c 3	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: d 1	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: d 2	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: d 3	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: e 1	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: e 2	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: e 3	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: f 1	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: f 2	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: g 1	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: g 2	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: i 1	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: i 2	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: i 3	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: i 4	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: i 5	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: i 6	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: n 1	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: n 2	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: o 1	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: o 2	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: o 3	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: o 4	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: o 5	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: p 1	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: p 2	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: p 3	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: p 4	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: p 5	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: p 6	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: p 7	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: p 8	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: p 9	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: s 1	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: t 1	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: t 2	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: u 1	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: u 2	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: u 3	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: u 4	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: w 1	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: w 2	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: w 3	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: w 4	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
-terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: w 5	absent	OSC 99 (kitty desktop notifications) is not dispatched by the engine: no Notification or reply for it	
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: empty metadata and payload	internal	A notification without a text is not shown, so the metadata of this one is not public. Its defaults are checked by the test with a payload.	osc/parsers/kitty_desktop_notification: OSC 99: empty metadata and payload
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: empty metadata with payload	absent	Everything but g, the name of icon data, is checked. The engine takes no icon data.	osc/parsers/kitty_desktop_notification: OSC 99: empty metadata with payload
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: payload size limits	same		osc/parsers/kitty_desktop_notification: OSC 99: payload size limits
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: unknown prefix does not hide dotted identifier	same		osc/parsers/kitty_desktop_notification: OSC 99: unknown prefix does not hide dotted identifier
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: single parameter i	same		osc/parsers/kitty_desktop_notification: OSC 99: single parameter i
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: repeated parameter i	same		osc/parsers/kitty_desktop_notification: OSC 99: repeated parameter i
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: multiple types	internal	The protocol has kinds in base64, and the engine decodes them; the texts of this test are none. The same list in base64 is checked.	osc/parsers/kitty_desktop_notification: OSC 99: multiple types
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: a 1	same		osc/parsers/kitty_desktop_notification: OSC 99: a 1
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: a 2	same		osc/parsers/kitty_desktop_notification: OSC 99: a 2
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: a 3	same		osc/parsers/kitty_desktop_notification: OSC 99: a 3
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: a 4	same		osc/parsers/kitty_desktop_notification: OSC 99: a 4
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: c 1	same		osc/parsers/kitty_desktop_notification: OSC 99: c 1
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: c 2	same		osc/parsers/kitty_desktop_notification: OSC 99: c 2
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: c 3	same		osc/parsers/kitty_desktop_notification: OSC 99: c 3
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: d 1	same		osc/parsers/kitty_desktop_notification: OSC 99: d 1
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: d 2	same		osc/parsers/kitty_desktop_notification: OSC 99: d 2
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: d 3	same		osc/parsers/kitty_desktop_notification: OSC 99: d 3
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: e 1	same		osc/parsers/kitty_desktop_notification: OSC 99: e 1
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: e 2	internal	The payload is public only after it is decoded; that it is shows the flag.	osc/parsers/kitty_desktop_notification: OSC 99: e 2
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: e 3	same		osc/parsers/kitty_desktop_notification: OSC 99: e 3
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: f 1	same		osc/parsers/kitty_desktop_notification: OSC 99: f 1
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: f 2	same		osc/parsers/kitty_desktop_notification: OSC 99: f 2
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: g 1	absent	g names icon data, which the engine does not take.	
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: g 2	absent	g names icon data, which the engine does not take.	
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: i 1	same		osc/parsers/kitty_desktop_notification: OSC 99: i 1
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: i 2	same		osc/parsers/kitty_desktop_notification: OSC 99: i 2
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: i 3	same		osc/parsers/kitty_desktop_notification: OSC 99: i 3
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: i 4	same		osc/parsers/kitty_desktop_notification: OSC 99: i 4
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: i 5	same		osc/parsers/kitty_desktop_notification: OSC 99: i 5
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: i 6	same		osc/parsers/kitty_desktop_notification: OSC 99: i 6
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: n 1	same		osc/parsers/kitty_desktop_notification: OSC 99: n 1
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: n 2	same		osc/parsers/kitty_desktop_notification: OSC 99: n 2
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: o 1	same		osc/parsers/kitty_desktop_notification: OSC 99: o 1
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: o 2	same		osc/parsers/kitty_desktop_notification: OSC 99: o 2
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: o 3	same		osc/parsers/kitty_desktop_notification: OSC 99: o 3
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: o 4	same		osc/parsers/kitty_desktop_notification: OSC 99: o 4
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: o 5	same		osc/parsers/kitty_desktop_notification: OSC 99: o 5
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: p 1	absent	A question for the open notifications gets no answer; the test checks that its payload is no text.	osc/parsers/kitty_desktop_notification: OSC 99: p 1
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: p 2	same		osc/parsers/kitty_desktop_notification: OSC 99: p 2
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: p 3	same		osc/parsers/kitty_desktop_notification: OSC 99: p 3
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: p 4	same		osc/parsers/kitty_desktop_notification: OSC 99: p 4
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: p 5	absent	The engine takes no icon data; the test checks that its payload is no text.	osc/parsers/kitty_desktop_notification: OSC 99: p 5
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: p 6	same		osc/parsers/kitty_desktop_notification: OSC 99: p 6
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: p 7	same		osc/parsers/kitty_desktop_notification: OSC 99: p 7
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: p 8	same		osc/parsers/kitty_desktop_notification: OSC 99: p 8
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: p 9	same		osc/parsers/kitty_desktop_notification: OSC 99: p 9
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: s 1	same		osc/parsers/kitty_desktop_notification: OSC 99: s 1
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: t 1	same		osc/parsers/kitty_desktop_notification: OSC 99: t 1
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: t 2	same		osc/parsers/kitty_desktop_notification: OSC 99: t 2
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: u 1	same		osc/parsers/kitty_desktop_notification: OSC 99: u 1
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: u 2	same		osc/parsers/kitty_desktop_notification: OSC 99: u 2
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: u 3	same		osc/parsers/kitty_desktop_notification: OSC 99: u 3
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: u 4	same		osc/parsers/kitty_desktop_notification: OSC 99: u 4
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: w 1	same		osc/parsers/kitty_desktop_notification: OSC 99: w 1
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: w 2	same		osc/parsers/kitty_desktop_notification: OSC 99: w 2
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: w 3	same		osc/parsers/kitty_desktop_notification: OSC 99: w 3
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: w 4	same		osc/parsers/kitty_desktop_notification: OSC 99: w 4
+terminal/osc/parsers/kitty_desktop_notification.zig	OSC 99: w 5	same		osc/parsers/kitty_desktop_notification: OSC 99: w 5
 terminal/osc/parsers/kitty_dnd_protocol.zig	OSC 72: metadata only, no payload	internal	the test reads the parsed metadata and payload of an OSC 72 packet; the public interface shows only the replies and drag events the packet causes	
 terminal/osc/parsers/kitty_dnd_protocol.zig	OSC 72: metadata and empty payload	internal	the test reads the parsed metadata and payload of an OSC 72 packet; the public interface shows only the replies and drag events the packet causes	
 terminal/osc/parsers/kitty_dnd_protocol.zig	OSC 72: metadata and non-empty payload	internal	the test reads the parsed metadata and payload of an OSC 72 packet; the public interface shows only the replies and drag events the packet causes	
@@ -3111,18 +3111,18 @@ terminal/osc/parsers/semantic_prompt.zig	Option.read click_events	same		osc/pars
 terminal/osc/parsers/semantic_prompt.zig	Option.read exit_code	same		osc/parsers/semantic_prompt: Option.read exit_code
 terminal/osc/parsers/semantic_prompt.zig	OSC 133: exit codes reject digit separators	same		osc/parsers/semantic_prompt: OSC 133: exit codes reject digit separators
 terminal/osc/parsers/unknown.zig	OSC unknown: prefix state names are the bytes consumed	internal	checks the parser state names; the parser is internal	
-terminal/osc/parsers/unknown.zig	OSC unknown: disabled by default	internal	the engine reports no unknown OSC; the sequence causes no event (the test also checks the parser fields, which are internal)	osc/parsers/unknown: OSC unknown: disabled by default
-terminal/osc/parsers/unknown.zig	OSC unknown: reported	absent	the engine reports no unknown OSC (osc.blood returns None for an unsupported number); the report with its content and truncation flag is not in the public interface. An application would use it to log or forward sequences it does not know	
-terminal/osc/parsers/unknown.zig	OSC unknown: supported commands are unchanged	absent	the negative checks for unknown reports have no public counterpart; the title that the supported command sets is checked	osc/parsers/unknown: OSC unknown: supported commands are unchanged
-terminal/osc/parsers/unknown.zig	OSC unknown: aborted sequences are dropped	internal	an aborted sequence is checked by the absence of an event, which stands for the dropped report	osc/parsers/unknown: OSC unknown: aborted sequences are dropped
-terminal/osc/parsers/unknown.zig	OSC unknown: truncated at the limit	absent	the engine reports no unknown OSC (osc.blood returns None for an unsupported number); the report with its content and truncation flag is not in the public interface: truncation at the limit is visible only through that report	
-terminal/osc/parsers/unknown.zig	OSC unknown: limit smaller than the identifier	absent	the engine reports no unknown OSC (osc.blood returns None for an unsupported number); the report with its content and truncation flag is not in the public interface: the identifier that exceeds the limit is visible only through that report	
+terminal/osc/parsers/unknown.zig	OSC unknown: disabled by default	internal	No event comes; the test also checks the parser state, which is internal.	osc/parsers/unknown: OSC unknown: disabled by default
+terminal/osc/parsers/unknown.zig	OSC unknown: reported	internal	Every case but the one without a terminator is checked; only the parser itself can end without one.	osc/parsers/unknown: OSC unknown: reported
+terminal/osc/parsers/unknown.zig	OSC unknown: supported commands are unchanged	same		osc/parsers/unknown: OSC unknown: supported commands are unchanged
+terminal/osc/parsers/unknown.zig	OSC unknown: aborted sequences are dropped	same		osc/parsers/unknown: OSC unknown: aborted sequences are dropped
+terminal/osc/parsers/unknown.zig	OSC unknown: truncated at the limit	same		osc/parsers/unknown: OSC unknown: truncated at the limit
+terminal/osc/parsers/unknown.zig	OSC unknown: limit smaller than the identifier	same		osc/parsers/unknown: OSC unknown: limit smaller than the identifier
 terminal/osc/parsers/unknown.zig	OSC unknown: fixed tier does not allocate	internal	the test selects the capture tier and the allocator of the unknown-OSC capture, which the public interface does not have	
 terminal/osc/parsers/unknown.zig	OSC unknown: allocating tier	internal	the test selects the capture tier and the allocator of the unknown-OSC capture, which the public interface does not have	
 terminal/osc/parsers/unknown.zig	OSC unknown: large limit without allocator uses fixed buffer	internal	the test selects the capture tier and the allocator of the unknown-OSC capture, which the public interface does not have	
 terminal/osc/parsers/unknown.zig	OSC unknown: allocation failure falls back to fixed buffer	internal	the test selects the capture tier and the allocator of the unknown-OSC capture, which the public interface does not have	
 terminal/osc/parsers/unknown.zig	OSC unknown: allocation failure while growing truncates	internal	the test selects the capture tier and the allocator of the unknown-OSC capture, which the public interface does not have	
-terminal/osc/parsers/unknown.zig	OSC unknown: nextSlice matches per-byte parsing	internal	the parser keeps the unknown body in its capture; the split invariance has no public counterpart beyond the absence of reports	
+terminal/osc/parsers/unknown.zig	OSC unknown: nextSlice matches per-byte parsing	same		osc/parsers/unknown: OSC unknown: nextSlice matches per-byte parsing
 terminal/page.zig	Mask	internal	Zig bitmask type with no counterpart in the Blood engine	
 terminal/page.zig	Mask nested field path	internal	Zig bitmask type with no counterpart in the Blood engine	
 terminal/page.zig	Page.layout can take a maxed capacity	internal	page layout arithmetic; page internals	
@@ -3662,8 +3662,8 @@ terminal/stream_continuation.zig	tracker reports writer failure and defers alloc
 terminal/stream_terminal.zig	render hold effect fires on synchronized output transitions only	absent	render_hold is an embedder callback on mode 2026 transitions; no public event; an application snapshots the frame when a synchronized update begins	
 terminal/stream_terminal.zig	render hold effect can snapshot the frame when the hold begins	absent	render_hold snapshot callback with RenderState; the public interface has no render hold callback, so the frame cannot be captured at the start of a hold	
 terminal/stream_terminal.zig	resize clears synchronized output on unchanged cell dimensions	same	the check of the cell size and the screen state goes through CSI 14 t; the clearing of mode 2026 is visible through has_mode	stream_terminal: resize clears synchronized output on unchanged cell dimensions
-terminal/stream_terminal.zig	unknown APC effect callback	absent	unknown_sequence callback for APC strings; the public interface reports no unknown APC or OSC, so an embedder cannot receive them	
-terminal/stream_terminal.zig	unknown OSC effect callback	absent	unknown_sequence callback for OSC strings; the public interface reports no unknown OSC, so an embedder cannot receive them	
+terminal/stream_terminal.zig	unknown APC effect callback	differs	DIFFERENCES.md, What the application is told: Unknown sequences	stream_terminal: unknown APC effect callback
+terminal/stream_terminal.zig	unknown OSC effect callback	same		stream_terminal: unknown OSC effect callback
 terminal/stream_terminal.zig	resize reports mode 2048 geometry	same	mode 2048 report is read from the replies; the enabling report is drained first	stream_terminal: resize reports mode 2048 geometry
 terminal/stream_terminal.zig	resize suppresses mode 2048 reports	differs	DIFFERENCES.md, What the application is told: A program turns on the size reports of mode 2048 before the application has set the size of a cell	stream_terminal: resize suppresses mode 2048 reports
 terminal/stream_terminal.zig	resize failure preserves terminal state and does not write	internal	forces an allocation failure in the resize; the public interface has no way to inject one	

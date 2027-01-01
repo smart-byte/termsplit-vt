@@ -955,6 +955,9 @@ pub const CALL_TICK: u64 = 3
 /// The kind of `Step.Call` that packs the scrollback.
 pub const CALL_COMPACT: u64 = 8
 
+/// The kind of `Step.Call` that changes what the embedder takes, also in the middle of a sequence.
+pub const CALL_HOST: u64 = 9
+
 /// The kind of `Step.Call` that sets or clears a default color.
 pub const CALL_COLOR: u64 = 6
 
@@ -965,6 +968,10 @@ priv fn apply_call(mut t: tsvt.Terminal, k: u64, a: u64, b: u64, selection: u8, 
     else if k == CALL_TICK { let _ = t.tick_images((a % 1000000000) * 100) }
     else if k == 4 { t.set_visible(a % 2 == 0) }
     else if k == 5 { t.set_color_scheme(.Some(scheme)) }
+    else if k == CALL_HOST {
+        t.host.unknown_bytes = a % 64
+        t.host.notifications = tsvt.NotificationSupport.from_bits((b % 256).to_u32())
+    }
     else if k == CALL_COLOR {
         // Mostly the colors that the output uses: the defaults and the first 16 of the palette.
         let slot = match b % 8 {
@@ -1372,6 +1379,9 @@ priv fn take_queue(mut t: tsvt.Terminal, queue: u64, pick: u64, mut out: std.byt
 priv fn snapshot_step(mut run: Run) -> str {
     let bytes = snapshot_bytes(mut run.t)
     if !run.has_twin {
+        // It was not in use yet, so it missed the `CALL_HOST` steps.
+        run.twin.host.unknown_bytes = run.t.host.unknown_bytes
+        run.twin.host.notifications = run.t.host.notifications
         let r = run.twin.restore(bytes.view_of())
         if r is .Err(_) { return failure("snapshot_restore", "a snapshot of the terminal was refused") }
         run.has_twin = true
@@ -1485,12 +1495,16 @@ pub fn run_plan(p: Plan, timed: bool) -> (str, u64, u64) {
     (msg, run.timed_ns, run.timed_bytes)
 }
 
-/// Gives the embedder's capabilities to a terminal: clipboard read and write, images in files, and the
-/// program status and resume reports. The engine ignores these sequences without them.
+/// Gives the embedder's capabilities to a terminal: clipboard read and write, images in files, Kitty
+/// notifications, unknown sequences, and the program status and resume reports. The engine ignores these
+/// sequences without them.
 priv fn host_setup(mut t: tsvt.Terminal, host: Embedder) {
     t.host.clipboard_read = true
     t.host.clipboard_write = true
     t.host.image_files = true
+    t.host.notifications = tsvt.NotificationSupport.from_bits(255)
+    // Small, so that sequences are also cut off.
+    t.host.unknown_bytes = 24
     t.host.program_status = true
     t.host.program_resume = true
     // The drag protocol is ignored without this; plans that do not use it keep the default.

@@ -214,6 +214,14 @@ for in `next_ms`. A program on the same machine can also leave an image in a fil
 `TSVT_CAN_READ_IMAGE_FILES` that comes as `TSVT_EVENT_IMAGE_FILE`, and `tsvt_answer_image_file` takes the
 bytes; the library opens no files, and the header says what to check before you do.
 
+**Notifications.** OSC 9 and OSC 777 come as `TSVT_EVENT_NOTIFICATION`. The protocol of Kitty (OSC 99) with
+buttons, icons, urgency and answers is off until `tsvt_set_notifications` says what the embedder can do with
+it. Then `TSVT_EVENT_KITTY_NOTIFICATION` has a whole notification, also one that came in pieces, and
+`tsvt_notification_activated` and `tsvt_notification_closed` tell the program what became of it.
+
+**Your own sequences.** With `tsvt_set_unknown_sequences`, every OSC and APC that the library does not
+handle comes as `TSVT_EVENT_UNKNOWN_SEQUENCE`.
+
 **Clipboard and drag and drop.** A text that a program puts on the clipboard with OSC 52 always comes as
 `TSVT_EVENT_CLIPBOARD_TEXT`, and the embedder decides whether it gets there. Programs can read the
 clipboard only with `TSVT_CAN_READ_CLIPBOARD`, and write to it with OSC 5522 only with
