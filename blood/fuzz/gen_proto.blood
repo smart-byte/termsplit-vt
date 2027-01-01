@@ -361,19 +361,28 @@ priv fn gen_placement(mut r: Rng, mut b: std.bytes.Bytes) {
     }
 }
 
-/// The chunks of a graphics command carrying `data` as base64, `m=` set on all but the last.
-priv fn push_chunks(mut b: std.bytes.Bytes, first: str, data: [u8]) {
+/// The chunks of a graphics command carrying `data` as base64, `m=` set on all but the last. Most runs have
+/// chunks of one size, and now and then one has a byte in it that the program did not mean.
+priv fn push_chunks(mut r: Rng, mut b: std.bytes.Bytes, first: str, data: [u8]) {
+    let sizes: [u64; 6] = [4, 16, 64, 100, 1024, 4096]
+    let size = sizes[r.below(6)]
     let at: u64 = 0
     let k: u64 = 0
     while at < data.len() {
-        let end = std.num.min(at + 4096, data.len())
+        if r.chance(5) { size = sizes[r.below(6)] }
+        let end = std.num.min(at + size, data.len())
         let more: u64 = if end < data.len() { 1 } else { 0 }
         if k == 0 {
             b.push_str("\x1b_G$first,m=$more;")
         } else {
             b.push_str("\x1b_Gm=$more;")
         }
-        b.push_bytes(data[at..end])
+        let bad = if r.chance(3) { at + r.below(end - at) } else { end }
+        b.push_bytes(data[at..bad])
+        if bad < end {
+            b.push_byte(r.byte())
+            b.push_bytes(data[bad + 1..end])
+        }
         b.push_str("\x1b\\")
         at = end
         k += 1
@@ -428,7 +437,19 @@ priv fn gen_png_apc(mut r: Rng, mut b: std.bytes.Bytes) {
     first.push_str(",f=100,i=")
     put_num(mut first, 1 + r.below(4))
     gen_placement(mut r, mut first)
-    push_chunks(mut b, std.text.from_utf8_lossy(first.view_of()), data.view_of())
+    push_chunks(mut r, mut b, std.text.from_utf8_lossy(first.view_of()), data.view_of())
+}
+
+/// A graphics command that transmits random pixels, or the next frame of an image, in chunks. Now and then there
+/// are too many pixels or too few.
+priv fn gen_pixels_apc(mut r: Rng, mut b: std.bytes.Bytes) {
+    let (w, h, channels) = (1 + r.below(64), 1 + r.below(48), 3 + r.below(2))
+    let count = w * h * channels
+    if r.chance(10) { count = r.below(2 * count) }
+    let raw: Vec<u8> = []
+    for _ in 0..count { raw.push(r.byte()) }
+    let first = "a=${["T", "t", "f"][r.below(3)]},f=${channels * 8},s=${w},v=${h},i=${1 + r.below(4)}"
+    push_chunks(mut r, mut b, first, base64(raw.view_of()).view_of())
 }
 
 /// Ends an OSC string with BEL or with ST, at random.
@@ -614,6 +635,7 @@ pub fn gen_proto(mut r: Rng, mut b: std.bytes.Bytes) {
     else if k == 5 { gen_status_report(mut r, mut b) }
     else if k == 6 { gen_resume(mut r, mut b) }
     else if k == 7 { gen_placeholder(mut r, mut b) }
-    else if k < 10 { gen_png_apc(mut r, mut b) }
+    else if k == 8 { gen_png_apc(mut r, mut b) }
+    else if k == 9 { gen_pixels_apc(mut r, mut b) }
     else { gen_sixel(mut r, mut b) }
 }

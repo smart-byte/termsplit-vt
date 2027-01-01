@@ -224,12 +224,16 @@ priv fn kgfx_frame_error_message(error: KgfxFrameError) -> str {
 
 /// Decodes a transmission's payload and stores it, mirroring the protocol's order of checks.
 /// Returns the reply, and the stored image id (0 when nothing was stored).
-priv fn kgfx_finish_transmission(mut st: KgfxState, pend: KgfxPending) -> (KgfxReply, u32, bool) {
+priv fn kgfx_finish_transmission(mut st: KgfxState, move pend: KgfxPending) -> (KgfxReply, u32, bool) {
     let t: KgfxTransmission = pend.transmission
-    let pixels: KgfxPixels = match kgfx_complete_pixels(t.format, t.compressed, t.width, t.height, pend.data.view_of(), false, kgfx_image_limit(st), mut st.work) {
+    let whole = kgfx_raw_len(t, kgfx_image_limit(st))
+    let pixels: KgfxPixels = if whole != 0 && pend.data.len() == whole {
+        // The pixels stay where they arrived.
+        KgfxPixels { width: t.width, height: t.height, format: t.format, data: kgfx_fit(std.mem.replace(mut pend.data, std.bytes.Bytes.new())) }
+    } else { match kgfx_complete_pixels(t.format, t.compressed, t.width, t.height, pend.data.view_of(), false, kgfx_image_limit(st), mut st.work) {
         .Ok(p) => p
         .Err(e) => return (kgfx_reply_error(pend.image_id, pend.image_number, pend.placement_id, kgfx_image_error_message(e)), 0u32, false)
-    }
+    } }
     let implicit: bool = pend.image_id == 0u32 && pend.image_number == 0u32
     let id: u32 = pend.image_id
     if id == 0u32 {
@@ -257,6 +261,57 @@ priv fn kgfx_finish_transmission(mut st: KgfxState, pend: KgfxPending) -> (KgfxR
         return (kgfx_silent_reply(), id, true)
     }
     (kgfx_ok_reply(id, pend.image_number, pend.placement_id), id, false)
+}
+
+/// Whether a part of an image may lie whole in `input` from `at` on, behind the `G` of its command. Most data of a
+/// large image comes in parts that say nothing but that more follow, each as long as the `last` one.
+@inline(always)
+@overflow(wrap)
+priv fn kgfx_part_begins(input: [u8], at: u64, last: u64) -> bool {
+    input[at..input.len()].starts_with(b"m=1;") && input.len() - at - 4 >= last
+}
+
+/// Takes the parts of an image that begin at `from` and returns where the last one ends, or `from` when the parser
+/// has to do it. With `complete`, `input` ends where its command does. Otherwise a part must have the ESC behind it
+/// that ends its string. Nothing of a part that is damaged or too large is taken.
+@inline(never)
+@overflow(wrap)
+priv fn kgfx_take_parts(mut st: KgfxState, input: [u8], from: u64, complete: bool) -> u64 {
+    let last = if st.pending is .Some(load) && !complete { load.part } else { 0 }
+    if st.pending is .None || !kgfx_part_begins(input, from, last) { return from }
+    let limit = kgfx_image_limit(st)
+    let .Some(load) = std.mem.replace(mut st.pending, .None) else { return from }
+    let whole = kgfx_raw_len(load.transmission, limit)
+    // A part has at most 4,096 characters by the protocol.
+    let bytes: [u8; 3076] = [0; 3076]
+    let (at, taken) = (from, from)
+    while kgfx_part_begins(input, at, last) {
+        let count = kgfx_base64_run(input[at + 4..input.len()], mut bytes)
+        let end = at + 4 + count
+        let ends = if complete { end == input.len() } else { end < input.len() && input[end] == 0x1B }
+        if !ends || load.data.len() + count / 4 * 3 > limit { break }
+        kgfx_append(mut load.data, bytes[0..count / 4 * 3], whole)
+        last = count
+        taken = end
+        if !input[end..input.len()].starts_with(b"\x1b\\\x1b_G") { break }
+        at = end + 5
+    }
+    load.part = last
+    st.pending = .Some(move load)
+    taken
+}
+
+/// Appends `bytes` to what has arrived of an image. `whole` is how much the program says will come, or zero.
+@overflow(wrap)
+priv fn kgfx_append(mut data: std.bytes.Bytes, bytes: [u8], whole: u64) {
+    let room = data.len() + bytes.len()
+    // Enough must have arrived before the program is given what it says it needs.
+    if room > data.cap() && room <= whole && whole <= data.len() * 8 {
+        let larger = std.bytes.Bytes.with_capacity(whole)
+        larger.push_bytes(data.view_of())
+        data = move larger
+    }
+    data.push_bytes(bytes)
 }
 
 /// Bytes of an image that is sent as it is, or zero when its size does not follow from the command.
@@ -317,7 +372,7 @@ priv fn kgfx_transmit(mut st: KgfxState, move cmd: KgfxCommand, move display: Op
         kgfx_delete_replaced(mut st, pend.image_id)
         return KgfxStep { reply: kgfx_reply_error(pend.image_id, pend.image_number, pend.placement_id, kgfx_image_error_message(error)), cursor: none, changed: false }
     }
-    pend.data.push_bytes(cmd.data.view_of())
+    if pend.data.is_empty() { pend.data = std.bytes.Bytes.from_vec(move cmd.data) } else { kgfx_append(mut pend.data, cmd.data.view_of(), kgfx_raw_len(pend.transmission, kgfx_image_limit(st))) }
     if t.more_chunks {
         st.pending = .Some(pend)
         return KgfxStep { reply: kgfx_silent_reply(), cursor: none, changed: false }
@@ -325,7 +380,7 @@ priv fn kgfx_transmit(mut st: KgfxState, move cmd: KgfxCommand, move display: Op
     // Not when the first part arrives: the old image is shown until the new one is complete.
     kgfx_delete_replaced(mut st, pend.image_id)
     let placed_display: Option<KgfxDisplay> = pend.display
-    let (reply, image_id, implicit): (KgfxReply, u32, bool) = kgfx_finish_transmission(mut st, pend)
+    let (reply, image_id, implicit): (KgfxReply, u32, bool) = kgfx_finish_transmission(mut st, move pend)
     if !(reply.message == "OK") || image_id == 0u32 {
         return KgfxStep { reply: reply, cursor: none, changed: false }
     }

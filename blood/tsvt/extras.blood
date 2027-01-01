@@ -97,6 +97,7 @@ priv const IMAGE_FILE_NAME_MAX: u64 = 4096
 /// change, as the protocol requires.
 priv fn graphics_run(mut t: Terminal, body: [u8]) {
     if t.config.graphics_bytes == 0 { return }
+    if t.extras.len() != 0 && kgfx_take_parts(mut t.extras[0].graphics, body, 0, true) != 0 { return graphics_prune(mut t) }
     let .Ok(cmd) = kgfx_parse_command(body) else { return }
     extras_need(mut t)
     if t.host.image_files && t.config.events && image_file_of(cmd) is .Some(file) {

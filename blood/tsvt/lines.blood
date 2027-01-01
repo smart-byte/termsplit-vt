@@ -31,17 +31,20 @@ priv fn lines_take(mut t: Terminal, input: [u8], from: u64) -> u64 {
     let lines: [u64; 128] = [0; 128]
     let keeps = t.top == 0 && t.screen.history.row_limit != 0
     let at = from
-    if !keeps {
-        let (skipped, end) = lines_unseen(input[from..input.len()], t.cols, t.bottom - t.top + 1)
+    while !keeps {
+        let (skipped, end) = lines_unseen(input[at..input.len()], t.cols, t.bottom - t.top + 1)
         if t.top == 0 { t.screen.scrolled += skipped }
         at += end
+        // It looks at 8 KiB. Another look pays only if it need not go over most of them again.
+        if end < 4096 { break }
     }
+    let room = t.cols + 1024
     loop {
         // Neither making room for headers nor for text may move the text of lines that have no
         // header in the page yet.
         let most = LINES_MAX
         let bare = t.modes & MODE_LINEFEED != 0
-        let rest = input[at..std.num.min(input.len(), at + LINES_BYTES)]
+        let rest = input[at..std.num.min(input.len(), at + room)]
         if keeps {
             let used = t.screen.history.base + t.rows
             if used == t.screen.history.page.lines.len() {
@@ -58,6 +61,8 @@ priv fn lines_take(mut t: Terminal, input: [u8], from: u64) -> u64 {
         if count == 0 { break }
         text_append(mut t.screen.history.page, rest[0..end])
         at += end
+        // Short lines would leave most of the room in the page unused.
+        room = std.num.min(end / count * LINES_MAX + t.cols + 2, LINES_BYTES)
         if t.top != 0 {
             lines_insert(mut t, lines[count - std.num.min(count, t.bottom - t.top)..count])
         } else if keeps {

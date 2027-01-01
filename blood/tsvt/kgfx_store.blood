@@ -84,6 +84,8 @@ priv struct KgfxPending {
     pub image_number: u32
     pub placement_id: u32
     pub frame: Option<KgfxFrameLoad>
+    /// Characters of the last part that `kgfx_take_parts` took. The next one is rarely shorter.
+    part: u64 = 0
 }
 
 /// All graphics state of one screen. Empty and allocation-free until a command stores something.

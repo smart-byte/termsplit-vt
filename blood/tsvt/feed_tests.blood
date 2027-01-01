@@ -114,6 +114,29 @@ test "write takes all input when the event queue has room" {
     assert test_screen(t) == "abc"
 }
 
+test "many lines in one write do the same as in several" {
+    for (count, most) in [(6000u64, 3u64), (1300, 12), (300, 80)] {
+        // Lines that are never seen are skipped 64 bytes at a time, so how many are left differs.
+        for more in 0..20u64 {
+            let lines = std.bytes.Bytes.new()
+            for i in 0..count + more { lines.push_str("${test_repeat("${i % 10}", i % most)}\r\n") }
+            for margins in ["", "\x1b[3;10r", "\x1b[1;10r"] {
+                for scrollback_rows in [0u64, 5000] {
+                    let ends: Vec<(u64, std.bytes.Bytes)> = []
+                    for step in [100u64, lines.len()] {
+                        let t = Terminal.new(Config { cols: 80, rows: 24, scrollback_rows })
+                        test_feed(mut t, "$margins\x1b[10H")
+                        images_test_write(mut t, lines.view_of(), step)
+                        ends.push((t.first_row() + t.scrollback_rows(), snap_with_images(mut t)))
+                    }
+                    assert ends[0].0 == ends[1].0
+                    assert ends[0].1.view_of() == ends[1].1.view_of()
+                }
+            }
+        }
+    }
+}
+
 test "a UTF-8 character split over two writes is printed once" {
     let t = Terminal.new(Config { cols: 5, rows: 2 })
     let _ = t.write(b"\xe7")

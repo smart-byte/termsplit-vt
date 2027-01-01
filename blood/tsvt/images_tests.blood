@@ -520,3 +520,265 @@ test "deleting a range frees an image that nothing can name again" {
     test_feed(mut t, images_test_apc("a=d,d=r,x=2147483647,y=2147483647;"))
     assert t.image(2147483647) is .None
 }
+
+/// Writes `input` in pieces of `step` bytes.
+priv fn images_test_write(mut t: Terminal, input: [u8], step: u64) {
+    let at: u64 = 0
+    while at < input.len() {
+        let end = std.num.min(at + step, input.len())
+        test_write(mut t, input[at..end])
+        at = end
+    }
+}
+
+/// Replies and pixels of image 1 after `input`, which arrives in pieces of `step` bytes.
+priv fn images_test_sent(input: str, step: u64) -> (str, Vec<u8>) {
+    let t = test_terminal(10, 4, "")
+    t.host.cell_width = 10
+    t.host.cell_height = 20
+    images_test_write(mut t, std.bytes.of_str(input), step)
+    let pixels: Vec<u8> = if t.image_pixels(1) is .Some(all) { all.to_vec() } else { [] }
+    (test_replies(mut t), pixels)
+}
+
+test "an image is the same however its data is cut into commands and writes" {
+    for (format, width) in [(24u64, 50u64), (32, 41), (24, 43), (32, 37), (32, 1600)] {
+        let pixels: Vec<u8> = []
+        for i in 0..width * 2 * (format / 8) { pixels.push(((i * 151 + 7) & 0xFF).to_u8()) }
+        let encoded = std.bytes.Bytes.new()
+        b64_encode(pixels.view_of(), mut encoded)
+        for part in [4u64, 60, 64, 68, 128, 200, 1000, 4092, 4096, 4100] {
+            // `q=0` changes nothing, but such a part is not recognized by its first bytes.
+            for keys in ["", "q=0,"] {
+                let input = std.bytes.Bytes.new()
+                let at: u64 = 0
+                while at < encoded.len() {
+                    let end = std.num.min(at + part, encoded.len())
+                    let first = if at == 0 { "a=T,i=1,f=${format},s=${width},v=2," } else { keys }
+                    let more = if end < encoded.len() { 1u64 } else { 0 }
+                    input.push_str("\x1b_G${first}m=${more};")
+                    input.push_bytes(encoded.view_range(at, end))
+                    input.push_str("\x1b\\")
+                    at = end
+                }
+                let text = std.text.from_utf8_lossy(input.view_of())
+                for step in [1u64, 7, 100, 100000] {
+                    let (reply, got) = images_test_sent(text, step)
+                    assert reply == "\x1b_Gi=1;OK\x1b\\"
+                    assert got == pixels
+                }
+            }
+        }
+    }
+}
+
+/// The replies to `input`, and the terminal with its images saved, after a first write of `cut` bytes and others of up
+/// to `step`. With `moved`, a restored copy takes over between them.
+priv fn images_test_after(input: [u8], cut: u64, step: u64, moved: bool) -> (str, Vec<u8>) {
+    let t = test_terminal(10, 4, "")
+    test_write(mut t, input[0..cut])
+    let replies = test_replies(mut t)
+    if moved {
+        let saved = snap_with_images(mut t)
+        t = test_terminal(3, 2, "")
+        assert t.restore(saved.view_of()) is .Ok(_)
+    }
+    images_test_write(mut t, input[cut..input.len()], step)
+    let rest = test_replies(mut t)
+    ("${replies}${rest}", snap_with_images(mut t).into_vec())
+}
+
+test "a graphics command does the same however its bytes are cut into writes" {
+    let letters = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWZnaGlqa2xtbm9wcXJzdHV2"
+    let inputs: Vec<Vec<u8>> = []
+    for body in [
+        "m=1;${letters}", "m=1;${letters}QUJD", "m=1;QUJDREVGR0hJ", "m=1;",
+        // A character that is no letter, in the first group of 16 and behind it, and white space.
+        "m=1;QUJD?EVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNk", "m=1;QUJDREVGR0hJSktMTU5P?FFSU1RVVldYWVphYmNk", "m=1;QUJDREVGR0hJSktM\nTU5P UFFSU1RVVldYWVphYmNk",
+        // Padding that belongs there, that does not, and that is missing.
+        "m=1;QUJDREVGR0hJSktMTQ==", "m=1;QUJDREVGR0hJSktMTQ==QUJDREVGR0hJSktM", "m=1;QUJDREVGR0hJSktMTQ", "m=1;QUJDREVGR0hJSktMT",
+        // Commands that only look like a part, that have the look of one inside, or that come between two parts.
+        "m=1,q=2;${letters}", "m=01;${letters}", "m=1", "m=1;QUJDGm=1;${letters}", "x=1,Ga=q,i=3,f=24,s=1,v=1;AAAA", "a=q,i=3,f=24,s=1,v=1;AAAA", "a=d,d=I,i=1;",
+    ] { inputs.push(std.bytes.of_str(images_test_apc(body))) }
+    // A byte that belongs to no string, CAN, SUB, ST in one byte and as part of a character, and other sequences.
+    for end in [b"\x07\x1b\\".to_vec(), b"\x18".to_vec(), b"\x1a".to_vec(), b"\x9c".to_vec(), b"\xc3\x9c\x1b\\".to_vec(), b"\x1b[C".to_vec(), b"\x1b".to_vec(), b"\x1b\\x".to_vec(), b"\x1b\\\x1b_\xc3\xa9".to_vec(), std.bytes.of_str("")] {
+        let input = std.bytes.of_str("\x1b_Gm=1;${letters}")
+        for b in end { input.push(b) }
+        inputs.push(input)
+    }
+    // SOS and PM strings do nothing.
+    for body in ["Xm=1;", "^m=1;", "Xa=q,i=3,f=24,s=1,v=1;", "^a=q,i=3,f=24,s=1,v=1;"] {
+        inputs.push(std.bytes.of_str("\x1b${body[0..1]}G${body[1..body.len()]}${letters}\x1b\\"))
+    }
+    // Nothing is left of a sequence that the string interrupts.
+    inputs.push(b"\x1b[1$\x9fGm=1;QUJD\x1bE".to_vec())
+    inputs.push(b"\x1b[1$\x9fGm=01;QUJD\x1bE".to_vec())
+    for twice in inputs {
+        let input = std.bytes.of_str(images_test_apc("a=T,i=1,f=24,s=100,v=1,m=1;AAAA"))
+        for _ in 0..2u64 { for b in twice { input.push(b) } }
+        let whole = images_test_after(input, 0, input.len(), false)
+        assert images_test_after(input, 0, 1, false) == whole
+        for cut in 1..input.len() {
+            assert images_test_after(input, cut, input.len(), false) == whole
+            assert images_test_after(input, cut, input.len(), true) == whole
+        }
+    }
+}
+
+test "a damaged part of an image is left out, and the next one continues" {
+    for step in [1u64, 1000] {
+        for bad in ["A", "AA?A", "=AAA", "AAAAA"] {
+            let first = images_test_apc("a=t,i=1,f=24,s=1,v=2,m=1;AAAA")
+            let broken = images_test_apc("m=1;${bad}")
+            let last = images_test_apc("m=0;AQID")
+            let (reply, got) = images_test_sent("${first}${broken}${last}", step)
+            assert reply == "\x1b_Gi=1;OK\x1b\\"
+            assert got == [0u8, 0, 0, 1, 2, 3]
+        }
+    }
+}
+
+test "a part that exceeds the memory for images ends the transmission" {
+    for letters in [8u64, 16, 64] {
+        let part = images_test_apc("m=1;${test_repeat("A", letters)}")
+        let full = 3 + letters / 4 * 6
+        // Two parts fill the memory to the last byte, or the second one is a byte too long.
+        for (limit, fit) in [(full, 2u64), (full + 2, 2), (full - 1, 1)] {
+            for step in [1u64, 1000] {
+                let t = Terminal.new(Config { cols: 10, rows: 4, graphics_bytes: limit })
+                images_test_write(mut t, std.bytes.of_str("${images_test_apc("a=t,i=1,f=24,s=1,v=2,m=1;AAAA")}${test_repeat(part, fit)}"), step)
+                assert test_replies(mut t) == ""
+                let .Some(load) = t.extras[0].graphics.pending else { return assert false }
+                assert load.data.len() == 3 + letters / 4 * 3 * fit
+                images_test_write(mut t, std.bytes.of_str(part), step)
+                assert test_replies(mut t) == "\x1b_Gi=1;ENOSPC: image storage full\x1b\\"
+                assert t.extras[0].graphics.pending is .None
+            }
+        }
+    }
+}
+
+test "an image that arrives in parts takes no more memory than its pixels" {
+    // The size that the program names is no reason to reserve it all.
+    let t = Terminal.new(Config { cols: 10, rows: 4, graphics_bytes: 64 * 1024 * 1024 })
+    test_feed(mut t, images_test_apc("a=t,i=1,f=32,s=4000,v=4000,m=1;AAAA"))
+    test_feed(mut t, images_test_apc("m=1;AAAA"))
+    let .Some(load) = t.extras[0].graphics.pending else { return assert false }
+    assert load.data.len() == 6
+    assert load.data.cap() < 1000
+    let text = test_repeat("A", 4096)
+    let u = Terminal.new(Config { cols: 10, rows: 4, graphics_bytes: 64 * 1024 * 1024 })
+    test_feed(mut u, images_test_apc("a=t,i=1,f=24,s=128,v=80,m=1;${text}"))
+    for _ in 0..8u64 { test_feed(mut u, images_test_apc("m=1;${text}")) }
+    let .Some(load) = u.extras[0].graphics.pending else { return assert false }
+    assert load.data.len() == 27648
+    assert load.data.cap() == 30720
+    test_feed(mut u, images_test_apc("m=0;${text}"))
+    assert test_replies(mut u) == "\x1b_Gi=1;OK\x1b\\"
+    assert u.extras[0].graphics.images[0].data.len() == 30720
+}
+
+/// Feeds `first` and then `part` `count` times. Returns how often the memory for the image was taken anew.
+priv fn images_test_growth(first: str, part: str, count: u64) -> u64 {
+    let t = Terminal.new(Config { cols: 10, rows: 4, graphics_bytes: 1 << 20 })
+    test_feed(mut t, images_test_apc(first))
+    let (taken, cap) = (0u64, 0u64)
+    for _ in 0..count {
+        test_feed(mut t, images_test_apc("m=1;${part}"))
+        let .Some(load) = t.extras[0].graphics.pending else { return count }
+        if load.data.cap() != cap { taken += 1 }
+        cap = load.data.cap()
+    }
+    taken
+}
+
+test "small parts of an image copy what has arrived only a few times" {
+    for first in ["a=t,i=1,f=100,m=1;AAAA", "a=t,i=1,f=32,s=9,v=9,o=z,m=1;AAAA", "a=t,i=1,f=24,s=1,v=1,m=1;AAAA", "a=t,i=1,f=24,s=100,v=100,m=1;AAAA"] {
+        for part in ["AAAA", "AAAAAAAAAAAAAAAA"] { assert images_test_growth(first, part, 3000) < 20 }
+    }
+}
+
+/// The ends of the writes that bring `length` bytes: a single one, or two long ones and single bytes at the end.
+priv fn images_test_ends(length: u64) -> Vec<Vec<u64>> {
+    [[length], [length / 2, length - 7, length - 6, length - 5, length - 4, length - 3, length - 2, length - 1, length]]
+}
+
+priv fn images_test_pieces(mut t: Terminal, input: [u8], ends: [u64]) {
+    let at: u64 = 0
+    for end in ends {
+        test_write(mut t, input[at..end])
+        at = end
+    }
+}
+
+test "a command beyond 65 MiB does nothing, however it is cut into writes" {
+    let text = test_repeat(test_repeat("A", 4096), KGFX_COMMAND_MAX_BYTES / 4096)
+    for (extra, sent) in [("", true), ("AAAA", false)] {
+        let input = std.bytes.of_str(images_test_apc("m=1;${text}${extra}"))
+        for ends in images_test_ends(input.len()) {
+            let t = Terminal.new(Config { cols: 10, rows: 4, graphics_bytes: 320_000_000 })
+            test_feed(mut t, images_test_apc("a=t,i=1,f=32,s=10000,v=8000,m=1;AAAA"))
+            images_test_pieces(mut t, input.view_of(), ends.view_of())
+            let .Some(load) = t.extras[0].graphics.pending else { return assert false }
+            assert load.data.len() == if sent { 3 + KGFX_COMMAND_MAX_BYTES / 4 * 3 } else { 3u64 }
+        }
+    }
+}
+
+test "a command with one byte too many is dropped, however it is cut into writes" {
+    let keys = "a=q,i=1,f=24,s=1,v=1;"
+    let text = test_repeat(test_repeat("A", 4096), KGFX_COMMAND_MAX_BYTES / 4096)
+    let most = apc_capture_limit(b"G") + STRING_SLACK - 1 - keys.len()
+    for (length, reply) in [(most, "\x1b_Gi=1;EINVAL: invalid data\x1b\\"), (most + 1, "")] {
+        let input = std.bytes.of_str(images_test_apc("${keys}${text[0..length]}"))
+        for ends in images_test_ends(input.len()) {
+            let t = test_terminal(10, 4, "")
+            images_test_pieces(mut t, input.view_of(), ends.view_of())
+            assert test_replies(mut t) == reply
+        }
+    }
+}
+
+test "the last part of an image may be damaged or empty" {
+    let begin = images_test_apc("a=t,i=1,f=24,s=1,v=2,m=1;AAAA")
+    let damaged = images_test_apc("m=0;A?ID")
+    let (reply, got) = images_test_sent("${begin}${damaged}${images_test_apc("m=0;AQID")}", 1000)
+    assert reply == "\x1b_Gi=1;OK\x1b\\"
+    assert got == [0u8, 0, 0, 1, 2, 3]
+    let (empty, whole) = images_test_sent("${begin}${images_test_apc("m=1;AQID")}${images_test_apc("m=0;")}", 1000)
+    assert empty == "\x1b_Gi=1;OK\x1b\\"
+    assert whole == [0u8, 0, 0, 1, 2, 3]
+}
+
+test "a part of an image frees the images that left the screen" {
+    for step in [1u64, 1000] {
+        let t = Terminal.new(Config { cols: 10, rows: 3, scrollback_rows: 0 })
+        test_feed(mut t, images_test_apc("a=T,f=24,s=1,v=1,c=1,r=1;AAAA"))
+        test_feed(mut t, images_test_apc("a=t,i=1,f=24,s=1,v=3,m=1;AAAA"))
+        test_feed(mut t, "\n\n\n\n")
+        assert t.image(2147483647) is .Some(_)
+        images_test_write(mut t, std.bytes.of_str(images_test_apc("m=1;AAAA")), step)
+        assert t.image(2147483647) is .None
+    }
+}
+
+test "compressed images, PNG files and animation frames may arrive in parts" {
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGPgEpHTMLIBAAI3ANNbVlHYAAAAAElFTkSuQmCC"
+    for (keys, text) in [("a=t,i=1,f=100", png), ("a=t,i=1,f=24,s=2,v=1,o=z", "eJxjZGJmYWUDAAA+ABY="), ("a=f,i=1,f=24,s=2,v=1", "AQIDBAUGBwgJ")] {
+        let setup = images_test_apc("a=t,i=1,f=24,s=2,v=1;AAAAAAAA")
+        let (_, whole) = images_test_sent("${setup}${images_test_apc("${keys};${text}")}${images_test_apc("a=a,i=1,c=2")}", 1000)
+        assert whole.len() != 0
+        for part in [4u64, 8, 20] {
+            let input = std.bytes.Bytes.new()
+            let bytes = std.bytes.of_str(text)
+            let at: u64 = 0
+            while at < bytes.len() {
+                let end = std.num.min(at + part, bytes.len())
+                input.push_str(images_test_apc("${if at == 0 { "${keys}," } else { "" }}m=${if end < bytes.len() { 1u64 } else { 0 }};${std.text.from_utf8_lossy(bytes[at..end])}"))
+                at = end
+            }
+            let (_, got) = images_test_sent("${setup}${std.text.from_utf8_lossy(input.view_of())}${images_test_apc("a=a,i=1,c=2")}", 1000)
+            assert got == whole
+        }
+    }
+}

@@ -772,12 +772,27 @@ priv const STRING_HEAD: u64 = 8
 @overflow(wrap)
 priv fn parse_string(mut t: Terminal, input: [u8], from: u64) -> u64 {
     let state = t.parser.state
+    if state == STATE_APC_STRING && input[from] == 'G' && t.parser.capture.is_empty() && !t.parser.overflow && t.extras.len() != 0 {
+        let end = kgfx_take_parts(mut t.extras[0].graphics, input, from + 1, false)
+        if end != from + 1 {
+            graphics_prune(mut t)
+            let _ = parse_anywhere(mut t, input[end])
+            return end + 1
+        }
+    }
     let at = from
     let end = input.len()
     while at < end {
         let stop = payload_end(input, at)
         if stop > at {
             t.parser.scalar_need = 0
+            if state == STATE_APC_STRING && input[at] == 'G' && stop < end && input[stop] == 0x1B && t.parser.capture.is_empty() && !t.parser.overflow && stop - at <= string_limit(t, input[at..at + 1]) {
+                // A whole graphics command, which needs no copy.
+                apc_apply(mut t, input[at..stop])
+                replies_check(mut t)
+                let _ = parse_anywhere(mut t, input[stop])
+                return stop + 1
+            }
             string_put(mut t, input[at..stop])
             at = stop
             if at == end { return at }
@@ -825,6 +840,16 @@ priv fn parse_string(mut t: Terminal, input: [u8], from: u64) -> u64 {
     at
 }
 
+/// Whether all of the 64 bytes are 0x20-0x7E.
+@inline(always)
+@overflow(wrap)
+priv fn payload_block(bytes: [u8]) -> bool {
+    let low = std.simd.u8x16.splat(0x20)
+    let a = std.simd.u8x16.max(std.simd.u8x16.load_slice(bytes, 0) - low, std.simd.u8x16.load_slice(bytes, 16) - low)
+    let b = std.simd.u8x16.max(std.simd.u8x16.load_slice(bytes, 32) - low, std.simd.u8x16.load_slice(bytes, 48) - low)
+    !(std.simd.u8x16.max(a, b) >= std.simd.u8x16.splat(0x5F)).any()
+}
+
 /// End of the run of bytes 0x20-0x7E from `from`, which every string takes as payload.
 @inline
 @overflow(wrap)
@@ -836,6 +861,7 @@ priv fn payload_end(input: [u8], from: u64) -> u64 {
         let other = ((chunk - std.simd.u8x32.splat(0x20)) >= std.simd.u8x32.splat(0x5F)).bitmask()
         if other != 0 { return at + other.trailing_zeros().to_u64() }
         at += 32
+        while at + 64 <= end && payload_block(input[at..at + 64]) { at += 64 }
     }
     while at < end && input[at] >= 0x20 && input[at] < 0x7F { at += 1 }
     at

@@ -23,6 +23,14 @@ const MAX_PALETTE_ENTRIES = 16;
 const MAX_WRITE_BYTES = 8 * 1024 * 1024;
 /** Bytes per call into the module, see `checkRoom`. */
 const WRITE_CHUNK_BYTES = 4096;
+/**
+ * Bytes per call that writes to one terminal while the module holds less than `LARGE_CHUNK_MEMORY`. Most parts
+ * of an image, of up to 4,096 characters each, then arrive whole, which the engine takes in faster. Such a call
+ * adds about 1.2 GB at most with rows of `MAX_COLUMNS` cells that end in a line drawing character, and as much
+ * as above with an image.
+ */
+const LARGE_CHUNK_BYTES = 64 * 1024;
+const LARGE_CHUNK_MEMORY = 2 ** 30;
 const SCRATCH_KEEP_BYTES = 16 * 1024 * 1024;
 const MAX_U32 = 0xffffffff;
 const MAX_POINT_VALUES = 2048;
@@ -358,8 +366,8 @@ export class WasmTerminal {
   }
 
   /**
-   * Feeds `input` in calls of up to `WRITE_CHUNK_BYTES`. The memory check comes before each call, so a
-   * refused write has applied the bytes before the refused call.
+   * Feeds `input` in calls of up to `LARGE_CHUNK_BYTES`, or `WRITE_CHUNK_BYTES` when memory is short. The
+   * memory check comes before each call, so a refused write has applied the bytes before the refused call.
    */
   write(input) {
     checkBytes(input);
@@ -368,7 +376,8 @@ export class WasmTerminal {
     let at = 0;
     do {
       checkMemory();
-      const piece = input.subarray(at, at + WRITE_CHUNK_BYTES);
+      const large = wasm.memory.buffer.byteLength < LARGE_CHUNK_MEMORY;
+      const piece = input.subarray(at, at + (large ? LARGE_CHUNK_BYTES : WRITE_CHUNK_BYTES));
       at += wasm.tsvt_write(low, high, index, put(piece), piece.length);
     } while (at < input.length);
   }

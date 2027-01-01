@@ -190,11 +190,24 @@ priv fn gen_apc(mut r: Rng, mut b: std.bytes.Bytes) {
     b.push_byte('\\')
 }
 
+/// Up to 20,000 bytes of plain lines, which the engine takes many at a time.
+priv fn gen_lines(mut r: Rng, mut b: std.bytes.Bytes) {
+    let most = [3u64, 12, 90, 200][r.below(4)]
+    // It takes them only without attributes and from the first column on.
+    b.push_str("\x1b[m\r")
+    for _ in 0..r.below(20_000 / most) {
+        put_word(mut r, mut b, r.below(most))
+        b.push_str("\r\n")
+    }
+}
+
 /// Text: printable runs, controls, wide characters, combining marks, characters from anywhere in
-/// Unicode, broken UTF-8 and long runs.
+/// Unicode, broken UTF-8, many lines and long runs.
 priv fn gen_text(mut r: Rng, mut b: std.bytes.Bytes) {
-    let k = r.below(19)
-    if k > 15 {
+    let k = r.below(20)
+    if k == 19 {
+        gen_lines(mut r, mut b)
+    } else if k > 15 {
         put_scalars(mut r, mut b, 1 + r.below(12))
     } else if k < 4 {
         put_word(mut r, mut b, 1 + r.below(120))

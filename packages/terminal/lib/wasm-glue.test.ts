@@ -6,6 +6,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { deflateSync } from "node:zlib";
 import { describe, expect, test, vi } from "vitest";
 
 const glueDirectory = resolve("lib/generated");
@@ -251,6 +252,24 @@ describe("generated WASM glue", () => {
     expect(Number(output)).toBeLessThan(4 * MiB);
   });
 
+  test("an image takes no more memory than its pixels", async () => {
+    const { glue, exports } = await fresh();
+    const terminal = new glue.WasmTerminal(80, 24, 0, NO_COLOR, NO_COLOR, NO_COLOR, [], 64 * MiB);
+    const send = (text: string) => terminal.write(new TextEncoder().encode(text));
+    const before = exports.memory.buffer.byteLength;
+    // Both take more room while they arrive: white space in the data, and the parts after a short first one.
+    for (let id = 1; id <= 64; id++) {
+      send(`\x1b_Ga=t,i=${id},f=24,s=1,v=1;AAAA${" ".repeat(MiB)}\x1b\\`);
+    }
+    for (let id = 65; id <= 4096; id++) {
+      send(`\x1b_Ga=t,i=${id},f=24,s=103,v=10,m=1;AAAA\x1b\\`);
+      send(`\x1b_Gm=1;${"A".repeat(4096)}\x1b\\\x1b_Gm=0;${"A".repeat(20)}\x1b\\`);
+    }
+    expect(terminal.imageInfo(4096)).toBeDefined();
+    expect(exports.memory.buffer.byteLength - before).toBeLessThan(16 * MiB);
+    terminal.free();
+  });
+
   // One write of repeats fills a terminal of 2^30 scrollback cells, which a module of over 2 GiB can
   // no longer hold under 3 GiB.
   const nearLimit = async () => {
@@ -273,6 +292,32 @@ describe("generated WASM glue", () => {
     }
     expect(refusal).toMatch(/memory budget/);
     expect(exports.memory.buffer.byteLength).toBeLessThan(3.5 * 1024 * MiB);
+    terminal.free();
+  }, 120_000);
+
+  // Unpacking this image takes over 400 MiB, once its last part is there.
+  const pixels = deflateSync(new Uint8Array(6324 * 6324 * 4)).toString("base64");
+  // One call into the module takes 64 KiB of output below 1 GiB, which holds 32,700 rows and the end of the image,
+  // and 4 KiB above it.
+  test.each([
+    [1024, 32_700, true],
+    [1024, 65_500, false],
+    [2048, 32_700, false],
+  ])("from just below %i MiB, %i rows and an image cannot pass the memory limit", async (start, count, complete) => {
+    const { glue, exports } = await fresh();
+    const allocate = exports.blood_alloc as (bytes: number, align: number) => number;
+    expect(allocate((start - 73) * MiB, 16)).not.toBe(0);
+    const none = NO_COLOR;
+    const terminal = new glue.WasmTerminal(4096, 24, 262_144, none, none, none, [], 160_000_000);
+    const send = (text: string) => terminal.write(new TextEncoder().encode(text));
+    send(`\x1b_Ga=t,i=1,f=32,s=6324,v=6324,o=z,m=1;${pixels}\x1b\\`);
+    expect(exports.memory.buffer.byteLength).toBeLessThan(start * MiB);
+    // Rows that end in a line drawing character take the most memory for the fewest bytes.
+    const rows = (lines: number) => "q\n".repeat(lines);
+    const output = `\x1b(0\x1b[?7l\x1b[4096C${rows(count)}\x1b_Gm=0;\x1b\\${rows(65_000)}`;
+    expect(() => send(output)).toThrow(/memory budget/);
+    expect(exports.memory.buffer.byteLength).toBeLessThan(3.25 * 1024 * MiB);
+    expect(terminal.imageInfo(1) !== undefined).toBe(complete);
     terminal.free();
   }, 120_000);
 

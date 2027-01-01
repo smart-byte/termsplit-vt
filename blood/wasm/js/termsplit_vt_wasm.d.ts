@@ -257,8 +257,9 @@ export class WasmTerminal {
   view(): WasmTerminalView;
   number(): number;
   /**
-   * Writes all of `input`, at most 8 MiB per call. The module's memory is checked before every 4 KiB
-   * of it: when that check fails the call throws, and the bytes before that point have been applied.
+   * Writes all of `input`, at most 8 MiB per call. The module's memory is checked before every 64 KiB
+   * of it, and from 1 GiB on before every 4 KiB: when that check fails the call throws, and the bytes
+   * before that point have been applied.
    */
   write(input: Uint8Array): void;
 }

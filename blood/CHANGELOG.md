@@ -50,6 +50,13 @@ All notable changes to TermSplit VT for Blood are documented in this file. The e
 - The engine is built with Blood 0.0.28.
 - The C library and the browser module are built with `--lto full`. The default splits a program into pieces
   that are optimized apart, which costs speed.
+- Uncompressed images sent through the Kitty graphics protocol arrive four times as fast: a busy Apple M3 Max
+  takes 5.7 GB of input per second instead of 1.4, and 3.3 with the browser module in Node, for RGBA frames of
+  320x180 pixels in parts of 4,096 characters. Compressed pixels need 23 % fewer instructions, and PNG files 5 %.
+- Plain lines that scroll need up to half as many instructions, and in writes of 64 KiB a sixth when most of them
+  are never seen.
+- The browser module checks its memory before every 64 KiB of a write instead of every 4 KiB, as long as it holds
+  less than 1 GiB.
 - `Terminal.write` and `tsvt_write` also stop early after about 10 ms of sequences that are slow for their
   length, such as copies of the whole screen or of large images. Before, 64 KiB of them could take over 20
   seconds. Callers that pass the unused rest again, as they had to before, need no change.

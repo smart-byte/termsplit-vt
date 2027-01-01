@@ -74,7 +74,7 @@ static const char *const others[] = {
     "\x1b_Ga=p,i=1,q=2\x1b\\", "\x1b_Ga=p,i=1,p=1,q=2\x1b\\", "\x1b_Ga=p,i=1,p=1,U=1,q=2\x1b\\", "\x1b_Ga=d\x1b\\", "\x1b_Ga=d,d=A\x1b\\", "\x1b_Ga=d,d=c\x1b\\", "\x1b_Ga=d,d=p,x=1,y=1\x1b\\",
     "\x1b_Ga=d,d=q,x=1,y=1,z=1\x1b\\", "\x1b_Ga=d,d=r,x=1,y=9999\x1b\\", "\x1b_Ga=d,d=x,x=1\x1b\\", "\x1b_Ga=d,d=y,y=1\x1b\\", "\x1b_Ga=d,d=z,z=0\x1b\\", "\x1b_Ga=d,d=i,i=1\x1b\\", "\x1b_Ga=d,d=I,i=1\x1b\\",
     "\x1b_Ga=d,d=n,I=1\x1b\\", "\x1b_Ga=t,f=24,s=1,v=1,q=2;AAAA\x1b\\", "\x1b_Ga=T,f=24,s=1,v=1,q=2;AAAA\x1b\\", "\x1b_Ga=q,i=1,f=24,s=1,v=1;AAAA\x1b\\", "\x1b_Ga=t,I=1,f=24,s=1,v=1,q=2;AAAA\x1b\\",
-    "\x1b_Ga=p,i=1,p=2,P=1,Q=1,q=2\x1b\\", "\x1b_Ga=p,i=1,p=1,r=9999,q=2\x1b\\",
+    "\x1b_Ga=p,i=1,p=2,P=1,Q=1,q=2\x1b\\", "\x1b_Ga=p,i=1,p=1,r=9999,q=2\x1b\\", "\x1b_Gm=1;AAAA\x1b\\", "\x1b_Gm=1;AAAA\x1b\\a",
     "\x1bPq~\x1b\\", "\x1bPq~\x1b\\\n", "\x1b[H\x1bPq~\x1b\\", "\x1bP0;1q@!50?@\x1b\\", "\x1bPq!9999~\x1b\\", "\x1bPq\"1;1;9999;9999\x1b\\", "\x1b[H\x1bPq\"1;1;9999;9999\x1b\\",
     "\x1bP0;1q\"1;1;9999;9999~\x1b\\", "\x1b[?1;1;0S", "\x1b[1;1;9999;9999;2;2$v",
 };
