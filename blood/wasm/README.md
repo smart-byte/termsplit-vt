@@ -20,7 +20,7 @@ of terminals that share one call, and a key encoder.
 
 ## Toolchain
 
-- Blood 0.0.25, pinned in `../workspace.blood`. Run `blood` inside this
+- Blood 0.0.28, pinned in `../workspace.blood`. Run `blood` inside this
   folder or in `blood/`; the workspace pin selects the version.
 - clang 22 and wasm-ld 22 from LLVM 22: set `BLOOD_CC` and `BLOOD_WASM_LD`.
 - Binaryen 132 `wasm-opt`: set `WASM_OPT`. Without it, `build.sh` looks for

@@ -69,7 +69,7 @@ X.Org's `app/rgb`.
 ## Blood (MIT)
 
 The C library (`blood/capi`) and the browser module (`blood/wasm`) contain compiled code of the standard
-library of [Blood](https://github.com/anomalyco/blood) 0.0.25: its runtime, containers, functions for bytes,
+library of [Blood](https://github.com/anomalyco/blood) 0.0.28: its runtime, containers, functions for bytes,
 text, hashes and numbers, and the inflate decoder, which reads the PNG and zlib data of Kitty graphics.
 
 - Copyright (c) 2026 Anomaly

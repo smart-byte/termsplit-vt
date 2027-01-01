@@ -4,6 +4,10 @@ All notable changes to `@termsplit/terminal` are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- The engine is built with Blood 0.0.28.
+
 ## [0.1.0] - 2026-12-31
 
 First public release, under the MIT License.

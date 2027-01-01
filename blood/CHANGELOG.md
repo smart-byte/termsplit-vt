@@ -6,6 +6,10 @@ All notable changes to TermSplit VT for Blood are documented in this file. The e
 
 ## [Unreleased]
 
+### Changed
+
+- The engine is built with Blood 0.0.28.
+
 ## [0.1.0] - 2026-12-31
 
 First public version, under the MIT License. `provenance.json` gives the origin of every file.

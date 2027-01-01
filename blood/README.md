@@ -4,7 +4,7 @@ This guide is for a program written in [Blood](https://github.com/anomalyco/bloo
 terminal engine `tsvt`. The code in it is copied from the files of `examples/`, which the test suite
 runs. The packages are `tsvt` (the engine), `tsvt-c` (the C
 library, see [capi/README.md](capi/README.md)), `tsvt-wasm` (the browser module) and `tsvt-examples`
-(the programs of this guide). The toolchain is Blood 0.0.25, as `workspace.blood` names it; see
+(the programs of this guide). The toolchain is Blood 0.0.28, as `workspace.blood` names it; see
 [CONTRIBUTING.md](../CONTRIBUTING.md) for how to install it.
 
 The engine does no input and output itself. It reads no clock and calls no function of the embedder.
@@ -497,14 +497,14 @@ A project that embeds the engine lists it as a dependency in its `package.blood`
 Package {
     name: "consumer"
     version: "0.1.0"
-    toolchain: "0.0.25"
+    toolchain: "0.0.28"
     deps: [
         Dep { name: "tsvt", source: .Git { url: "https://github.com/smart-byte/termsplit-vt", rev: "<full commit hash>", path: "blood/tsvt" }, caps: [] }
     ]
 }
 ```
 
-Replace `<full commit hash>` by the commit that you want. The `toolchain` line selects Blood 0.0.25, the version
+Replace `<full commit hash>` by the commit that you want. The `toolchain` line selects Blood 0.0.28, the version
 that the engine is tested with. Without it, Blood uses its default toolchain. Beside it, `main.blood` has the
 program:
 

@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 env:
-  BLOOD_VERSION: "0.0.25"
+  BLOOD_VERSION: "0.0.28"
 
 jobs:
   version:
@@ -52,7 +52,7 @@ jobs:
           archive="blood-${BLOOD_VERSION}-macos-arm64.tar.gz"
           base="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
           curl -fsSL "$base/$archive" -o "$RUNNER_TEMP/$archive"
-          (cd "$RUNNER_TEMP" && echo "d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566  $archive" | shasum -a 256 -c -)
+          (cd "$RUNNER_TEMP" && echo "67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1  $archive" | shasum -a 256 -c -)
           mkdir -p "$HOME/.local/blood"
           tar -xzf "$RUNNER_TEMP/$archive" -C "$HOME/.local/blood"
           echo "$HOME/.local/blood" >> "$GITHUB_PATH"

@@ -18,13 +18,13 @@ Blood and WebAssembly
 ---------------------
 
 The VT engine is written in Blood. The WebAssembly module is built with
-Blood compiler 0.0.25 and contains parts of Blood's standard library.
+Blood compiler 0.0.28 and contains parts of Blood's standard library.
 It also contains adaptations of Ghostty, whose key tables are
 based on those of foot, tables derived from the Unicode Character Database
 with rules from uucode, and X11 color names. The license text of each
 component follows.
 
-https://github.com/anomalyco/blood/tree/v0.0.25
+https://github.com/anomalyco/blood/tree/v0.0.28
 
 Blood (MIT)
 -----------

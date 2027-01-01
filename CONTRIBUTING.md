@@ -6,13 +6,13 @@ examples.
 
 ## Tools
 
-- Blood 0.0.25, the compiler that `blood/workspace.blood` pins. Install the release archive for your
+- Blood 0.0.28, the compiler that `blood/workspace.blood` pins. Install the release archive for your
   machine from the [Blood releases](https://github.com/anomalyco/blood/releases), check it against
   `SHA256SUMS.txt`, and unpack it into one folder. On Linux, `host` is `linux-arm64` or `linux-x86_64`, and
   `sha256sum` replaces `shasum -a 256`:
 
   ```sh
-  ver=0.0.25
+  ver=0.0.28
   host=macos-arm64
   archive="blood-$ver-$host.tar.gz"
   base="https://github.com/anomalyco/blood/releases/download/v$ver"

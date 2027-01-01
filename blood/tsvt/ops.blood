@@ -165,7 +165,7 @@ priv fn line_feed(mut t: Terminal) {
 }
 
 /// Moves the cursor down by one row, scrolling at the bottom margin.
-@inline
+@inline(always)
 @overflow(wrap)
 priv fn row_next(mut t: Terminal) {
     let y = t.screen.y

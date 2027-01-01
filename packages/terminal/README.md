@@ -428,7 +428,7 @@ terminal.free();
 ## Building from source
 
 The WebAssembly module is built from the Blood sources in the repository.
-Building it needs the Blood compiler 0.0.25 (the version pinned in
+Building it needs the Blood compiler 0.0.28 (the version pinned in
 `blood/workspace.blood`), `clang` and `wasm-ld` of LLVM 22, named by `BLOOD_CC` and
 `BLOOD_WASM_LD`, and Binaryen (`wasm-opt`, a dev dependency of this package). See
 [`CONTRIBUTING.md`](./CONTRIBUTING.md).
