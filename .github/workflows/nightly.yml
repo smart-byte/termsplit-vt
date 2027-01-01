@@ -1,0 +1,165 @@
+name: Nightly fuzzing
+
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: Minutes of each campaign
+        default: "60"
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: "0.0.28"
+  BLOOD_SHA256: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+  MINUTES: ${{ inputs.minutes || '60' }}
+
+jobs:
+  fuzz:
+    name: Campaigns (${{ matrix.build }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - build: release
+            flags: --release
+          - build: address sanitizer
+            flags: --dev --asan
+          - build: tiny engine
+            flags: --release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          set -eu
+          archive="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
+          curl -fsSL "$base/$archive" -o "$RUNNER_TEMP/$archive"
+          (cd "$RUNNER_TEMP" && echo "$BLOOD_SHA256  $archive" | sha256sum -c -)
+          mkdir -p "$HOME/.local/blood"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$HOME/.local/blood"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+
+      - name: Install Clang and LLVM tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+
+      - name: Put the tiny engine in place of the engine
+        if: matrix.build == 'tiny engine'
+        working-directory: blood
+        run: |
+          python3 fuzz/tools/tiny_engine.py tsvt "$RUNNER_TEMP/tiny"
+          rm -r tsvt
+          mv "$RUNNER_TEMP/tiny" tsvt
+
+      - name: Build the fuzzer
+        working-directory: blood
+        run: |
+          blood pkg fetch
+          blood build fuzz ${{ matrix.flags }} -o "$RUNNER_TEMP/tsvt-fuzz"
+
+      # Each run has a billion seeds of its own; campaigns.sh gives every process 100 million of them.
+      - name: Run the campaigns
+        env:
+          ASAN_OPTIONS: quarantine_size_mb=0
+        run: |
+          FIRST=$((GITHUB_RUN_NUMBER * 1000000000 + 1)) TSVT_FUZZ="$RUNNER_TEMP/tsvt-fuzz" \
+            bash blood/fuzz/campaigns.sh "$(nproc)" "$MINUTES" "$RUNNER_TEMP/out"
+
+      - name: Keep the plans that failed
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: plans-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/out
+          retention-days: 30
+
+  compare:
+    name: Comparison with libghostty-vt
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      ZIG_VERSION: "0.17.0"
+      ZIG_SHA256: 1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }} and Zig ${{ env.ZIG_VERSION }}
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          blood="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          zig="zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
+          curl -fsSLO "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/$blood"
+          curl -fsSLO "https://ziglang.org/download/${ZIG_VERSION}/$zig"
+          printf '%s  %s\n' "$BLOOD_SHA256" "$blood" "$ZIG_SHA256" "$zig" | sha256sum -c -
+          mkdir -p "$HOME/.local/blood" "$HOME/.local/zig"
+          tar -xzf "$blood" -C "$HOME/.local/blood"
+          tar -xJf "$zig" -C "$HOME/.local/zig" --strip-components=1
+          printf '%s\n' "$HOME/.local/blood" "$HOME/.local/zig" >> "$GITHUB_PATH"
+
+      - name: Install Clang and LLVM tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+
+      - name: Build both libraries, the fuzzer and the comparison
+        working-directory: blood/fuzz/interfaces
+        run: |
+          (cd "$GITHUB_WORKSPACE/blood" && blood pkg fetch && blood build fuzz --release -o "$RUNNER_TEMP/tsvt-fuzz")
+          "$GITHUB_WORKSPACE/blood/capi/c/build.sh" "$RUNNER_TEMP/capi"
+          ./build_ghostty.sh "$RUNNER_TEMP/ghostty-source" "$RUNNER_TEMP/ghostty"
+          ./build_compare.sh "$RUNNER_TEMP/capi" "$RUNNER_TEMP/ghostty" "$RUNNER_TEMP/compare"
+          ./build_c.sh "$RUNNER_TEMP/capi" "$RUNNER_TEMP/plan-runner"
+
+      - name: Check that every example of DIFFERENCES.md still differs
+        run: '"$RUNNER_TEMP/compare" --examples blood/DIFFERENCES.md'
+
+      - name: Compare random plans
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          cd "$RUNNER_TEMP"
+          for process in $(seq 0 $(($(nproc) - 1))); do
+            first=$(((GITHUB_RUN_NUMBER * 100 + process) * 100000))
+            {
+              failed=0
+              SHOW_KNOWN=1 ./compare --seeds ./tsvt-fuzz "$first" 4000 60 || failed=1
+              SHOW_KNOWN=1 ./compare --dense "$first" 50000 || failed=1
+              exit "$failed"
+            } > "out/compare-$process.txt" &
+          done
+          failed=0
+          for job in $(jobs -p); do wait "$job" || failed=1; done
+          grep -h '^plans=' out/compare-*.txt
+          grep -hA1 -E 'differs in|signal' out/compare-*.txt || true
+          exit "$failed"
+
+      # Also after the comparison failed, because a difference can stay open for days.
+      - name: Run plans through the C library with sanitizers
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          cd "$RUNNER_TEMP"
+          for seed in $(seq 1 1000); do
+            ./tsvt-fuzz gen $((GITHUB_RUN_NUMBER * 1000 + seed)) 200 > out/c.plan
+            ./plan-runner out/c.plan > out/c.txt || { cat out/c.txt; exit 1; }
+          done
+
+      - name: Keep the output
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: comparison
+          path: ${{ runner.temp }}/out
+          retention-days: 30

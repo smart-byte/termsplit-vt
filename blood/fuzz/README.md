@@ -4,8 +4,8 @@ Fuzzer and regression tests for the `tsvt` terminal engine. It generates byte st
 frame update, search, selection, format, snapshot, damage, embedder answers, encoders, timed writes), runs each
 plan on the engine and on a twin fed the same bytes, and reports the first failed check with its kind.
 
-The checks are rules that hold for every input. The fuzzer has no second engine to compare with, so it cannot
-tell whether a sequence does what it should: the tests of the engine and `conformance/` do that.
+The checks are rules that hold for every input. They cannot tell whether a sequence does what it should: the
+tests of the engine, `conformance/` and the comparison with libghostty-vt (below) do that.
 
 ## Build and run
 
@@ -49,6 +49,30 @@ Bad arguments, a file that cannot be read or is not a plan, and a count or step 
 - `interfaces/cross_check.sh FUZZ_BIN PLAN_DIR PLAN_RUNNER_C_BIN WASM_MODULE_DIR` with `CROSS_OUT` set: compares
   the snapshot of each plan from the three implementations.
 
+## Comparison with libghostty-vt
+
+`interfaces/c/compare.c` feeds the same input to TermSplit VT and to libghostty-vt, both through their C
+libraries, and compares the terminals they end with: every cell and row mark, the scrollback, the cursor, the
+modes, the colors, the title, the working directory and the replies.
+
+    interfaces/build_ghostty.sh SOURCE_DIR GHOSTTY        # fetches and builds the pinned revision with Zig
+    ../capi/c/build.sh CAPI
+    interfaces/build_compare.sh CAPI GHOSTTY compare
+    ./compare --seeds ./tsvt-fuzz FROM COUNT STEPS        # COUNT plans from seed FROM on
+    ./compare --dense FROM COUNT                          # COUNT plans of edits on a screen of a few cells
+    ./compare PLAN...                                     # plan files
+    ./compare --examples ../DIFFERENCES.md                # every example there must still differ
+
+`DIFFERENCES.md` in the folder above explains where the two engines differ on purpose. Sequences that it names
+are left out of the input. What follows from the state of the terminal, such as a cursor in a resize, is found
+by the field that differs and by what the shortened input holds (`known` in the source); the comparison then
+goes on without the cause. `SHOW_KNOWN=1` prints these too: read them after a change of a resize or of margins,
+because a fault there can look like a known difference. Anything else is printed as a short example, in the
+form that `DIFFERENCES.md` uses, and is either a fault or a new line for that file.
+
+Not compared: images, events, keyboard and mouse encoding, search and selection, and the steps of a plan other
+than `write`, `resize`, `reset` and `clear`.
+
 ## Campaigns
 
     TSVT_FUZZ=./tsvt-fuzz bash campaigns.sh PROCESSES MINUTES OUTDIR [STEPS]
@@ -56,7 +80,12 @@ Bad arguments, a file that cannot be read or is not a plan, and a count or step 
 Runs PROCESSES campaign processes in parallel for MINUTES each. Process p takes seeds from FIRST + p * 100000000
 (FIRST defaults to 1), in chunks of 200 seeds. The output has one summary line per process (seeds, calls,
 findings, processor time), the findings with their seed and kind, the totals and the processor hours. When the
-time limit stops a process, its notes file names the last seed it finished.
+time limit stops a process, its notes file names the last seed it finished. The exit status is 3 when there is a
+finding.
+
+`.github/workflows/nightly.yml` runs campaigns every night with three builds (release, address sanitizer, and the
+tiny engine below) and the comparison with libghostty-vt, each night with seeds that were not used before. A
+failed run keeps its plans as an artifact. Add the shortest one to `fuzz_tests.blood` with the repair.
 
 Sanitizer builds (`--dev --asan`) need `ASAN_OPTIONS=quarantine_size_mb=0`: the default quarantine of 256 MB
 counts as resident memory, so the memory bound reports plans that are fine (`memory_bound` on a one-call plan).

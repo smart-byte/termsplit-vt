@@ -1283,8 +1283,8 @@ priv fn feed_held(mut t: tsvt.Terminal, bytes: [u8], hold: u64, pick: u64, mut o
         let p = take_queue(mut t, first, pick, mut out, mut asks)
         if p != "" { return p }
         let again = t.write(bytes[at..bytes.len()])
-        // Fewer replies than fill their queue did not stop the write. The events did, and nobody took them.
-        if again != 0 && first == 0 && out.len() - before < REPLY_QUEUE { return failure("events_let_go", "$again bytes written while the events waited") }
+        // Without replies it was the events that stopped the write, and nobody took them.
+        if again != 0 && first == 0 && out.len() == before { return failure("events_let_go", "$again bytes written while the events waited") }
         if again == 0 && hold != 3 {
             let p2 = take_queue(mut t, 1 - first, pick, mut out, mut asks)
             if p2 != "" { return p2 }

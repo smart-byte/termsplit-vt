@@ -8,7 +8,8 @@
 # default 1). Process p runs the seeds from FIRST + p * 100000000 on, in chunks of 200 seeds, until
 # MINUTES have passed. Each finding is written to OUTDIR/pP/ as seed-N.plan, seed-N.min.plan and
 # seed-N.test.blood. Every chunk that the time limit stops is reported with the last seed it finished,
-# so nothing ends without a line.
+# so nothing ends without a line. Exit 3 when there is a finding, or a campaign that ended for another
+# reason than the time limit.
 set -u
 set -o pipefail
 
@@ -86,3 +87,4 @@ cat "$out"/p*/time.txt | awk '
     END { printf "cpu: user=%.1fs sys=%.1fs total=%.2f hours\n", user, sys, (user + sys) / 3600 }
 '
 echo "wall: $(( ($(date +%s) - start) / 60 )) minutes"
+if grep -qE '^seed=[0-9]+ failed' "$out"/p*/log.txt || grep -qs 'campaign exit' "$out"/p*/notes.txt; then exit 3; fi

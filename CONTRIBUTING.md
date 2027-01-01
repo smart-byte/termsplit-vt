@@ -116,6 +116,9 @@ The browser module has the size that the root README quotes when you measure it 
   The campaign runs seeds 1 to 1000 with at most 200 calls each. A failing seed is written to
   `out/seed-N.min.plan` and as a test in `out/seed-N.test.blood`. Report a failure with that plan and
   the commit of the engine; the plan alone reproduces the run.
+- `blood/fuzz/interfaces/c/compare.c` runs the same input through libghostty-vt and compares the results; see
+  `blood/fuzz/README.md`. A change of `blood/DIFFERENCES.md` needs it: every example there has to differ.
+- `.github/workflows/nightly.yml` runs all of this every night with new seeds.
 
 The examples in `examples/doom-*` are under GPL-2.0 in part. A change to one of those files keeps its
 license; `THIRD_PARTY_NOTICES.md` lists them.

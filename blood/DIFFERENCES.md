@@ -16,7 +16,7 @@ The library either does not know them or leaves them to the application around i
 | `1 1 0 '\x1b[> q'` | Kitty's multiple cursors |
 | `1 1 0 '\x1bP$q*x\x1b\\'` | DECRQSS for `t`, `"p`, `"q`, `$}`, `$~`, `*x`, `*\|` |
 | `1 1 0 '\x1b[22t\x1b]2;a\x07\x1b[23t'` | The title stack |
-| `1 1 0 '\x1b[1;2;221m'` | SGR 221 ends bold and SGR 222 ends faint; SGR 22 ends both. |
+| `1 1 0 '\x1b[1;2;221mx'` | SGR 221 ends bold and SGR 222 ends faint; SGR 22 ends both. |
 | `1 1 0 '\x1b[?s\x1b[?7l\x1b[?r'` | XTSAVE and XTRESTORE without parameters save and restore all modes, as in Kitty. That includes the blinking of the cursor, which is mode 12. |
 | `80 24 0 '\x1b[36t'` | A program asks for 36 rows: DECSLPP (`CSI n t` from 24 on) and DECSNLS (`CSI n * \|`). The application gets `Event.ResizeRequest`. |
 
@@ -56,11 +56,14 @@ The library either does not know them or leaves them to the application around i
 
 | Example | Here | Ghostty |
 | --- | --- | --- |
-| `1 1 0 '\x1b[?2027ha\xcc\x81'` | A combining mark joins the character before it, also in a terminal of one column | The mark is lost |
+| `1 1 0 '\x1b[?2027ha\xcc\x81'` | A combining mark joins the character before it, also in a terminal of one column | The mark is lost, or it stands alone in the next row |
 | `2 1 0 '\x1b[?7laa\xcc\x81'` | With autowrap off, a mark after the last column joins the last cell | It joins the cell before the last |
 | `5 2 0 '\x1b[?2027h\x1bV\xe2\x98\x81\x1bW\xef\xb8\x8f\x1b[2J'` | A character that a variation selector makes wide keeps its own colors, protection and marks in both halves | The second half takes those of the pen, so an erase can leave one half behind |
 | `2 1 0 '\x1bV\xe7\x95\x8c\x1b[X'` | ECH on the second half of a protected wide character leaves the character alone | It erases it |
+| `5 1 0 '4\x1b[22J'` | ED 22 on a terminal without scrollback drops the rows | They are kept as scrollback |
 | `2 1 1000 'a\xe3\x81\x8c\x1b[K\r\xe1\x84\x9f'` | The placeholder at the end of a line, left there by a wide character that did not fit, becomes an ordinary blank when that character is erased | It stays a placeholder |
+| `3 2 0 'aaab\xe3\x81\x8c\x1b[Haa\xe3\x81\x8c'` | It stays when the character that it belongs to is written over an older wide character in the next row | It is lost, so the line no longer says that a character is missing at its end |
+| `1 1 9 '\xf0\x9f\x87\xb8\x1b[9b'` | Where REP has to print one character at a time, it stops after a full screen and leaves the cursor in the same column, so that a short sequence cannot ask for much work | It prints up to 65,535 characters |
 
 ## Resizing
 
@@ -68,9 +71,12 @@ The library either does not know them or leaves them to the application around i
 | --- | --- | --- |
 | `4 2 0 'ab\xe7\x95\x8c\x1b[1;3H' r3x2` | A cursor on a wide character goes with it to the next row | It stays at the end of the row before |
 | `1 1 0 r1x2 'aa\x1b[Ha' r1x1` | A cursor whose row leaves the screen loses its pending wrap | It keeps it |
+| `1 3 0 'abc\x1b[H1' r2x1` | The cursor of a row that left the screen goes to the first column | It stays behind the text |
 | `1 2 0 '\x1b]133;A;redraw=1\x07\naaa' r1x3` | A prompt that the shell will redraw is cleared as far as it is still on the screen, also when its first row is gone | Only a part of it is cleared, or another row |
 | `2 2 0 '\x1bc\x1b]133;A\x07a' r2x3` | After a reset (RIS) a prompt is cleared only when the shell asked for it | It is cleared anyway |
+| `3 1 5 '\xe7\x95\x8c\xe7\x95\x8c\x1b[2GK' r2x1` | The unused cell that a wide character left behind when it wrapped counts as a blank once that character is overwritten, also when the cell is in the scrollback | In the scrollback the cell is dropped, and the text after it moves up |
 | `3 2 5 'abcdefghi\x1b[2J\x1b[Hxy' r6x2` | Clearing the screen ends a line that began in the scrollback, so new text stays on its own row | The new text is joined to that line |
+| `5 1 3 'abcdef\x1b[?40h\x1b[?3l'` | DECCOLM clears the screen, and with it the mark of a wrapped line | The mark stays on the blank row |
 
 A prompt stays in a resize when the shell said nothing about redrawing it (`redraw` in OSC 133;A). Ghostty's C
 interface does the same; its Zig interface begins with clearing switched on. A blank row that continues the line
