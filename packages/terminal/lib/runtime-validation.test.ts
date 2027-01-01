@@ -5,6 +5,7 @@ import {
   validateCanvasBackingStore,
   validateCellMetrics,
   validateGridDimensions,
+  validateTerminalNumericOptionMutation,
   validateTerminalNumericOptions,
   validateWasmTerminalConfig,
   type NumericTerminalOptions,
@@ -14,6 +15,7 @@ const validOptions = (): NumericTerminalOptions => ({
   cols: 80,
   rows: 24,
   scrollback: 10_000,
+  imageStorageLimit: 0,
   fontSize: 15,
   stemDarkening: 0,
   lineHeight: 1,
@@ -21,6 +23,18 @@ const validOptions = (): NumericTerminalOptions => ({
 });
 
 describe("runtime numeric validation", () => {
+  test("checks the memory for images when it is set and when it changes", () => {
+    for (const imageStorageLimit of [-1, 1.5, Number.NaN, 160_000_001]) {
+      const options = { ...validOptions(), imageStorageLimit };
+      expect(() => validateTerminalNumericOptions(options)).toThrow(RangeError);
+      expect(() => validateTerminalNumericOptionMutation("imageStorageLimit", options)).toThrow(
+        RangeError,
+      );
+      expect(() => validateWasmTerminalConfig({ imageStorageLimit })).toThrow(RangeError);
+    }
+    validateTerminalNumericOptionMutation("imageStorageLimit", validOptions());
+  });
+
   test("accepts bounded terminal grids, including an explicitly empty internal grid", () => {
     expect(validateGridDimensions(80, 24)).toEqual({ cols: 80, rows: 24 });
     expect(validateGridDimensions(4_096, 256)).toEqual({ cols: 4_096, rows: 256 });

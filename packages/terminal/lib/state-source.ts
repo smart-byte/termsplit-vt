@@ -179,6 +179,12 @@ export interface IStateSource {
   getGraphicsPlacements?(): readonly GraphicsPlacement[];
   /** Decoded bitmap for a transmitted image id, or null until it arrives. */
   getGraphicsImage?(imageId: number): ImageBitmap | null;
+  /**
+   * Moves animated images on to `now`, in milliseconds of `performance.now()`, before a frame is drawn.
+   * Returns the milliseconds until the next picture is due, or null while nothing moves. Absent for
+   * sources whose producer sends each picture.
+   */
+  advanceImages?(now: number): number | null;
   /** Whether the alternate screen is active. */
   isAlternateScreen(): boolean;
   /** Whether the program asked for mouse events. */

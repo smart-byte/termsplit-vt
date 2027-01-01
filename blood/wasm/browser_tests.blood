@@ -221,3 +221,14 @@ test "replies read in pieces come out in full and in order" {
     }
     assert total == 12_000
 }
+
+test "a write returns after a lot of work, so that the page can look at the memory" {
+    let b = browser_new(300, 100, 0, NO_COLOR, NO_COLOR, NO_COLOR, [], b"test")
+    let input = std.text.repeat("\x1b#8", 1000)
+    let bytes = std.bytes.of_str(input)
+    let first = browser_write(mut b, bytes)
+    assert first > 0 && first < bytes.len()
+    let at = first
+    while at < bytes.len() { at += browser_write(mut b, bytes[at..bytes.len()]) }
+    assert browser_write(mut b, b"") == 0
+}

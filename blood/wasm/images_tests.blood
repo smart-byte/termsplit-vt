@@ -1,0 +1,123 @@
+/// Tests of the images that a page draws.
+namespace tsvt_wasm
+
+/// A terminal of 10 columns and 4 rows with cells of 8 by 16 pixels that keeps images.
+priv fn images_browser() -> Browser {
+    let b = browser_new(10, 4, 100, NO_COLOR, NO_COLOR, NO_COLOR, [], b"test")
+    b.t.config.graphics_bytes = 1_000_000
+    browser_set_cell_size(mut b, 8, 16)
+    b
+}
+
+priv fn placements(b: Browser) -> Vec<u32> {
+    let none: [u32; 0] = []
+    let words = images_pack(b, mut none)
+    let out: Vec<u32> = []
+    for _ in 0..words { out.push(0) }
+    assert images_pack(b, mut out[0..words]) == words
+    out
+}
+
+test "a placement has its place, its size in pixels and its part of the image" {
+    let b = images_browser()
+    browser_write(mut b, b"ab\x1b_Ga=T,i=7,p=3,f=24,s=2,v=1,X=2,Y=5,z=-4;AAAAAAAA\x1b\\")
+    let row = placements(b)
+    assert row.len() == IMAGE_WORDS
+    assert row[0..4] == [7, 2, 0, 1]
+    assert row[4..9] == [1, 2, 5, 2, 1]
+    assert row[9..14] == [0, 0, 2, 1, 0xFFFF_FFFC]
+}
+
+test "a placement above the screen is listed while its rows are stored" {
+    let b = images_browser()
+    browser_write(mut b, b"\x1b_Ga=T,i=1,f=24,s=1,v=1,C=1;AAAA\x1b\\\r\n\r\n\r\n\r\n\r\n")
+    let above = placements(b)
+    assert above.len() == IMAGE_WORDS
+    assert above[2] == 0xFFFF_FFFE
+    for _ in 0..102 { browser_write(mut b, b"\r\n") }
+    assert placements(b).len() == 0
+}
+
+test "placeholder cells become placements, and their virtual placement is left out" {
+    let b = images_browser()
+    browser_write(mut b, b"\x1b_Ga=T,U=1,i=9,f=24,s=2,v=2,c=2,r=2;AAAAAAAAAAAAAAAA\x1b\\")
+    assert placements(b).len() == 0
+    browser_write(mut b, b"\r\n\x1b[38;5;9m\xf4\x8e\xbb\xae\xcc\x85\xcc\x85\xf4\x8e\xbb\xae\xcc\x85\xcc\x8d")
+    let row = placements(b)
+    assert row.len() == IMAGE_WORDS
+    assert row[0] == 9
+    assert row[2] == 1
+    assert row[13] == 0xFFFF_FFFF
+}
+
+test "pixels are four bytes each, and a small buffer stays untouched" {
+    let b = images_browser()
+    browser_write(mut b, b"\x1b_Ga=t,i=1,f=24,s=2,v=1;AQIDBAUG\x1b\\\x1b_Ga=t,i=2,f=32,s=1,v=1;AQIDBA==\x1b\\")
+    let info = [0u32; 4]
+    assert image_info(b, 1, mut info)
+    assert info[0..2] == [2, 1]
+    let small = [9u8; 7]
+    assert !image_rgba(b, 1, mut small)
+    assert small == [9u8; 7]
+    let wide = [0u8; 8]
+    assert image_rgba(b, 1, mut wide)
+    assert wide == [1, 2, 3, 255, 4, 5, 6, 255]
+    let one = [0u8; 4]
+    assert image_rgba(b, 2, mut one)
+    assert one == [1, 2, 3, 4]
+    assert !image_info(b, 3, mut info)
+    assert !image_rgba(b, 3, mut wide)
+}
+
+test "an update tells of a changed image until it is drawn, also when no cell changed" {
+    let b = images_browser()
+    browser_write(mut b, b"\x1b_Ga=T,i=1,p=1,f=24,s=1,v=1,C=1;AAAA\x1b\\")
+    assert browser_update(mut b) != 0
+    browser_drawn(mut b)
+    assert browser_update(mut b) == 0
+    let info = [0u32; 4]
+    assert image_info(b, 1, mut info)
+    let before = info[2]
+    browser_write(mut b, b"\x1b_Ga=T,i=1,p=1,f=24,s=1,v=1,C=1;////\x1b\\")
+    assert browser_update(mut b) == 1
+    assert browser_update(mut b) == 1
+    browser_drawn(mut b)
+    assert browser_update(mut b) == 0
+    assert image_info(b, 1, mut info)
+    assert info[2] != before
+}
+
+test "an animation says when its next frame is due" {
+    let b = images_browser()
+    assert images_tick(mut b, 0) == NO_IMAGE_DELAY
+    browser_write(mut b, b"\x1b_Ga=T,i=1,f=24,s=1,v=1,C=1;AAAA\x1b\\\x1b_Ga=f,i=1,z=40,f=24,s=1,v=1;////\x1b\\\x1b_Ga=a,i=1,r=1,z=30\x1b\\\x1b_Ga=a,i=1,s=3,v=1\x1b\\")
+    let _ = browser_update(mut b)
+    browser_drawn(mut b)
+    assert images_tick(mut b, 1000) == 30
+    assert browser_update(mut b) == 0
+    assert images_tick(mut b, 1030) == 40
+    assert browser_update(mut b) == 1
+}
+
+test "images stay off unless the page asks for them, and a restored terminal keeps the setting" {
+    let b = browser_new(10, 4, 100, NO_COLOR, NO_COLOR, NO_COLOR, [], b"test")
+    browser_write(mut b, b"\x1b_Ga=T,i=1,f=24,s=1,v=1;AAAA\x1b\\")
+    assert placements(b).len() == 0
+    let saved = std.bytes.Bytes.new()
+    b.t.snapshot(mut saved)
+    let other = images_browser()
+    assert other.t.restore(saved.view_of()) is .Ok(_)
+    browser_write(mut other, b"\x1b_Ga=T,i=1,f=24,s=1,v=1;AAAA\x1b\\")
+    assert placements(other).len() == IMAGE_WORDS
+}
+
+test "places that do not fit stay on their side of the screen, and sizes keep all their bits" {
+    let b = images_browser()
+    b.t.config.graphics_bytes = 1_000_000
+    browser_write(mut b, b"\x1b_Ga=T,i=1,p=1,f=24,s=1,v=1,c=300000000,r=1,C=1;AAAA\x1b\\")
+    assert placements(b)[3..9] == [300_000_000, 1, 0, 0, 2_400_000_000, 16]
+    browser_write(mut b, b"\r\n\x1b_Ga=p,i=1,p=2,P=1,Q=1,V=-2147483648,c=1,r=2147483660,C=1\x1b\\\x1b[9S")
+    let row = placements(b)
+    assert row.len() == 2 * IMAGE_WORDS
+    assert row[16] == 0x8000_0000 && row[18] == 2_147_483_660
+}

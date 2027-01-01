@@ -8,6 +8,7 @@ of terminals that share one call, and a key encoder.
 
 - `facade.blood`: the exported `tsvt_*` functions and their checks.
 - `browser.blood`: one terminal with its events, titles, bells and replies.
+- `images.blood`: images (Kitty graphics), their pixels and animations.
 - `group.blood`, `pack.blood`: packing of cells and rows for
   many terminals in one call.
 - `view.blood`, `tiles.blood`: the rows of one terminal as cells for the WebGPU

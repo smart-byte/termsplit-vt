@@ -58,13 +58,18 @@ priv struct ImageOrder {
 /// Fills `out` with the placements of the shown screen that are at least partly visible, lowest
 /// z first. Virtual placements are listed whether or not their cells are on screen, so that the
 /// renderer can position them from `Terminal.placeholder_runs`. Replaces the contents of `out`.
-pub fn Terminal.images(t: Terminal, mut out: Vec<ImagePlacement>) {
+pub fn Terminal.images(t: Terminal, mut out: Vec<ImagePlacement>) { t.images_above(0, mut out) }
+
+/// Like `Terminal.images`, and lists also what shows in the `above` rows over the screen, for a renderer
+/// that scrolls back. Rows that are not stored count as none. Positions stay relative to the screen, so a
+/// placement up there has a negative `row`.
+pub fn Terminal.images_above(t: Terminal, above: u64, mut out: Vec<ImagePlacement>) {
     out.clear()
     if t.extras.len() == 0 { return }
-    images_collect(t, t.extras[0].graphics, graphics_grid(t), mut out)
+    images_collect(t, t.extras[0].graphics, graphics_grid(t), std.num.min(above, t.scrollback_rows()).to_i64(), mut out)
 }
 
-priv fn images_collect(t: Terminal, st: KgfxState, grid: KgfxGrid, mut out: Vec<ImagePlacement>) {
+priv fn images_collect(t: Terminal, st: KgfxState, grid: KgfxGrid, above: i64, mut out: Vec<ImagePlacement>) {
     let places = kgfx_places(st, t.first_row(), grid)
     let corners = std.Map.new<u64, Point>()
     let scanned = false
@@ -82,7 +87,7 @@ priv fn images_collect(t: Terminal, st: KgfxState, grid: KgfxGrid, mut out: Vec<
             info.column += corner.x.to_i64()
         }
         if info.virtual_placement { info.z = -1 }
-        if !images_listed(info, grid) { continue }
+        if !images_listed(info, grid, above) { continue }
         let z: i64 = info.z.to_i64() + 2147483648i64
         let rank: u8 = if st.placements[i].internal { 1u8 } else { 0u8 }
         order.push(ImageOrder { z: z.to_u64(), image_id: info.image_id, external_rank: rank, placement_id: st.placements[i].placement_id, index: shown.len() })
@@ -109,13 +114,13 @@ priv fn images_collect(t: Terminal, st: KgfxState, grid: KgfxGrid, mut out: Vec<
     }
 }
 
-priv fn images_listed(info: KgfxPlacementInfo, grid: KgfxGrid) -> bool {
+priv fn images_listed(info: KgfxPlacementInfo, grid: KgfxGrid, above: i64) -> bool {
     if info.virtual_placement { return true }
     if !info.resolved || info.columns == 0u32 || info.rows == 0u32 || info.source.width == 0u32 || info.source.height == 0u32 { return false }
     if grid.cell_width != 0u32 && (info.width == 0u32 || info.height == 0u32) { return false }
     let top: i64 = info.row - grid.active_top.to_i64()
     let left: i64 = info.column
-    top + info.rows.to_i64() > 0 && top < grid.rows.to_i64() && left + info.columns.to_i64() > 0 && left < grid.columns.to_i64()
+    top + info.rows.to_i64() > -above && top < grid.rows.to_i64() && left + info.columns.to_i64() > 0 && left < grid.columns.to_i64()
 }
 
 /// Metadata of image `id` on the shown screen, or `None` when it is not stored.
@@ -239,15 +244,29 @@ pub fn Terminal.placeholder_runs(t: Terminal, y: u64, mut out: Vec<PlaceholderRu
 /// to draw like those of `Terminal.images`. The whole image fits into the cells of its virtual placement, keeps
 /// its proportions and stands in their middle. Empty while the size of a cell is not set.
 pub fn Terminal.placeholder_images(t: Terminal, y: u64, mut out: Vec<ImagePlacement>) {
+    placeholder_rows(t, y, y + 1, mut out)
+}
+
+/// Like `Terminal.placeholder_images`, for all rows of the screen.
+pub fn Terminal.all_placeholder_images(t: Terminal, mut out: Vec<ImagePlacement>) { placeholder_rows(t, 0, t.rows, mut out) }
+
+priv fn placeholder_rows(t: Terminal, from: u64, to: u64, mut out: Vec<ImagePlacement>) {
     out.clear()
     if t.extras.len() == 0 { return }
     let runs: Vec<PlaceholderRun> = []
-    t.placeholder_runs(y, mut runs)
-    if runs.len() == 0 { return }
-    let targets = placeholder_targets(t.extras[0].graphics)
-    for run in runs {
-        let at = placeholder_target(targets, run) ?? continue
-        if placeholder_image(t.extras[0].graphics.placements[at], graphics_grid(t), run, y) is .Some(shown) { out.push(shown) }
+    let targets = std.Map.new<KgfxKey, u64>()
+    let collected = false
+    for y in from..to {
+        t.placeholder_runs(y, mut runs)
+        if runs.len() == 0 { continue }
+        if !collected {
+            targets = placeholder_targets(t.extras[0].graphics)
+            collected = true
+        }
+        for run in runs {
+            let at = placeholder_target(targets, run) ?? continue
+            if placeholder_image(t.extras[0].graphics.placements[at], graphics_grid(t), run, y) is .Some(shown) { out.push(shown) }
+        }
     }
 }
 

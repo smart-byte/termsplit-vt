@@ -17,11 +17,13 @@ import initWasm, {
 } from "./generated/termsplit_vt_wasm";
 import bundledWasm from "./generated/termsplit_vt_wasm_bg.wasm?url&no-inline";
 import type { PackedSource, RowPacker } from "./renderers/frame-accelerator";
+import { ImageBitmaps } from "./image-bitmaps";
 import type { IStateSource } from "./state-source";
 import {
   CellFlags,
   type Cursor,
   DirtyState,
+  type GraphicsPlacement,
   type TerminalCell,
   type VtTerminalColors,
   type VtTerminalConfig,
@@ -48,7 +50,9 @@ export {
   type RenderStateCursor,
 };
 
-const EXPECTED_FACADE_STATUS = "tsvt-wasm-facade-v5";
+const EXPECTED_FACADE_STATUS = "tsvt-wasm-facade-v6";
+/** Words of a placement, see `imagePlacements()` of the generated module. */
+const IMAGE_PLACEMENT_WORDS = 14;
 const EXPECTED_CELL_ABI_VERSION = 1;
 const EXPECTED_CELL_BYTES = 24;
 const CELL_WORDS = EXPECTED_CELL_BYTES / 4;
@@ -197,6 +201,7 @@ export class VtEngine {
       rows,
       config?.scrollbackLimit ?? 10_000,
       ...packedColors(config),
+      config?.imageStorageLimit ?? 0,
     );
     if (
       terminal.abiVersion() !== EXPECTED_CELL_ABI_VERSION ||
@@ -444,6 +449,63 @@ export class VtTerminal {
     this.rowCells.length = 0;
     this.rowRevisions.length = 0;
     terminal.free();
+  }
+
+  /**
+   * The images on the screen and in the scrollback, lowest `z` first, and after them those of placeholder
+   * cells, with `z` -1, which are listed for the screen only. Rows count from the top of the
+   * screen, so those of the scrollback are negative. Places and sizes can be fractions of a cell once
+   * `setCellSize()` was called. Empty unless `imageStorageLimit` is set.
+   */
+  getGraphicsPlacements(): GraphicsPlacement[] {
+    const words = this.assertAlive("getGraphicsPlacements").imagePlacements();
+    const placements: GraphicsPlacement[] = [];
+    const { cellWidth, cellHeight } = this;
+    for (let at = 0; at < words.length; at += IMAGE_PLACEMENT_WORDS) {
+      const [id, , , cols, rows, left, top, width, height, x, y, w, h] = Uint32Array.from(
+        words.subarray(at, at + IMAGE_PLACEMENT_WORDS),
+      );
+      const [col, row, z] = [words[at + 1], words[at + 2], words[at + 13]];
+      // Before the first `setCellSize()` the engine knows cells only.
+      const sized = width !== 0 && height !== 0;
+      placements.push({
+        image_id: id,
+        col: sized ? col + left / cellWidth : col,
+        row: sized ? row + top / cellHeight : row,
+        cols: sized ? width / cellWidth : cols,
+        rows: sized ? height / cellHeight : rows,
+        z,
+        src: [x, y, w, h],
+      });
+    }
+    return placements;
+  }
+
+  /** A number that changes with the pixels of an image, or null when the image is not stored. */
+  getImageRevision(id: number): number | null {
+    return this.assertAlive("getImageRevision").imageInfo(id)?.revision ?? null;
+  }
+
+  /**
+   * What an image shows now: four bytes for each pixel, red, green, blue and alpha. `data` is a view of
+   * the engine's memory and valid until the next call of any terminal. Null when the image is not
+   * stored.
+   */
+  getImagePixels(
+    id: number,
+  ): { width: number; height: number; data: Uint8ClampedArray<ArrayBuffer> } | null {
+    return this.assertAlive("getImagePixels").imagePixels(id) ?? null;
+  }
+
+  /**
+   * Moves the animated images on to `now`, in milliseconds of a clock such as `performance.now()`.
+   * Returns the milliseconds until the next picture is due, or null while nothing moves.
+   */
+  advanceImages(now: number): number | null {
+    const delay = this.assertAlive("advanceImages").advanceImages(now) ?? null;
+    // The last picture of an animation has a delay, too.
+    if (delay !== null) this.damage = undefined;
+    return delay;
   }
 
   /** Brings the render state up to date; repeated calls between mutations are free. */
@@ -916,9 +978,12 @@ function decodeCells(address: number, count: number): TerminalCell[] {
 /** IStateSource backed by the in-process WASM terminal. */
 export class WasmStateSource implements IStateSource, PackedSource {
   private renderInvalidatedListeners: Array<() => void> = [];
+  private readonly bitmaps: ImageBitmaps;
 
   /** Reads `term`, which stays with its owner: `dispose()` does not free it. */
-  constructor(private readonly term: VtTerminal) {}
+  constructor(private readonly term: VtTerminal) {
+    this.bitmaps = new ImageBitmaps(term);
+  }
 
   /**
    * Calls `listener` when `sync()` finds changes. The returned handle removes the listener when
@@ -1029,9 +1094,29 @@ export class WasmStateSource implements IStateSource, PackedSource {
     return this.term.createRowPacker();
   }
 
-  /** Drops the render listeners. The terminal is not freed; its owner frees it. */
+  /** The images to draw, see `VtTerminal.getGraphicsPlacements()`. A renderer asks once per frame. */
+  getGraphicsPlacements(): readonly GraphicsPlacement[] {
+    this.bitmaps.begin();
+    return this.term.getGraphicsPlacements();
+  }
+
+  /**
+   * The bitmap of an image, another one when its pixels changed. It is closed when two frames in a row
+   * did not ask for it. Null when the image is not stored, and without `OffscreenCanvas`.
+   */
+  getGraphicsImage(imageId: number): ImageBitmap | null {
+    return this.bitmaps.get(imageId);
+  }
+
+  /** See `VtTerminal.advanceImages()`. */
+  advanceImages(now: number): number | null {
+    return this.term.advanceImages(now);
+  }
+
+  /** Drops the render listeners and the bitmaps. The terminal is not freed; its owner frees it. */
   dispose(): void {
     this.renderInvalidatedListeners = [];
+    this.bitmaps.dispose();
   }
 
   /** Text of the grapheme cluster at a scrollback cell. */

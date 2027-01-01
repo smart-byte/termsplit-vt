@@ -406,6 +406,8 @@ export interface TerminalRenderer {
   clear(): void;
   /** Releases the resources of the renderer. */
   dispose(): void;
+  /** Whether the last paint had an image in view. Animated images only keep the terminal painting then. */
+  readonly showsImages: boolean;
 }
 
 /** Text coverage classes of one raster key; see CanvasRenderer.tintGrey(). */
@@ -474,6 +476,11 @@ export class CanvasRenderer implements TerminalRenderer {
    * stale image pixels.
    */
   private hadGraphics = false;
+
+  get showsImages(): boolean {
+    return this.hadGraphics;
+  }
+
   private graphicsSnapshot: { key: string; image: ImageBitmap | null | undefined }[] = [];
   private lineHeight: number;
   private fontMetrics?: FontUnitMetrics;
@@ -1077,7 +1084,10 @@ export class CanvasRenderer implements TerminalRenderer {
     // GPU raster bands retain unchanged image composition. Track bitmap identity
     // as well as placement values: animated images can change without a grid frame,
     // and custom state sources may reuse/mutate their placement array.
-    const placements = buffer.getGraphicsPlacements?.() ?? [];
+    // A source may list what is in the scrollback, too: a bitmap is only made for what shows.
+    const placements = (buffer.getGraphicsPlacements?.() ?? []).filter(
+      (p) => p.row + viewportY < dims.rows && p.row + p.rows + viewportY > 0,
+    );
     const hasGraphics = placements.length > 0;
     const drawGraphics = hasGraphics;
     const repaintGraphicsOnCanvas = hasGraphics || this.hadGraphics;

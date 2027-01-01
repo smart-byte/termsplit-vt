@@ -317,7 +317,8 @@ images or their placements do.
 An `ImagePlacement` names the cell where the image starts and the offset inside of that cell, the part of the
 image to show, and the size to draw it at in pixels, which need not fill the cells. Set `Host.cell_width` and
 `Host.cell_height` first: all of this depends on them. Images that a program shows through Unicode placeholder
-cells come from `placeholder_images`, row by row, in the same form. Image data is stored only up to
+cells come from `placeholder_images`, row by row, in the same form. `images_above` also lists what is in the
+scrollback, for a renderer that scrolls back. Image data is stored only up to
 `Config.graphics_bytes`; an image that does not fit gets `ENOSPC: image storage full` in the reply to the
 program.
 

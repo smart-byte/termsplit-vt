@@ -6,6 +6,13 @@ All notable changes to TermSplit VT for Blood are documented in this file. The e
 
 ## [Unreleased]
 
+### Added
+
+- `Terminal.images_above` lists images in the scrollback, too, for a renderer that scrolls back, and
+  `Terminal.all_placeholder_images` those of placeholder cells on the whole screen at once.
+- The browser module passes on images and their animations: `imagePlacements`, `imageInfo`, `imagePixels` and
+  `advanceImages`. Images are off unless `WasmTerminal` is created with memory for them.
+
 ### Changed
 
 - The engine is built with Blood 0.0.28.

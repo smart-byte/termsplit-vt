@@ -30,7 +30,8 @@ export class WasmKeyEncoder {
 export class WasmTerminal {
   /**
    * Colors are `0xRRGGBB`; `0xffffffff` keeps the default, also in `palette`, which has at most 16
-   * entries.
+   * entries. `imageBytes` is how many bytes of images each of the two screens keeps, at most
+   * 160,000,000. With 0, the default, image commands are ignored.
    */
   constructor(
     columns: number,
@@ -40,6 +41,7 @@ export class WasmTerminal {
     background: number,
     cursor: number,
     palette: Uint32Array,
+    imageBytes?: number,
   );
   free(): void;
   [Symbol.dispose](): void;
@@ -130,6 +132,30 @@ export class WasmTerminal {
    * that rewraps text and a restored snapshot give the rows new numbers.
    */
   firstRow(): number;
+  /**
+   * The images on the screen and in the scrollback, 14 words each: image id, column, row, columns, rows,
+   * offset in the first cell (x, y), size to draw (width, height), part of the image (x, y, width,
+   * height) and z, lowest z first, and then those of placeholder cells, which are on the screen only.
+   * Rows count from the top of the screen, so those in the scrollback are negative. Column, row and z are
+   * signed; read the other words with `>>> 0`, since a program chooses them up to 32 bits.
+   * Offset and sizes are in pixels of `setCellSize`; the size to draw is zero until that was called.
+   * A view of the module's memory, valid until the next call.
+   */
+  imagePlacements(): Int32Array;
+  /** Size of a stored image; `revision` changes with its pixels. Undefined when it is not stored. */
+  imageInfo(id: number): { width: number; height: number; revision: number } | undefined;
+  /**
+   * What an image shows now as red, green, blue and alpha. `data` is a view of the module's memory, valid
+   * until the next call. Undefined when the image is not stored.
+   */
+  imagePixels(
+    id: number,
+  ): { width: number; height: number; data: Uint8ClampedArray<ArrayBuffer> } | undefined;
+  /**
+   * Moves the animations on to `now`, in milliseconds of a clock that only goes forward. Returns the
+   * milliseconds until the next frame, or undefined while nothing moves.
+   */
+  advanceImages(now: number): number | undefined;
   snapshot(): Uint8Array;
   /** 0 nothing to draw, 1 the dirty rows, 2 everything or rows have moved. */
   update(): number;

@@ -252,23 +252,38 @@ priv fn gen_anim_apc(mut r: Rng, mut b: std.bytes.Bytes) {
         put_num(mut b, r.below(3))
         b.push_str(",s=1,v=1,f=24;AQID")
     } else {
-        b.push_str("a=p,q=2,i=1,p=")
+        b.push_str("a=p,q=2,i=")
+        put_num(mut b, 1 + r.below(4))
+        b.push_str(",p=")
         put_num(mut b, r.below(8))
-        b.push_str(",x=")
-        put_num(mut b, r.below(10))
-        b.push_str(",y=")
-        put_num(mut b, r.below(10))
-        b.push_str(",w=")
-        put_num(mut b, r.below(10))
-        b.push_str(",h=")
-        put_num(mut b, r.below(10))
-        b.push_str(",U=1,P=1,Q=1,H=")
+        gen_placement(mut r, mut b)
+    }
+    put_esc(mut b)
+    b.push_byte('\\')
+}
+
+/// Keys of a placement, which mostly is one that can be shown: the part of the image, the size in cells
+/// and how it is anchored.
+priv fn gen_placement(mut r: Rng, mut b: std.bytes.Bytes) {
+    for key in ["x=", "y=", "w=", "h=", "c=", "r=", "X=", "Y="] {
+        if r.chance(30) {
+            b.push_byte(',')
+            b.push_str(key)
+            put_num(mut b, r.below(10))
+        }
+    }
+    if r.chance(30) { b.push_str(",C=1") }
+    if r.chance(30) { b.push_str(",z=-1") }
+    let anchor = r.below(8)
+    if anchor == 0 || anchor == 1 { b.push_str(",U=1") }
+    if anchor == 1 || anchor == 2 {
+        b.push_str(",P=")
+        put_num(mut b, 1 + r.below(4))
+        b.push_str(",Q=1,H=")
         put_num(mut b, r.below(4))
         b.push_str(",V=")
         put_num(mut b, r.below(4))
     }
-    put_esc(mut b)
-    b.push_byte('\\')
 }
 
 /// The chunks of a graphics command carrying `data` as base64, `m=` set on all but the last.
@@ -329,12 +344,16 @@ pub fn png_random(mut r: Rng) -> Vec<u8> {
     out
 }
 
-/// A graphics command that transmits a random PNG, in chunks.
+/// A graphics command that transmits a random PNG, in chunks, and mostly shows it.
 priv fn gen_png_apc(mut r: Rng, mut b: std.bytes.Bytes) {
     let png = png_random(mut r)
     let data = base64(png.view_of())
-    let id = 1 + r.below(4)
-    push_chunks(mut b, "a=t,f=100,i=$id", data.view_of())
+    let first = std.bytes.Bytes.new()
+    first.push_str(if r.chance(70) { "a=T" } else { "a=t" })
+    first.push_str(",f=100,i=")
+    put_num(mut first, 1 + r.below(4))
+    gen_placement(mut r, mut first)
+    push_chunks(mut b, std.text.from_utf8_lossy(first.view_of()), data.view_of())
 }
 
 /// Ends an OSC string with BEL or with ST, at random.

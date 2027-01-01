@@ -12,8 +12,9 @@ const MAX_SCROLLBACK_CELLS = 2 ** 30;
 /**
  * Linear memory above this size refuses new terminals, output and cells for a surface, so that the module, which
  * can address 4 GiB, keeps room for one more call. Output is checked before each call of
- * `WRITE_CHUNK_BYTES`, and such a call adds about 330 MB at most (9-byte REP units of 65,535 cells
- * of styled scrollback).
+ * `WRITE_CHUNK_BYTES`, which returns early after a lot of work. Such a call adds about 330 MB at most with
+ * 9-byte REP units of 65,535 cells of styled scrollback, and about 880 MB with a compressed image of
+ * `MAX_IMAGE_BYTES`, whose file, rows and pixels are in memory together.
  */
 const MEMORY_SOFT_LIMIT = 3 * 2 ** 30;
 const PAGE_BYTES = 64 * 1024;
@@ -22,6 +23,7 @@ const MAX_PALETTE_ENTRIES = 16;
 const MAX_WRITE_BYTES = 8 * 1024 * 1024;
 /** Bytes per call into the module, see `checkRoom`. */
 const WRITE_CHUNK_BYTES = 4096;
+const SCRATCH_KEEP_BYTES = 16 * 1024 * 1024;
 const MAX_U32 = 0xffffffff;
 const MAX_GROUP_CELLS = 4 * 1024 * 1024;
 const MAX_GROUP_TERMINALS = 16_384;
@@ -46,6 +48,9 @@ const MAX_KEY_TEXT_BYTES = 4096;
 const MAX_KEY_BYTES = 64 * 1024;
 const LOST_ERROR = "terminal was lost: the module restarted after an internal error";
 const NO_COLOR = 0xffffffff;
+const MAX_IMAGE_BYTES = 160_000_000;
+/** What `tsvt_images_tick` returns while nothing moves. */
+const NO_IMAGE_DELAY = 0xffffffff;
 const VERSION = "TermSplit(0.1.0)";
 
 const STATE_ALTERNATE = 1;
@@ -146,13 +151,19 @@ function growAhead() {
   }
 }
 
-/** Address of the shared buffer with room for `size` bytes. */
+/**
+ * Address of the shared buffer with room for `size` bytes, without what it held before. A buffer of more
+ * than `SCRATCH_KEEP_BYTES`, for a large image or a snapshot, goes with the next call that needs less.
+ */
 function reserve(size) {
-  if (size <= scratchBytes) return scratch;
-  const wanted = Math.max(size, scratchBytes * 2, 4096);
+  const keep = scratchBytes <= SCRATCH_KEEP_BYTES || size > SCRATCH_KEEP_BYTES;
+  if (size <= scratchBytes && keep) return scratch;
+  const wanted = Math.max(size, Math.min(scratchBytes * 2, SCRATCH_KEEP_BYTES), 4096);
+  if (scratch !== 0) wasm.blood_free(scratch, scratchBytes);
+  scratch = 0;
+  scratchBytes = 0;
   const address = wasm.blood_alloc(wanted, 16) >>> 0;
   if (address === 0) throw new Error("bounded facade allocation failed");
-  if (scratch !== 0) wasm.blood_free(scratch, scratchBytes);
   scratch = address;
   scratchBytes = wanted;
   return scratch;
@@ -259,10 +270,11 @@ export class WasmTerminal {
 
   constructor(...options) {
     const args = settings(...options);
-    const [columns, , limit] = options;
+    const [columns, , limit, , , , , images = 0] = options;
+    integer(images, 0, MAX_IMAGE_BYTES, "image storage");
     checkMemory();
     adjustScrollback(columns * limit);
-    const index = wasm.tsvt_new(low, high, ...args);
+    const index = wasm.tsvt_new(low, high, ...args, images);
     this.#record = { index, cells: columns * limit, generation };
     this.#columns = columns;
     this.#limit = limit;
@@ -312,7 +324,7 @@ export class WasmTerminal {
   }
 
   /**
-   * Feeds `input` in calls of `WRITE_CHUNK_BYTES`. The memory check comes before each call, so a
+   * Feeds `input` in calls of up to `WRITE_CHUNK_BYTES`. The memory check comes before each call, so a
    * refused write has applied the bytes before the refused call.
    */
   write(input) {
@@ -323,8 +335,7 @@ export class WasmTerminal {
     do {
       checkMemory();
       const piece = input.subarray(at, at + WRITE_CHUNK_BYTES);
-      wasm.tsvt_write(low, high, index, put(piece), piece.length);
-      at += WRITE_CHUNK_BYTES;
+      at += wasm.tsvt_write(low, high, index, put(piece), piece.length);
     } while (at < input.length);
   }
 
@@ -566,6 +577,45 @@ export class WasmTerminal {
     const address = reserve(RESPONSE_CHUNK_BYTES);
     const count = wasm.tsvt_replies(low, high, this.#live(), address, RESPONSE_CHUNK_BYTES);
     return memory().slice(address, address + count);
+  }
+
+  imagePlacements() {
+    const index = this.#live();
+    let words = wasm.tsvt_images(low, high, index, reserve(4096), scratchBytes >> 2) >>> 0;
+    if (words > scratchBytes >> 2) {
+      checkRoom(words * 4);
+      words = wasm.tsvt_images(low, high, index, reserve(words * 4), scratchBytes >> 2) >>> 0;
+    }
+    return new Int32Array(wasm.memory.buffer, scratch, words);
+  }
+
+  imageInfo(id) {
+    const index = this.#live();
+    if (beyondModule(id, "id")) return undefined;
+    const address = reserve(16);
+    if (wasm.tsvt_image_info(low, high, index, id, address, 4) === 0) return undefined;
+    const [width, height, lower, upper] = new Uint32Array(wasm.memory.buffer, address, 4);
+    return { width, height, revision: upper * 2 ** 32 + lower };
+  }
+
+  imagePixels(id) {
+    const info = this.imageInfo(id);
+    if (info === undefined) return undefined;
+    const length = info.width * info.height * 4;
+    if (length > scratchBytes) checkRoom(length);
+    const address = reserve(length);
+    if (wasm.tsvt_image_rgba(low, high, this.#live(), id, address, length) === 0) return undefined;
+    const data = new Uint8ClampedArray(wasm.memory.buffer, address, length);
+    return { width: info.width, height: info.height, data };
+  }
+
+  advanceImages(now) {
+    const index = this.#live();
+    if (!(now >= 0 && now <= Number.MAX_SAFE_INTEGER)) {
+      throw new RangeError("the time must be a number of milliseconds from 0");
+    }
+    const delay = wasm.tsvt_images_tick(low, high, index, now) >>> 0;
+    return delay === NO_IMAGE_DELAY ? undefined : delay;
   }
 
   snapshot() {
@@ -1012,7 +1062,7 @@ export function moduleMemory() {
 }
 
 export function facadeStatus() {
-  return "tsvt-wasm-facade-v5";
+  return "tsvt-wasm-facade-v6";
 }
 
 /** The Unicode version of the width and grapheme tables. */

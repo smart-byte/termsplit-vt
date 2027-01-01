@@ -32,6 +32,10 @@ priv struct Browser {
     frame: tsvt.Frame
     /// Column, row and `STATE_CURSOR` bits of the cursor at the last update.
     cursor: (u64, u64, u32)
+    /// `Terminal.images_revision` at the last update.
+    images: u64 = 0
+    /// Whether images changed since the page drew.
+    images_changed: bool = false
     /// Grows with every update that changed everything: colors, the size or the screen.
     epoch: u32 = 0
     replies: std.bytes.Bytes
@@ -99,13 +103,11 @@ priv fn browser_resize(mut b: Browser, cols: u64, rows: u64) {
     browser_drain(mut b)
 }
 
-priv fn browser_write(mut b: Browser, input: [u8]) {
-    let at = b.t.write(input)
-    while at < input.len() {
-        browser_drain(mut b)
-        at += b.t.write(input[at..input.len()])
-    }
+/// Returns how much of `input` was used, which is less after a lot of work; zero only without input.
+priv fn browser_write(mut b: Browser, input: [u8]) -> u64 {
+    let used = b.t.write(input)
     browser_drain(mut b)
+    used
 }
 
 priv fn browser_drain(mut b: Browser) {
@@ -172,17 +174,27 @@ priv fn browser_update(mut b: Browser) -> u32 {
     let cursor = b.t.cursor()
     let shown = (cursor.x, cursor.y, browser_state(b) & STATE_CURSOR)
     if damage is .All { b.epoch += 1 }
+    if b.t.images_revision() != b.images {
+        b.images = b.t.images_revision()
+        b.images_changed = true
+    }
+    let drawn = shown != b.cursor || b.images_changed
     if shown != b.cursor {
         if b.cursor.1 < b.t.rows() { b.frame.mark(b.cursor.1) }
         b.frame.mark(cursor.y)
         b.cursor = shown
-        if damage is .Nothing { return 1 }
     }
     match damage {
-        .Nothing => 0
+        .Nothing => if drawn { 1 } else { 0 }
         .Rows => if b.frame.rows_moved() { 2 } else { 1 }
         .All => 2
     }
+}
+
+/// The page drew what the last update found.
+priv fn browser_drawn(mut b: Browser) {
+    b.frame.drawn()
+    b.images_changed = false
 }
 
 priv fn browser_state(b: Browser) -> u32 {

@@ -1812,6 +1812,26 @@
       "transformation": "Written for this repository."
     },
     {
+      "id": "blood-wasm-images-blood",
+      "destination_path": "blood/wasm/images.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
+      "id": "blood-wasm-images_tests-blood",
+      "destination_path": "blood/wasm/images_tests.blood",
+      "origin": "original",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for this repository."
+    },
+    {
       "id": "blood-wasm-pack-blood",
       "destination_path": "blood/wasm/pack.blood",
       "origin": "original",

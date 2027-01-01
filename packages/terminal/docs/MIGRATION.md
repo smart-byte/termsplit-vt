@@ -54,16 +54,18 @@ Key differences from `xterm.js`:
     under the same names. JavaScript code that sets any other option of xterm.js gets no error, and the option does
     nothing: `fontWeight`, `letterSpacing`, `minimumContrastRatio`, `macOptionIsMeta`, `rightClickSelectsWord`,
     `wordSeparator`, `tabStopWidth`, `windowOptions`, `linkHandler` and others.
-11. **Not passed on yet**: images, and clipboard access by programs (OSC 52).
-12. **External VT / frame streaming**: if your VT runs on a server or native host, import `Terminal` from `@termsplit/terminal` and `FrameStateSource` from `@termsplit/terminal/frames` to ship zero WASM to the browser.
-13. **`clear()`**: erases the whole screen, the prompt line included, and keeps the scrollback. xterm.js keeps the prompt
+11. **Images**: Kitty graphics need no addon; `imageStorageLimit` sets the memory for them. Sixel and the image
+    protocol of iTerm2 are not supported.
+12. **Not passed on yet**: clipboard access by programs (OSC 52).
+13. **External VT / frame streaming**: if your VT runs on a server or native host, import `Terminal` from `@termsplit/terminal` and `FrameStateSource` from `@termsplit/terminal/frames` to ship zero WASM to the browser.
+14. **`clear()`**: erases the whole screen, the prompt line included, and keeps the scrollback. xterm.js keeps the prompt
     line and drops the scrollback.
-14. **`onKey`**: gives the `key` of the DOM event, such as `ArrowUp` or `Shift`, and also fires for keys that only
+15. **`onKey`**: gives the `key` of the DOM event, such as `ArrowUp` or `Shift`, and also fires for keys that only
     press a modifier. xterm.js gives the characters that it sent.
-15. **`findNext()` and `findPrevious()`**: highlight the match and scroll to it, but select nothing, so `getSelection()`
+16. **`findNext()` and `findPrevious()`**: highlight the match and scroll to it, but select nothing, so `getSelection()`
     stays empty.
-16. **`scrollback`**: `open()` reads the option. Changing it later has no effect.
-17. **`buffer.normal` and `buffer.alternate`**: only the active buffer can be read. The other one is empty, with length 0.
+17. **`scrollback`**: `open()` reads the option. Changing it later has no effect.
+18. **`buffer.normal` and `buffer.alternate`**: only the active buffer can be read. The other one is empty, with length 0.
 
 ## Versioning & compatibility policy (`0.x`)
 

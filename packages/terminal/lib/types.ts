@@ -344,6 +344,11 @@ export interface VtTerminalColors {
 export interface VtTerminalConfig extends VtTerminalColors {
   /** Lines of history to keep. Defaults to 10,000. */
   scrollbackLimit?: number;
+  /**
+   * Bytes of images (Kitty graphics) that each of the two screens keeps, at most 160,000,000; the
+   * oldest go first. Defaults to 0: image commands are ignored. Terminals of a group keep no images.
+   */
+  imageStorageLimit?: number;
 }
 
 /**

@@ -63,6 +63,7 @@ function newTerminal(setup) {
     DEFAULT,
     DEFAULT,
     new Uint32Array(0),
+    setup.graphics,
   );
 }
 function parsePlan(text) {
@@ -119,6 +120,31 @@ function checkScreen(t) {
   for (let i = 0; i < sb; i++) {
     const n = t.packScrollbackRow(i);
     if (n > cols) throw new Failed("row", `scrollback row ${i} has ${n} cells on ${cols} columns`);
+  }
+}
+
+// Every listed image is stored and has the pixels of its size, and its part lies inside of it.
+function checkImages(t, now) {
+  const delay = t.advanceImages(now);
+  if (delay === 0) throw new Failed("images", "the next frame of an animation is due at once");
+  const places = t.imagePlacements().slice();
+  const top = -t.scrollbackLength();
+  for (let i = 0; i < places.length; i += 14) {
+    const row = places[i + 2];
+    const [id, , , , rows, , , , , x, y, width, height] = Uint32Array.from(
+      places.subarray(i, i + 14),
+    );
+    const info = t.imageInfo(id);
+    if (!info) throw new Failed("images", `image ${id} is listed and not stored`);
+    if (width <= 0 || height <= 0 || x + width > info.width || y + height > info.height)
+      throw new Failed(
+        "images",
+        `part ${x},${y} ${width}x${height} of ${info.width}x${info.height}`,
+      );
+    if (row + rows <= top || row >= t.rows())
+      throw new Failed("images", `rows ${row}+${rows} from ${top} to ${t.rows()}`);
+    if (t.imagePixels(id)?.data.length !== info.width * info.height * 4)
+      throw new Failed("images", `image ${id} has no pixels`);
   }
 }
 
@@ -198,6 +224,8 @@ function runPlan(path, text) {
     }
   }
   const t = newTerminal(setup);
+  t.setCellSize(8, 16);
+  drainReplies(t);
   let step = 0;
   let skipped = 0;
   try {
@@ -227,6 +255,7 @@ function runPlan(path, text) {
         skipped++;
       }
       checkScreen(t);
+      checkImages(t, step * 50);
     }
     checkSnapshot(t, setup);
     return { code: 0, line: `${path}: ok (${plan.steps.length} steps, ${skipped} skipped)` };

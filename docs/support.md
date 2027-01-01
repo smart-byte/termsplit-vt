@@ -1,8 +1,8 @@
 # What TermSplit VT supports
 
-The table is about the engine and the C library. The npm package draws text and handles the keyboard, the mouse,
-links, search and snapshots. A terminal that runs in the page does not show images yet and passes on no clipboard
-requests, notifications or drops; [its README](../packages/terminal/README.md#what-programs-can-use) has the details.
+The table is about the engine and the C library. The npm package draws text and images and handles the keyboard, the
+mouse, links, search and snapshots. It passes on no clipboard requests, notifications or drops; [its
+README](../packages/terminal/README.md#what-programs-can-use) has the details.
 
 | Area | Support |
 | --- | --- |

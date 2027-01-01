@@ -42,6 +42,12 @@ export interface ITerminalCommonOptions {
    * effect.
    */
   scrollback?: number;
+  /**
+   * Bytes of images (Kitty graphics) that each of the two screens keeps, at most 160,000,000; the
+   * oldest go first. 0 turns images off. `open()` reads it, and a later change has no effect. Not used
+   * with the frame backend. Default: 67108864 (64 MiB).
+   */
+  imageStorageLimit?: number;
   /** Font size in CSS pixels. Default: 15. */
   fontSize?: number;
   /** Font family, as in CSS. Default: "monospace". */

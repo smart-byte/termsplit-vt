@@ -288,11 +288,19 @@ one. A picture in synchronized output (mode 2026) appears when it is complete,
 or after a second. A new size or font size paints at once, also while a program
 is between `CSI ? 2026 h` and `l`, so that picture can be unfinished.
 
-The engine also understands images (Kitty graphics), clipboard access by programs
-(OSC 52), notifications, progress, the working directory and drag and drop
-(OSC 72), but this package does not pass them on yet: requests for the clipboard
-get no answer. In the page, images are not drawn. Streamed frames carry Kitty
-placements, and the widget draws them.
+Images (Kitty graphics) in PNG or as plain pixels appear under or over the text, also
+in the scrollback, and through placeholder cells on the screen. Animations run by themselves.
+Each of the two screens keeps `imageStorageLimit` bytes of them, 64 MiB unless you set
+the option, at most 160,000,000; images that are placed nowhere go first, then the oldest, and `0` turns
+images off. An image is measured in CSS pixels, so a display with a higher density draws it larger than its
+own pixels.
+Images that only exist as a file or in shared memory of the program's machine are
+refused. Snapshots leave images out, and so do a `TerminalSurface`, a group of
+terminals and a `VtTerminal` without `imageStorageLimit`.
+
+The engine also understands clipboard access by programs (OSC 52), notifications,
+progress, the working directory and drag and drop (OSC 72), but this package does not
+pass them on yet: requests for the clipboard get no answer.
 
 ## Screen readers
 

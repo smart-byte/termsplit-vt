@@ -4,6 +4,14 @@ All notable changes to `@termsplit/terminal` are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `Terminal` draws the images of the engine in the page (Kitty graphics), also in the scrollback and
+  animated. The option `imageStorageLimit` sets the memory for them, 64 MiB by default; `0` turns them off.
+- `VtTerminal` has `getGraphicsPlacements()`, `getImagePixels()`, `getImageRevision()` and `advanceImages()` for
+  pages that draw images themselves, with `imageStorageLimit` in `VtTerminalConfig`.
+- State sources can have `advanceImages()` for animated images.
+
 ### Changed
 
 - The engine is built with Blood 0.0.28 and optimized as a whole.

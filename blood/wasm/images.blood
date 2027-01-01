@@ -1,0 +1,111 @@
+/// Kitty graphics for the page: where images are, their pixels, and when an animation goes on.
+namespace tsvt_wasm
+
+/// Words that `tsvt_images` writes for each placement: image id, column, row, columns, rows, offset in the
+/// first cell (two), size to draw (two), part of the image (four) and z. Column, row and z are signed, and
+/// a program can choose columns, rows and sizes of up to 32 bits; offset and sizes are in pixels.
+priv const IMAGE_WORDS: u64 = 14
+/// What `tsvt_images_tick` returns while nothing moves.
+priv const NO_IMAGE_DELAY: u32 = 0xFFFF_FFFF
+
+/// Lists the placements of the screen and of the scrollback above it, lowest z first and those of
+/// placeholder cells last, which are on the screen only. Returns the number of words, of which `out` holds
+/// only a part when it is too small.
+@export("tsvt_images")
+pub fn tsvt_images(low: u32, high: u32, index: u32, mut out: [u32]) -> u32 {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    let room = out.len()
+    images_pack(tables[0].slots[index.to_u64()][0], mut out[0..room]).to_u32()
+}
+
+priv fn images_pack(b: Browser, mut out: [u32]) -> u64 {
+    if b.t.images_revision() == 0 { return 0 }
+    let list: Vec<tsvt.ImagePlacement> = []
+    b.t.images_above(b.t.scrollback_rows(), mut list)
+    let placeholders = false
+    let at: u64 = 0
+    for p in list {
+        if p.virtual_placement { placeholders = true } else { image_pack(p, mut out, mut at) }
+    }
+    if !placeholders { return at }
+    b.t.all_placeholder_images(mut list)
+    for p in list { image_pack(p, mut out, mut at) }
+    at
+}
+
+@overflow(wrap)
+priv fn image_pack(p: tsvt.ImagePlacement, mut out: [u32], mut at: u64) {
+    let s = p.source
+    if at + IMAGE_WORDS <= out.len() {
+        let words: [u32; 14] = [
+            p.image_id, word_signed(p.column), word_signed(p.row), p.columns, p.rows, p.x_offset, p.y_offset, p.width, p.height,
+            s.x, s.y, s.width, s.height, p.z.to_u32(),
+        ]
+        for i in 0..IMAGE_WORDS { out[at + i] = words[i] }
+    }
+    at += IMAGE_WORDS
+}
+
+/// The nearest number that fits. Offsets that programs choose add up to more, far outside of the screen.
+@overflow(wrap)
+priv fn word_signed(value: i64) -> u32 { std.num.clamp(value, -2_147_483_648i64, 2_147_483_647i64).to_i32().to_u32() }
+
+/// Writes the width and height of an image and the two halves of its revision, which changes with its
+/// pixels. Returns false when there is no such image.
+@export("tsvt_image_info")
+pub fn tsvt_image_info(low: u32, high: u32, index: u32, id: u32, mut out: [u32]) -> bool {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    image_info(tables[0].slots[index.to_u64()][0], id, mut out[0..4])
+}
+
+@overflow(wrap)
+priv fn image_info(b: Browser, id: u32, mut out: [u32]) -> bool {
+    let .Some(info) = b.t.image(id) else { return false }
+    out[0] = info.width
+    out[1] = info.height
+    out[2] = (info.revision & 0xFFFF_FFFF).to_u32()
+    out[3] = (info.revision >> 32).to_u32()
+    true
+}
+
+/// Copies the pixels that an image shows now, as red, green, blue and alpha. Returns false, with nothing
+/// written, when there is no such image or `out` has not exactly its size.
+@export("tsvt_image_rgba")
+pub fn tsvt_image_rgba(low: u32, high: u32, index: u32, id: u32, mut out: [u8]) -> bool {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    let len = out.len()
+    image_rgba(tables[0].slots[index.to_u64()][0], id, mut out[0..len])
+}
+
+priv fn image_rgba(b: Browser, id: u32, mut out: [u8]) -> bool {
+    let .Some(info) = b.t.image(id) else { return false }
+    let .Some(pixels) = b.t.image_pixels(id) else { return false }
+    let count = info.width.to_u64() * info.height.to_u64()
+    let bytes: u64 = if info.format is .Rgb { 3 } else { 4 }
+    if out.len() != count * 4 || pixels.len() != count * bytes { return false }
+    if bytes == 4 { return copy_out(pixels, mut out).to_u64() == out.len() }
+    for i in 0..count {
+        out[i * 4] = pixels[i * 3]
+        out[i * 4 + 1] = pixels[i * 3 + 1]
+        out[i * 4 + 2] = pixels[i * 3 + 2]
+        out[i * 4 + 3] = 255
+    }
+    true
+}
+
+/// Moves the animations of the shown screen on to `now`, in milliseconds of a clock of the page. Returns
+/// the milliseconds until the next frame, or `NO_IMAGE_DELAY`.
+@export("tsvt_images_tick")
+pub fn tsvt_images_tick(low: u32, high: u32, index: u32, now: f64) -> u32 {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    images_tick(mut tables[0].slots[index.to_u64()][0], now.to_u64())
+}
+
+priv fn images_tick(mut b: Browser, now: u64) -> u32 {
+    let .Some(delay) = b.t.tick_images(now).next_delay_ms else { return NO_IMAGE_DELAY }
+    std.num.min(delay, 0x7FFF_FFFF).to_u32()
+}

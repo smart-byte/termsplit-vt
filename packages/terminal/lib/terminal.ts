@@ -85,6 +85,7 @@ const WHEEL_CLICK_MS = 40;
 const PICTURE_END = "\x1b[?2026l";
 // Longest wait for that: a program may end in the middle of a picture.
 const PICTURE_WAIT_MS = 1000;
+const DEFAULT_IMAGE_STORAGE_LIMIT = 64 * 1024 * 1024;
 const latin1 = new TextDecoder("latin1");
 
 /** Where the last picture that `bytes` completes ends, or 0. `tail` is the output before them. */
@@ -258,8 +259,8 @@ export class Terminal implements ITerminalCore {
   public readonly backend: TerminalBackend;
   /**
    * Runtime options, such as `screenReaderMode`. Changing one takes effect on the open terminal,
-   * except for those that `open()` reads: `scrollback`, `colorSpace`, `transparentBackground`,
-   * `autoFocus`, `urlLinks`, `disableDefaultAddons`, and whether there is an `onPasteImage`.
+   * except for those that `open()` reads: `scrollback`, `imageStorageLimit`, `colorSpace`,
+   * `transparentBackground`, `autoFocus`, `urlLinks`, `disableDefaultAddons`, and whether there is an `onPasteImage`.
    * Changing `renderer` or `renderCoordinator` on the open terminal throws.
    */
   public readonly options: ITerminalRuntimeOptions;
@@ -454,6 +455,7 @@ export class Terminal implements ITerminalCore {
   private hasEverHadLayout = false;
   /** Runs while a paint waits for the program to complete its picture (mode 2026). */
   private pictureTimer?: ReturnType<typeof setTimeout>;
+  private imageTimer?: ReturnType<typeof setTimeout>;
   /** The program took too long: paints no longer wait until it resets the mode. */
   private pictureOverdue = false;
   /** The last bytes written, one too few for a whole `PICTURE_END`: its rest may follow. */
@@ -519,6 +521,7 @@ export class Terminal implements ITerminalCore {
       theme: options.theme ?? {},
       transparentBackground: options.transparentBackground,
       scrollback: options.scrollback ?? 10000,
+      imageStorageLimit: options.imageStorageLimit ?? DEFAULT_IMAGE_STORAGE_LIMIT,
       fontSize: options.fontSize ?? 15,
       fontFamily: options.fontFamily ?? "monospace",
       stemDarkening: options.stemDarkening ?? 0,
@@ -811,6 +814,7 @@ export class Terminal implements ITerminalCore {
   private createEngineTerminal(): VtTerminal {
     return this.engine!.createTerminal(this.cols, this.rows, {
       scrollbackLimit: this.options.scrollback,
+      imageStorageLimit: this.options.imageStorageLimit,
       ...this.engineColors(),
     });
   }
@@ -2474,10 +2478,12 @@ export class Terminal implements ITerminalCore {
       this.options.pixelScroll && this._sizeAuthority !== "remote"
         ? this.viewportY
         : Math.floor(this.viewportY);
+    const nextImage = this._state.advanceImages?.(performance.now()) ?? null;
     this.appScroll?.beforePaint(this._state, performance.now());
     this.renderer.render(this._state, forceAll, viewportY, this._state, this.scrollbarOpacity);
     // A frame of another size tells the listeners of `onSizePresentation`, which may dispose.
     if (this.isDisposed) return;
+    this.scheduleImage(nextImage);
     this.syncCanvasTransform();
     this.applyCssCursor();
 
@@ -2510,6 +2516,20 @@ export class Terminal implements ITerminalCore {
       this.scheduleRender();
     }, PICTURE_WAIT_MS);
     return true;
+  }
+
+  /**
+   * Paints again when the next picture of an animated image is due. While no image is in view, the next
+   * paint for another reason is early enough.
+   */
+  private scheduleImage(delay: number | null): void {
+    clearTimeout(this.imageTimer);
+    this.imageTimer = undefined;
+    if (delay === null || !this.renderer?.showsImages) return;
+    this.imageTimer = setTimeout(() => {
+      this.imageTimer = undefined;
+      this.scheduleRender();
+    }, delay);
   }
 
   private stopWaitingForPicture(): void {
@@ -2736,13 +2756,17 @@ export class Terminal implements ITerminalCore {
       });
     }
     this.runCleanup(errors, () => this.stopWaitingForPicture());
+    this.runCleanup(errors, () => clearTimeout(this.imageTimer));
     this.runCleanup(errors, () => this.cancelScrollbarFade());
     this.runCleanup(errors, () => this.cancelSmoothScroll());
     this.runCleanup(errors, () => this.appScroll?.dispose());
 
     const wasmTerm = this.wasmTerm;
     this.wasmTerm = undefined;
-    if (wasmTerm) this.runCleanup(errors, () => wasmTerm.free());
+    if (wasmTerm) {
+      this.runCleanup(errors, () => this._state?.dispose?.());
+      this.runCleanup(errors, () => wasmTerm.free());
+    }
 
     this._state = undefined;
     this.hasDomFocus = false;

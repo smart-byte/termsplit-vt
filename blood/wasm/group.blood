@@ -77,7 +77,7 @@ priv fn group_write(mut table: Table, first: u64, offsets: [u32], data: [u8]) ->
     for i in 1..offsets.len() {
         let from = offsets[i - 1].to_u64()
         let to = offsets[i].to_u64()
-        if from != to { browser_write(mut table.slots[first + i - 1][0], data[from..to]) }
+        while from != to { from += browser_write(mut table.slots[first + i - 1][0], data[from..to]) }
     }
     true
 }
@@ -118,7 +118,7 @@ priv fn group_read(mut table: Table, first: u64, width: u64, rows: u32, mut ids:
             }
             at += width
         }
-        table.slots[index][0].frame.drawn()
+        browser_drawn(mut table.slots[index][0])
         index += 1
     }
     looks.count.to_u32()

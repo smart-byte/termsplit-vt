@@ -8,6 +8,7 @@ export const TERMINAL_RUNTIME_LIMITS = Object.freeze({
   maxRows: 2_048,
   maxGridCells: 1_048_576,
   maxScrollbackRows: 10_000_000,
+  maxImageStorageBytes: 160_000_000,
   minFontSize: 1,
   maxFontSize: 512,
   minLineHeight: 0.1,
@@ -24,6 +25,7 @@ export interface NumericTerminalOptions {
   cols: number;
   rows: number;
   scrollback: number;
+  imageStorageLimit: number;
   fontSize: number;
   stemDarkening: number;
   lineHeight: number;
@@ -33,6 +35,7 @@ export interface NumericTerminalOptions {
 
 interface NumericWasmTerminalConfig {
   scrollbackLimit?: number;
+  imageStorageLimit?: number;
   fgColor?: number;
   bgColor?: number;
   cursorColor?: number;
@@ -117,6 +120,10 @@ function validateScrollbackLimit(value: unknown, path: string): number {
   return safeInteger(value, path, 0, TERMINAL_RUNTIME_LIMITS.maxScrollbackRows);
 }
 
+function validateImageStorageLimit(value: unknown, path: string): number {
+  return safeInteger(value, path, 0, TERMINAL_RUNTIME_LIMITS.maxImageStorageBytes);
+}
+
 function validatePackedRgb(value: unknown, path: string): number {
   return safeInteger(value, path, 0, 0xffffff);
 }
@@ -127,6 +134,7 @@ export function validateWasmTerminalConfig(
 ): void {
   if (!config) return;
   validateScrollbackLimit(config.scrollbackLimit ?? 10_000, `${path}.scrollbackLimit`);
+  validateImageStorageLimit(config.imageStorageLimit ?? 0, `${path}.imageStorageLimit`);
   if (config.fgColor !== undefined) validatePackedRgb(config.fgColor, `${path}.fgColor`);
   if (config.bgColor !== undefined) validatePackedRgb(config.bgColor, `${path}.bgColor`);
   if (config.cursorColor !== undefined) {
@@ -249,6 +257,7 @@ export function validateTerminalNumericOptions(
 ): void {
   validateGridDimensions(options.cols, options.rows, path);
   validateScrollbackLimit(options.scrollback, `${path}.scrollback`);
+  validateImageStorageLimit(options.imageStorageLimit, `${path}.imageStorageLimit`);
   validateFontSize(options.fontSize, `${path}.fontSize`);
   validateStemDarkening(options.stemDarkening, `${path}.stemDarkening`);
   validateLineHeight(options.lineHeight, `${path}.lineHeight`);
@@ -273,6 +282,9 @@ export function validateTerminalNumericOptionMutation(
       break;
     case "scrollback":
       validateScrollbackLimit(candidate.scrollback, "Terminal options.scrollback");
+      break;
+    case "imageStorageLimit":
+      validateImageStorageLimit(candidate.imageStorageLimit, "Terminal options.imageStorageLimit");
       break;
     case "fontSize":
       validateFontSize(candidate.fontSize, "Terminal options.fontSize");

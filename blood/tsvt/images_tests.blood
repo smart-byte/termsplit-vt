@@ -38,6 +38,19 @@ test "scrolling the margins by several rows cuts an image once" {
     assert "${shown[0].row} ${shown[0].rows} ${shown[0].source.y}+${shown[0].source.height} ${shown[0].height}" == "0 1 11+5 15"
 }
 
+test "rows that are not stored show no images" {
+    let t = Terminal.new(Config { cols: 10, rows: 4, scrollback_rows: 2 })
+    test_feed(mut t, images_test_apc("a=T,i=1,f=24,s=1,v=1,c=1,r=1,C=1;AAAA"))
+    for (lines, above) in [(0u64, 0u64), (2, 2), (1, 9)] {
+        test_feed(mut t, "\x1b[4;1H${test_repeat("\n", lines)}")
+        for rows in [above, 1000, 0x8000_0000_0000_0000, 0xFFFF_FFFF_FFFF_FFFF] {
+            let out: Vec<ImagePlacement> = []
+            t.images_above(rows, mut out)
+            assert out.len() == (if above == 9 { 0 } else { 1 })
+        }
+    }
+}
+
 test "a placement goes with the parent that it counts from" {
     let t = Terminal.new(Config { cols: 10, rows: 4, scrollback_rows: 0 })
     test_feed(mut t, images_test_apc("a=T,i=1,f=24,s=1,v=1,c=1,r=2,C=1;AAAA"))

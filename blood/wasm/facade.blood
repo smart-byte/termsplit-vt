@@ -65,14 +65,16 @@ priv fn open(low: u32, high: u32) -> (std.hot.BoxLease<Vec<Table>>, Vec<Table>) 
 }
 
 /// Creates a terminal and returns its number. Colors are `0xRRGGBB`; `NO_COLOR` keeps the default,
-/// also in `palette`, which replaces the first entries.
+/// also in `palette`, which replaces the first entries. `images` is how many bytes of images the
+/// terminal keeps for each of its two screens; with zero it ignores image commands.
 @export("tsvt_new")
 pub fn tsvt_new(
     low: u32, high: u32, cols: u32, rows: u32, scrollback: u32, foreground: u32, background: u32, cursor: u32, palette: [u32],
-    version: [u8],
+    version: [u8], images: u32,
 ) -> u32 {
     let slot: Vec<Browser> = std.Vec.with_capacity<Browser>(1)
     slot.push(browser_new(cols, rows, scrollback, foreground, background, cursor, palette, version))
+    slot[0].t.config.graphics_bytes = images.to_u64()
     let (lease, tables) = open(low, high)
     defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
     slot[0].serial = table_serial(mut tables[0])
@@ -97,12 +99,13 @@ pub fn tsvt_free(low: u32, high: u32, index: u32) {
     tables[0].free.push(index)
 }
 
-/// Applies terminal output. Events that a page has no use for are dropped.
+/// Applies terminal output and returns how much of it was used: less than all after a lot of work, and zero
+/// only without input. Events that a page has no use for are dropped.
 @export("tsvt_write")
-pub fn tsvt_write(low: u32, high: u32, index: u32, input: [u8]) {
+pub fn tsvt_write(low: u32, high: u32, index: u32, input: [u8]) -> u32 {
     let (lease, tables) = open(low, high)
     defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
-    browser_write(mut tables[0].slots[index.to_u64()][0], input)
+    browser_write(mut tables[0].slots[index.to_u64()][0], input).to_u32()
 }
 
 @export("tsvt_resize")
@@ -150,7 +153,7 @@ pub fn tsvt_update(low: u32, high: u32, index: u32) -> u32 {
 pub fn tsvt_mark_clean(low: u32, high: u32, index: u32) {
     let (lease, tables) = open(low, high)
     defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
-    tables[0].slots[index.to_u64()][0].frame.drawn()
+    browser_drawn(mut tables[0].slots[index.to_u64()][0])
 }
 
 /// Rows count from the last update, which may be older than the last resize.
