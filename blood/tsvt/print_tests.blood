@@ -314,9 +314,24 @@ test "a spacer head that is in the history already stays when its wide character
     }
 }
 
-test "erasing a wrapped wide character blanks the spacer head above in the background of the pen" {
+test "a line that is cleared from a wrapped wide character on leaves the color of the line above" {
     for rows in [1u64, 2u64] {
-        for erase in ["\x1b[1K", "\x1b[2K", "\x1b[P", "\x1b[J", "\x1b[X"] {
+        for erase in ["\x1b[K", "\x1b[1K", "\x1b[2K", "\x1b[J"] {
+            for color in ["", "\x1b[41m"] {
+                let t = test_terminal(4, rows, "${color}abc界\r\x1b[42m$erase")
+                let row = Row.new()
+                assert t.read_row(0, mut row) && row.used == 4
+                let last = row.cells.get(3)
+                let background = if last & TAG_BG_PALETTE != 0 { cell_background(last) } else { t.style(last).bg }
+                assert "$rows $erase ${last & CELL_WIDTH} $background" == "$rows $erase 0 ${if color == "" { COLOR_NONE } else { COLOR_PALETTE | 1 }}"
+            }
+        }
+    }
+}
+
+test "deleting a wrapped wide character blanks the spacer head above in the background of the pen" {
+    for rows in [1u64, 2u64] {
+        for erase in ["\x1b[P", "\x1b[X"] {
             for (color, blank) in [("", 0u64), ("\x1b[42m", blank_cell(COLOR_PALETTE | 2)), ("\x1b[48;2;1;2;3m", blank_cell(COLOR_RGB | 0x01_0203))] {
                 let t = test_terminal(4, rows, "\x1b[1;4mabc界\r\x1b[m$color$erase")
                 let row = Row.new()

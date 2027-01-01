@@ -42,6 +42,8 @@ All notable changes to `@termsplit/terminal` are documented in this file.
 ### Fixed
 
 - A new width no longer takes seconds when thousands of images are on rows with wide characters.
+- Clearing a line or the screen with a background color no longer colors the last cell of the line above when a
+  wide character that did not fit there begins the cleared line.
 
 ## [0.1.0] - 2026-12-31
 

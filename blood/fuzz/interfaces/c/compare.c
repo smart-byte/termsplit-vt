@@ -765,7 +765,9 @@ enum {
     ERASED = 128,  /* a part of a wide character erased */
     WIDE = 256,    /* a character that can be wide */
     REPEAT = 512,  /* REP */
-    CLEARED = 1024 /* ED and DECALN */
+    CLEARED = 1024, /* ED and DECALN */
+    LINE = 2048,   /* EL and ED, which clear a row from its start or to its end */
+    SHIFTED = 4096 /* cells moved sideways */
 };
 
 static bool has_parameter(const char *params, unsigned number)
@@ -792,13 +794,15 @@ static unsigned traits(const Item *item)
     /* Restoring DECCOLM clears the screen, too, even if it was never saved. */
     if (is_csi(s, n, "?", "", "r", params)) return has_parameter(params, 3) ? COLUMNS : 0u;
     if (is_csi(s, n, "", "", "rs", params)) return MARGINS;
-    if (is_csi(s, n, "", "", "J", params) || is_csi(s, n, "?", "", "J", params)) return ERASED | CLEARED;
-    if (is_csi(s, n, "", "", "XPK@", params) || is_csi(s, n, "?", "", "K", params) || is_csi(s, n, "", "'", "}~", params)) return ERASED;
+    if (is_csi(s, n, "", "", "J", params) || is_csi(s, n, "?", "", "J", params)) return ERASED | CLEARED | LINE;
+    if (is_csi(s, n, "", "", "K", params) || is_csi(s, n, "?", "", "K", params)) return ERASED | LINE;
+    if (is_csi(s, n, "", "", "X", params)) return ERASED;
+    if (is_csi(s, n, "", "", "P@", params) || is_csi(s, n, "", "'", "}~", params)) return ERASED | SHIFTED;
     if (is_csi(s, n, "", "", "b", params)) return REPEAT;
     if (is_string(s, n, ']', "133;")) return PROMPT;
     if (n == 3 && !memcmp(s, "\x1b#8", 3)) return CLEARED;
     /* DECBI and DECFI insert and delete a column at the margins. */
-    if (n == 2 && s[0] == 0x1b && (s[1] == '6' || s[1] == '9')) return ERASED;
+    if (n == 2 && s[0] == 0x1b && (s[1] == '6' || s[1] == '9')) return ERASED | SHIFTED;
     return n == 2 && s[0] == 0x1b && s[1] == 'c' ? RESET : 0;
 }
 
@@ -825,7 +829,8 @@ static const struct {
     {"|scrollback|", CLEARED, "ED 22 without scrollback"},
     {MOVED, REPEAT, "a REP that stops after a screen"},
     {"|placeholder|", WIDE, "the placeholder of a wide character that did not fit"},
-    {"|width|protected|text|foreground|background|underline color|attributes|semantic mark|link|", ERASED | WIDE, "a wide character erased in part"},
+    {"|protected|foreground|underline color|attributes|semantic mark|link|", ERASED | WIDE, "a wide character erased in part"},
+    {"|background|", LINE | SHIFTED | WIDE, "the placeholder of a cleared wide character, moved"},
 };
 
 /* The entry of `known` that explains the shortened plan, or -1. */

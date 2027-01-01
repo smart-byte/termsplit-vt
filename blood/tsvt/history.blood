@@ -530,7 +530,12 @@ priv fn page_blank(mut p: Page, base: u64, first: u64, end: u64) {
 priv fn page_unwrap_row(mut p: Page, slot: u64) {
     let line = p.lines.get(slot)
     p.lines.set(slot, line & ~ROW_WRAP)
-    if page_head_at(p, line) is .Some(at) { p.words.set(at, p.words.get(at) & ~CELL_WIDTH) }
+    page_head_clear(mut p, slot)
+}
+
+/// Turns the spacer head that row `slot` may end with into a plain cell.
+priv fn page_head_clear(mut p: Page, slot: u64) {
+    if page_head_at(p, p.lines.get(slot)) is .Some(at) { p.words.set(at, p.words.get(at) & ~CELL_WIDTH) }
 }
 
 /// Puts `cell` in the place of the spacer head that row `slot` may end with.

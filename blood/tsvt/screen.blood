@@ -345,6 +345,13 @@ priv fn wrap_end_above(mut t: Terminal, y: u64) {
     if y > 0 { row_wrap_clear(mut t.screen, t.cols, y - 1) } else { history_last(mut t.screen.history, |mut p, slot| page_unwrap_row(mut p, slot)) }
 }
 
+/// The wide character at the start of row `y` is cleared with its row. The spacer head it left above becomes a plain
+/// cell, which keeps its colors.
+@overflow(wrap)
+priv fn head_clear_above(mut t: Terminal, y: u64) {
+    if y > 0 { spacer_head_clear(mut t.screen, t.cols, y - 1) } else { history_last(mut t.screen.history, |mut p, slot| page_head_clear(mut p, slot)) }
+}
+
 /// The wide character at the start of row `y` is erased, and with it the spacer head it left above.
 @overflow(wrap)
 priv fn head_erase_above(mut t: Terminal, y: u64, blank: u64) {

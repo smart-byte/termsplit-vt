@@ -640,7 +640,7 @@ priv fn erase_line(mut t: Terminal, mode: u64, selective: bool) {
     let protected = selective || t.screen.protection == PROTECT_ISO
     if from == 0 && line_at(t.screen, y) & ROW_WIDE != 0 {
         let first = cell_at(t.screen, 0, y)
-        if first & CELL_WIDTH == WIDTH_WIDE && !(protected && first & CELL_PROTECTED != 0) { head_erase_above(mut t, y, blank) }
+        if first & CELL_WIDTH == WIDTH_WIDE && !(protected && first & CELL_PROTECTED != 0) { head_clear_above(mut t, y) }
     }
     if protected {
         work_add(mut t, t.cols * 4)
