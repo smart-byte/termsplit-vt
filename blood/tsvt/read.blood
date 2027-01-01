@@ -63,8 +63,8 @@ pub fn Terminal.cursor_at_prompt(t: Terminal) -> bool {
 /// the first one of the prompt (`.Relative`). With `.Keys` the arrow keys bring the cursor there.
 pub fn Terminal.prompt_click(t: Terminal) -> PromptClick { t.screen.prompt_click }
 
-/// How to encode keys for the program: the modes it set, for `key_encode`. `option_as_alt` and
-/// `macos` are up to the embedder.
+/// How to encode keys for the program: the modes it set, for `key_encode`. `option_as_alt`, `macos` and
+/// `win32_input` are up to the embedder.
 pub fn Terminal.key_options(t: Terminal) -> KeyOptions {
     KeyOptions {
         flags: KeyFlags.from_bits(keyboard_flags(t).to_u8()) ?? KeyFlags {}

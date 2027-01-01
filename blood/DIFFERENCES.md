@@ -201,7 +201,6 @@ Protocols:
 - Dragging out of the terminal (OSC 72). A program that offers a drag gets `EPERM`. An application that also switches
   drops off supports nothing of the protocol, so a query (`t=q`) gets no answer, as in Ghostty with both switched off.
 - Paste events (mode 5522). The mode is stored and reported, but a paste is not announced to the program.
-- Win32 input mode (mode 9001) as an option of the key encoder.
 - Checksums of rectangles (DECRQCRA) and reports of the title, which Ghostty answers if the application allows it.
 
 Ghostty's parser also knows OSC 66, OSC 3008, more of the ConEmu commands of OSC 9, and the colors of the

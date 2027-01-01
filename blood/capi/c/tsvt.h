@@ -384,6 +384,18 @@ typedef struct tsvt_format_options {
     uint32_t background;
 } tsvt_format_options;
 
+/* What Windows says about a key, for tsvt_key_encode_win32. */
+typedef struct tsvt_win32_key {
+    /* The wParam of WM_KEYDOWN, 0 to 255, or zero when it is not known. */
+    uint16_t virtual_key;
+    /* Bits 16 to 23 of its lParam, or zero, and bit 24. `extended` is read with a `scan_code` only. */
+    uint16_t scan_code;
+    bool extended;
+    /* Whether `character` is known: the UTF-16 unit of WM_CHAR, zero for a key that types nothing. */
+    bool has_character;
+    uint16_t character;
+} tsvt_win32_key;
+
 /* A key press, for tsvt_key_encode. */
 typedef struct tsvt_key_event {
     /* TSVT_KEY_RELEASE, TSVT_KEY_PRESS or TSVT_KEY_REPEAT. */
@@ -917,6 +929,12 @@ bool tsvt_resize(tsvt_terminal terminal, uint64_t cols, uint64_t rows);
  * nothing changed, for null points with a nonzero count. */
 bool tsvt_resize_with_points(tsvt_terminal terminal, uint64_t cols, uint64_t rows, tsvt_point *points, size_t count);
 
+/* Whether a resize may bring rows back from the scrollback when the screen gets more room, as it does by
+ * default. Without it, blank rows follow at the bottom, and only a line that begins in the scrollback and
+ * ends on the screen can come back. Turn it off for a pseudoconsole of Windows (ConPTY), whose own screen
+ * cannot take rows back and would then differ. */
+bool tsvt_set_resize_pulls_scrollback(tsvt_terminal terminal, bool on);
+
 /* Sets the size of one cell in pixels. While it is zero, as in a new terminal, programs get no
  * answer when they ask for sizes in pixels, and the reports of mode 2048 say zero pixels. Set it
  * before tsvt_resize when both change. Returns false for an invalid handle. */
@@ -1091,6 +1109,14 @@ bool tsvt_parse_color(const uint8_t *text, size_t length, uint32_t *rgb);
  * the key sends nothing. Writes nothing when `out` is too small. Returns SIZE_MAX for an invalid
  * handle, a null event or a value out of range. */
 size_t tsvt_key_encode(tsvt_terminal terminal, const tsvt_key_event *event, uint8_t *out, size_t capacity);
+
+/* As tsvt_key_encode, but sends every press, repeat and release as a record for a Windows console (Win32 input
+ * mode), unless the program uses the Kitty keyboard protocol. Use it in front of a pseudoconsole of Windows
+ * (ConPTY) while tsvt_mode says that mode 9001 is on, with which the console asks for the records. Without
+ * `native`, and for its parts that are not known, the library works out what Windows would say, which is right
+ * for most keyboard layouts. */
+size_t tsvt_key_encode_win32(tsvt_terminal terminal, const tsvt_key_event *event, const tsvt_win32_key *native,
+                             uint8_t *out, size_t capacity);
 
 /* Sets how the macOS modifiers work in tsvt_key_encode: `option_as_alt` as in tsvt_key_options, and
  * `macos` for the macOS rules, which are on by default when the library was built for macOS. */

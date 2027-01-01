@@ -376,6 +376,16 @@ pub fn tsvt_set_clipboard(low: u32, high: u32, index: u32, allowed: u32) {
     tables[0].slots[index.to_u64()][0].t.host.clipboard_query = allowed & 2 != 0
 }
 
+/// For a program behind a pseudoconsole of Windows (ConPTY): a resize leaves the scrollback where it is, and
+/// keys are records while mode 9001 is on.
+@export("tsvt_set_windows_pty")
+pub fn tsvt_set_windows_pty(low: u32, high: u32, index: u32, on: bool) {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    tables[0].slots[index.to_u64()][0].windows_pty = on
+    tables[0].slots[index.to_u64()][0].t.host.resize_pulls_scrollback = !on
+}
+
 /// Which Kitty notifications become events, see `tsvt.NotificationSupport.from_bits`, and how many bytes of an
 /// unknown sequence.
 @export("tsvt_set_events")
@@ -467,9 +477,11 @@ pub fn tsvt_key_options(low: u32, high: u32, index: u32) -> u32 {
     let (lease, tables) = open(low, high)
     defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
     let o = tables[0].slots[index.to_u64()][0].t.key_options()
+    let records = tables[0].slots[index.to_u64()][0].windows_pty && tables[0].slots[index.to_u64()][0].t.has_mode(tsvt.MODE_WIN32_INPUT)
     (if o.cursor_key_application { 1u32 } else { 0 }) | (if o.keypad_key_application { 2u32 } else { 0 })
         | (if o.ignore_keypad_with_numlock { 4u32 } else { 0 }) | (if o.alt_esc_prefix { 8u32 } else { 0 })
         | (if o.modify_other_keys_state_2 { 16u32 } else { 0 }) | (if o.backarrow_key_mode { 64u32 } else { 0 })
+        | (if records { 128u32 } else { 0 })
         | (browser_kitty_flags(tables[0].slots[index.to_u64()][0]) << 8)
 }
 
@@ -496,6 +508,7 @@ pub fn tsvt_encode_key(
         alt_esc_prefix: options & 8 != 0
         modify_other_keys_state_2: options & 16 != 0
         backarrow_key_mode: options & 64 != 0
+        win32_input: options & 128 != 0
     }
     let bytes = std.bytes.Bytes.new()
     if tsvt.key_encode(event, text, settings, mut bytes) is .Err(_) || bytes.len() > out.len() { return ENCODE_FAILED }

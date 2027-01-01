@@ -1,6 +1,6 @@
 import type { VtEngine } from "./vt-engine";
 import type { IKeyEvent } from "./interfaces";
-import { Key, KeyAction, Mods, type TerminalKeyInput } from "./types";
+import { Key, KeyAction, KeyEncoderOption, Mods, type TerminalKeyInput } from "./types";
 import type { WasmKeyEncoder } from "./wasm-key-encoder";
 
 /** Kitty keyboard protocol "disambiguate escape codes" flag (0b1). */
@@ -29,7 +29,7 @@ const KEY_EVENT_TEXT = /[^]{1,1024}/gu;
 /**
  * Physical `event.code` values for the eight bare modifier keys, mapped to their
  * USB HID {@link Key} enum values. Folded into the producer-path KEY_MAP lookup only when
- * report-all is active — outside report-all a bare modifier press produces nothing
+ * the program wants every key — otherwise a bare modifier press produces nothing
  * (classified "ignore").
  */
 const MODIFIER_KEY_MAP: Record<string, Key> = {
@@ -393,7 +393,7 @@ export class InputHandler {
     _onBell: () => void,
     onKey?: (keyEvent: IKeyEvent) => void,
     customKeyEventHandler?: (event: KeyboardEvent) => boolean,
-    getKeyOptions?: () => number,
+    private readonly getKeyOptions?: () => number,
     onPaste?: (text: string) => void,
     onKeyInput?: (ev: TerminalKeyInput) => void,
     onTextInput?: (text: string) => void,
@@ -566,6 +566,15 @@ export class InputHandler {
    */
   private reportAllActive(): boolean {
     return ((this.getKittyFlags?.() ?? 0) & KITTY_FLAG_REPORT_ALL) !== 0;
+  }
+
+  /** Whether the program wants every key as an escape code: with Kitty report-all, or as records
+   *  for a Windows console. */
+  private wantsEveryKey(): boolean {
+    return (
+      this.reportAllActive() ||
+      ((this.getKeyOptions?.() ?? 0) & (1 << KeyEncoderOption.WIN32_INPUT)) !== 0
+    );
   }
 
   /** True only when BOTH report-all and report-associated are active — the one
@@ -785,15 +794,15 @@ export class InputHandler {
     const key = this.mapKey(event);
     const mods = this.effectiveKeyModifiers(key, event);
 
-    // Bare modifier keys (Shift/Control/Alt/Meta, left & right). Under Kitty report-all the app
-    // wants these reported as their own key events; outside report-all they produce nothing.
+    // Bare modifier keys (Shift/Control/Alt/Meta, left & right). A program that wants every key gets
+    // them as their own key events; otherwise they produce nothing.
     // They are NOT in KEY_MAP, so this branch is the only place they become a "key". utf8 stays
     // undefined — a bare modifier has no associated text. The keyup RELEASE is driven by
-    // pressedKeys membership (handleKeyUp), so press/release stays symmetric even if report-all
-    // clears before the release.
+    // pressedKeys membership (handleKeyUp), so press/release stays symmetric even if the program
+    // stops wanting every key before the release.
     const modifierKey = MODIFIER_KEY_MAP[event.code];
     if (modifierKey !== undefined) {
-      if (this.reportAllActive()) {
+      if (this.wantsEveryKey()) {
         return { kind: "key", key: modifierKey, mods };
       }
       return { kind: "ignore" };
@@ -819,20 +828,20 @@ export class InputHandler {
     }
 
     // Printable characters without special modifiers. Normally these take the
-    // literal text path (send event.key). Under Kitty report-all the app wants
-    // EVERY key as a structured escape code, so reclassify a plain printable as
+    // literal text path (send event.key). When the program wants EVERY key as
+    // an escape code, reclassify a plain printable as
     // a key event carrying the produced char as utf8 plus the alternate-key
     // fields (current-layout unshifted codepoint + consumed Shift). Falls back to
     // text if the physical key has no Key mapping (can't form a key event without
     // one).
     if (this.isPrintableCharacter(event)) {
       if (this.isAltComposedPrintable(event)) {
-        // Even under report-all, this is text composition rather than an
+        // Even when the program wants every key, this is text composition rather than an
         // Alt/Meta command. Sending it as a structured Alt key makes raw-mode
         // apps treat "["/"]"/"@" as shortcuts or escape sequences.
         return { kind: "text" };
       }
-      if (this.reportAllActive() && key !== null) {
+      if (this.wantsEveryKey() && key !== null) {
         const utf8 = this.printableKeyText(event);
         const { unshiftedCodepoint, consumedMods } = this.computeAlternateFields(event);
         return { kind: "key", key, mods, utf8, unshiftedCodepoint, consumedMods };
@@ -915,8 +924,8 @@ export class InputHandler {
    *
    * Release symmetry is driven SOLELY by `pressedKeys` membership, never by a
    * fresh classifyKey verdict. So any key we sent a PRESS for — including the
-   * report-all-only captures (plain printables, bare modifiers) — always
-   * releases, even if report-all was disabled between the down and the up.
+   * captures of `wantsEveryKey` (plain printables, bare modifiers) — always
+   * releases, even if the program changed its mind between the down and the up.
    */
   private handleKeyUp(event: KeyboardEvent): void {
     if (this.isDisposed) return;
@@ -944,11 +953,10 @@ export class InputHandler {
     const { unshiftedCodepoint, consumedMods } = isBareModifier
       ? { unshiftedCodepoint: undefined, consumedMods: undefined }
       : this.computeAlternateFields(event);
-    // Report-all captures aggressively, so consume the keyup too. Outside
-    // report-all, still emit the RELEASE (for report-events) but let the keyup
-    // bubble so app/OS keyup listeners aren't hidden — the producer already has
-    // the event it needs.
-    if (this.reportAllActive()) {
+    // A program that wants every key gets the keyup alone. Otherwise, still emit the RELEASE (for
+    // report-events) but let the keyup bubble so app/OS keyup listeners aren't hidden — the producer
+    // already has the event it needs.
+    if (this.wantsEveryKey()) {
       event.preventDefault();
       event.stopPropagation();
     }

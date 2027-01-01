@@ -65,7 +65,7 @@ const NOTIFICATION_SUPPORT = [
   "urgency",
   "expiresAfter",
 ] as const satisfies readonly (keyof IKittyNotificationSupport)[];
-const EXPECTED_FACADE_STATUS = "tsvt-wasm-facade-v11";
+const EXPECTED_FACADE_STATUS = "tsvt-wasm-facade-v12";
 /** Words of a placement, see `imagePlacements()` of the generated module. */
 const IMAGE_PLACEMENT_WORDS = 14;
 const EXPECTED_CELL_ABI_VERSION = 1;
@@ -657,6 +657,15 @@ export class VtTerminal {
       access.write === true,
       access.read === true,
     );
+  }
+
+  /**
+   * Whether the program runs behind a pseudoconsole of Windows (ConPTY). A resize then leaves the
+   * scrollback where it is, and `getKeyOptions()` asks for keys as Windows records while the console wants
+   * them (mode 9001). Off in a new terminal.
+   */
+  setWindowsPty(on: boolean): void {
+    this.assertAlive("setWindowsPty").setWindowsPty(on);
   }
 
   /**

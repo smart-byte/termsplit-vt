@@ -290,6 +290,21 @@ pub fn tsvtb_set_notifications(handle: u64, bits: u32) -> bool {
     }
 }
 
+/// Whether a resize may take rows out of the scrollback.
+@export("tsvtb_set_resize_pulls_scrollback")
+pub fn tsvtb_set_resize_pulls_scrollback(handle: u64, on: bool) -> bool {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            s[0].t.host.resize_pulls_scrollback = on
+            cterm_give(move lease, move b)
+            true
+        }
+        .None => false
+    }
+}
+
 /// Takes unknown sequences, up to `bytes` bytes of each.
 @export("tsvtb_set_unknown_sequences")
 pub fn tsvtb_set_unknown_sequences(handle: u64, bytes: u64) -> bool {

@@ -68,6 +68,8 @@ priv struct Browser {
     event_bytes: u64 = 0
     /// Whether the page takes texts for the clipboard. Without it they are dropped.
     clipboard_write: bool = false
+    /// Whether the program runs behind ConPTY, see `tsvt_set_windows_pty`.
+    windows_pty: bool = false
     /// Differs from that of every other terminal of the table, also of those that had the same slot.
     serial: u64 = 0
 }

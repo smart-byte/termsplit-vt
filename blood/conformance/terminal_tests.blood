@@ -71,6 +71,18 @@ test "Terminal: resize pixel dimensions saturate" {
     assert replies(mut t) == "\x1b[4;196605;131070t"
 }
 
+test "Terminal: resize without scrollback pull" {
+    let t = terminal(5, 3)
+    t.host.resize_pulls_scrollback = false
+    // This is configuration, so it survives a reset.
+    t.reset()
+    assert !t.host.resize_pulls_scrollback
+    print(mut t, "1\n2\n3\n4\n5")
+    t.resize(5, 5)
+    assert t.cursor().y == 2
+    assert plain_string(t) == "3\n4\n5"
+}
+
 test "Terminal: setPwd accepts its current value" {
     let t = terminal(5, 1)
     feed(mut t, "\x1b]7;file:///tmp\x07")

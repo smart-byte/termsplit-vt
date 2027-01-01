@@ -27,6 +27,9 @@ All notable changes to `@termsplit/terminal` are documented in this file.
   `notificationActivated()` and `notificationClosed()` answer it.
 - The option `unknownSequences` with `onUnknownSequence` passes on OSC and APC sequences that the engine doesn't
   handle, for a protocol of your own. `VtTerminal` has `setReportedEvents()` for both.
+- The option `windowsPty` for programs behind a pseudoconsole of Windows (ConPTY): a larger size takes no rows back
+  from the scrollback, and keys such as Shift+Enter reach the programs. `VtTerminal` has `setWindowsPty()`, and
+  `KeyEncoderOption` has `WIN32_INPUT`.
 - `VtTerminal.resize()` takes points that move with their text, and `promptClick()` gives what to send for a
   click.
 

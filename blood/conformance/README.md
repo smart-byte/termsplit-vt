@@ -14,7 +14,7 @@ blood lint conformance
 blood test conformance --all-reaching
 ```
 
-The full run of 2,197 tests passes. `blood test` skips tests that passed before and did not change; with
+The full run of 2,218 tests passes. `blood test` skips tests that passed before and did not change; with
 `BLOOD_NO_VERDICT_CACHE=1` it runs them all again.
 
 `coverage.tsv` lists every Ghostty test with its state, its reason and the name of the Blood test. The check
@@ -58,22 +58,22 @@ one named by an identifier (`test isSafe {`) keeps the identifier. An unnamed bl
 | `input/command.zig` | 0 | 0 | 0 | 1 | 1 |
 | `input/function_keys.zig` | 0 | 0 | 1 | 0 | 1 |
 | `input/key.zig` | 0 | 0 | 1 | 3 | 4 |
-| `input/key_encode.zig` | 101 | 1 | 2 | 14 | 118 |
+| `input/key_encode.zig` | 114 | 1 | 2 | 1 | 118 |
 | `input/key_mods.zig` | 0 | 0 | 2 | 22 | 24 |
 | `input/keycodes.zig` | 0 | 0 | 2 | 0 | 2 |
 | `input/kitty.zig` | 0 | 0 | 1 | 0 | 1 |
 | `input/mouse.zig` | 0 | 0 | 1 | 0 | 1 |
 | `input/mouse_encode.zig` | 24 | 0 | 0 | 0 | 24 |
 | `input/paste.zig` | 10 | 0 | 4 | 3 | 17 |
-| `terminal/PageList.zig` | 59 | 5 | 192 | 69 | 325 |
+| `terminal/PageList.zig` | 60 | 5 | 192 | 68 | 325 |
 | `terminal/Parser.zig` | 0 | 0 | 26 | 0 | 26 |
-| `terminal/Screen.zig` | 149 | 7 | 58 | 24 | 238 |
+| `terminal/Screen.zig` | 154 | 7 | 58 | 19 | 238 |
 | `terminal/ScreenSet.zig` | 0 | 0 | 2 | 0 | 2 |
 | `terminal/Selection.zig` | 18 | 0 | 1 | 1 | 20 |
 | `terminal/SelectionGesture.zig` | 28 | 0 | 5 | 4 | 37 |
 | `terminal/StringMap.zig` | 0 | 0 | 0 | 3 | 3 |
 | `terminal/Tabstops.zig` | 1 | 0 | 6 | 0 | 7 |
-| `terminal/Terminal.zig` | 418 | 26 | 66 | 14 | 524 |
+| `terminal/Terminal.zig` | 419 | 26 | 66 | 13 | 524 |
 | `terminal/UTF8Decoder.zig` | 3 | 0 | 0 | 0 | 3 |
 | `terminal/apc.zig` | 14 | 0 | 4 | 4 | 22 |
 | `terminal/apc/glyph.zig` | 0 | 0 | 1 | 0 | 1 |
@@ -95,8 +95,8 @@ one named by an identifier (`test isSafe {`) keeps the identifier. An unnamed bl
 | `terminal/c/grid_ref.zig` | 0 | 0 | 8 | 3 | 11 |
 | `terminal/c/grid_ref_tracked.zig` | 0 | 0 | 0 | 4 | 4 |
 | `terminal/c/io.zig` | 0 | 0 | 11 | 0 | 11 |
-| `terminal/c/key_encode.zig` | 0 | 0 | 7 | 1 | 8 |
-| `terminal/c/key_event.zig` | 0 | 0 | 5 | 1 | 6 |
+| `terminal/c/key_encode.zig` | 0 | 0 | 8 | 0 | 8 |
+| `terminal/c/key_event.zig` | 0 | 0 | 6 | 0 | 6 |
 | `terminal/c/kitty_graphics.zig` | 0 | 0 | 4 | 41 | 45 |
 | `terminal/c/main.zig` | 0 | 0 | 7 | 0 | 7 |
 | `terminal/c/modes.zig` | 0 | 0 | 0 | 7 | 7 |
@@ -224,7 +224,7 @@ one named by an identifier (`test isSafe {`) keeps the identifier. An unnamed bl
 | `terminal/tmux/viewer.zig` | 0 | 0 | 0 | 19 | 19 |
 | `terminal/x11_color.zig` | 0 | 0 | 1 | 1 | 2 |
 | `terminal/xt_checksum.zig` | 0 | 0 | 3 | 9 | 12 |
-| **sum** | **1625** | **94** | **1238** | **1061** | **4018** |
+| **sum** | **1645** | **94** | **1240** | **1039** | **4018** |
 
 ## What this does not prove
 

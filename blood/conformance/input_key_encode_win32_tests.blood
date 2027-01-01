@@ -1,0 +1,458 @@
+/// Translated from Ghostty input/key_encode.zig (MIT), the tests of win32-input-mode; the rows of each test are in
+/// coverage.tsv. Unless a comment says otherwise, each record is one that a real keyboard gave in a console window of
+/// Windows 11 with a US layout.
+namespace conformance
+
+priv fn win32_is(e: tsvt.KeyEvent, text: str, expected: str) {
+    assert std.text.from_utf8_lossy(input_encoded(e, std.bytes.of_str(text), tsvt.KeyOptions { win32_input: true }).view_of()) == expected
+}
+
+priv fn win32_mac_is(e: tsvt.KeyEvent, text: str, option_as_alt: tsvt.KeyOptionAsAlt, mac: str, other: str) {
+    let o = tsvt.KeyOptions { win32_input: true, option_as_alt }
+    assert std.text.from_utf8_lossy(input_encoded(e, std.bytes.of_str(text), tsvt.KeyOptions { macos: true, ..o }).view_of()) == mac
+    assert std.text.from_utf8_lossy(input_encoded(e, std.bytes.of_str(text), o).view_of()) == other
+}
+
+test "input/key_encode: win32: letters with modifiers" {
+    let press = input_event(.Unidentified)
+    win32_is(tsvt.KeyEvent { key: .KeyA, unshifted_codepoint: 'a', ..press }, "a", "\x1b[65;30;97;1;0;1_")
+    win32_is(tsvt.KeyEvent { action: .Release, key: .KeyA, unshifted_codepoint: 'a', ..press }, "", "\x1b[65;30;97;0;0;1_")
+    win32_is(tsvt.KeyEvent { key: .KeyZ, unshifted_codepoint: 'z', ..press }, "z", "\x1b[90;44;122;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .KeyA, modifiers: tsvt.KeyMods { shift: true }, consumed: tsvt.KeyMods { shift: true }, unshifted_codepoint: 'a', ..press }, "A", "\x1b[65;30;65;1;16;1_")
+    win32_is(tsvt.KeyEvent { action: .Release, key: .KeyA, modifiers: tsvt.KeyMods { shift: true }, unshifted_codepoint: 'a', ..press }, "", "\x1b[65;30;65;0;16;1_")
+    win32_is(tsvt.KeyEvent { key: .KeyA, modifiers: tsvt.KeyMods { ctrl: true }, unshifted_codepoint: 'a', ..press }, "", "\x1b[65;30;1;1;8;1_")
+    win32_is(tsvt.KeyEvent { key: .KeyA, modifiers: tsvt.KeyMods { ctrl: true }, unshifted_codepoint: 'a', ..press }, "\x01", "\x1b[65;30;1;1;8;1_")
+    win32_is(tsvt.KeyEvent { action: .Release, key: .KeyA, modifiers: tsvt.KeyMods { ctrl: true }, unshifted_codepoint: 'a', ..press }, "", "\x1b[65;30;1;0;8;1_")
+    win32_is(tsvt.KeyEvent { key: .KeyA, modifiers: tsvt.KeyMods { ctrl: true, shift: true }, unshifted_codepoint: 'a', ..press }, "", "\x1b[65;30;1;1;24;1_")
+    win32_is(tsvt.KeyEvent { key: .KeyA, modifiers: tsvt.KeyMods { ctrl: true, right_ctrl: true }, unshifted_codepoint: 'a', ..press }, "", "\x1b[65;30;1;1;4;1_")
+    win32_is(tsvt.KeyEvent { key: .KeyA, modifiers: tsvt.KeyMods { alt: true }, unshifted_codepoint: 'a', ..press }, "a", "\x1b[65;30;97;1;2;1_")
+    // A key released with Alt held carries no character.
+    win32_is(tsvt.KeyEvent { action: .Release, key: .KeyA, modifiers: tsvt.KeyMods { alt: true }, unshifted_codepoint: 'a', ..press }, "", "\x1b[65;30;0;0;2;1_")
+    win32_is(tsvt.KeyEvent { key: .KeyA, modifiers: tsvt.KeyMods { alt: true, shift: true }, consumed: tsvt.KeyMods { shift: true }, unshifted_codepoint: 'a', ..press }, "A", "\x1b[65;30;65;1;18;1_")
+    win32_is(tsvt.KeyEvent { action: .Release, key: .KeyA, modifiers: tsvt.KeyMods { alt: true, shift: true }, unshifted_codepoint: 'a', ..press }, "", "\x1b[65;30;0;0;18;1_")
+    win32_is(tsvt.KeyEvent { key: .KeyA, modifiers: tsvt.KeyMods { alt: true, right_alt: true }, unshifted_codepoint: 'a', ..press }, "a", "\x1b[65;30;97;1;1;1_")
+    win32_is(tsvt.KeyEvent { action: .Release, key: .KeyA, modifiers: tsvt.KeyMods { alt: true, right_alt: true }, unshifted_codepoint: 'a', ..press }, "", "\x1b[65;30;0;0;1;1_")
+    win32_is(tsvt.KeyEvent { key: .KeyA, modifiers: tsvt.KeyMods { ctrl: true, alt: true }, unshifted_codepoint: 'a', ..press }, "", "\x1b[65;30;0;1;10;1_")
+    win32_is(tsvt.KeyEvent { action: .Release, key: .KeyA, modifiers: tsvt.KeyMods { ctrl: true, alt: true }, unshifted_codepoint: 'a', ..press }, "", "\x1b[65;30;0;0;10;1_")
+    win32_is(tsvt.KeyEvent { key: .KeyA, modifiers: tsvt.KeyMods { caps_lock: true }, unshifted_codepoint: 'a', ..press }, "A", "\x1b[65;30;65;1;128;1_")
+    win32_is(tsvt.KeyEvent { action: .Release, key: .KeyA, modifiers: tsvt.KeyMods { caps_lock: true }, unshifted_codepoint: 'a', ..press }, "", "\x1b[65;30;65;0;128;1_")
+    win32_is(tsvt.KeyEvent { key: .KeyA, modifiers: tsvt.KeyMods { caps_lock: true, shift: true }, consumed: tsvt.KeyMods { shift: true }, unshifted_codepoint: 'a', ..press }, "a", "\x1b[65;30;97;1;144;1_")
+    win32_is(tsvt.KeyEvent { action: .Release, key: .KeyA, modifiers: tsvt.KeyMods { caps_lock: true, shift: true }, unshifted_codepoint: 'a', ..press }, "", "\x1b[65;30;97;0;144;1_")
+    win32_is(tsvt.KeyEvent { key: .KeyA, modifiers: tsvt.KeyMods { num_lock: true }, unshifted_codepoint: 'a', ..press }, "a", "\x1b[65;30;97;1;32;1_")
+}
+
+test "input/key_encode: win32: digits and punctuation" {
+    let press = input_event(.Unidentified)
+    win32_is(tsvt.KeyEvent { key: .Digit1, unshifted_codepoint: '1', ..press }, "1", "\x1b[49;2;49;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .Digit1, modifiers: tsvt.KeyMods { shift: true }, consumed: tsvt.KeyMods { shift: true }, unshifted_codepoint: '1', ..press }, "!", "\x1b[49;2;33;1;16;1_")
+    win32_is(tsvt.KeyEvent { action: .Release, key: .Digit1, modifiers: tsvt.KeyMods { shift: true }, unshifted_codepoint: '1', ..press }, "", "\x1b[49;2;33;0;16;1_")
+    win32_is(tsvt.KeyEvent { key: .Digit1, modifiers: tsvt.KeyMods { caps_lock: true }, unshifted_codepoint: '1', ..press }, "1", "\x1b[49;2;49;1;128;1_")
+    win32_is(tsvt.KeyEvent { key: .Digit1, modifiers: tsvt.KeyMods { ctrl: true }, unshifted_codepoint: '1', ..press }, "", "\x1b[49;2;0;1;8;1_")
+    win32_is(tsvt.KeyEvent { key: .Digit1, modifiers: tsvt.KeyMods { alt: true }, unshifted_codepoint: '1', ..press }, "1", "\x1b[49;2;49;1;2;1_")
+    win32_is(tsvt.KeyEvent { action: .Release, key: .Digit1, modifiers: tsvt.KeyMods { alt: true }, unshifted_codepoint: '1', ..press }, "", "\x1b[49;2;0;0;2;1_")
+    win32_is(tsvt.KeyEvent { key: .Digit2, modifiers: tsvt.KeyMods { ctrl: true }, unshifted_codepoint: '2', ..press }, "", "\x1b[50;3;0;1;8;1_")
+    win32_is(tsvt.KeyEvent { key: .Digit2, modifiers: tsvt.KeyMods { ctrl: true, shift: true }, unshifted_codepoint: '2', ..press }, "", "\x1b[50;3;0;1;24;1_")
+    win32_is(tsvt.KeyEvent { key: .Digit6, modifiers: tsvt.KeyMods { ctrl: true, shift: true }, unshifted_codepoint: '6', ..press }, "", "\x1b[54;7;30;1;24;1_")
+    win32_is(tsvt.KeyEvent { key: .Minus, unshifted_codepoint: '-', ..press }, "-", "\x1b[189;12;45;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .Minus, modifiers: tsvt.KeyMods { ctrl: true }, unshifted_codepoint: '-', ..press }, "", "\x1b[189;12;0;1;8;1_")
+    win32_is(tsvt.KeyEvent { key: .Minus, modifiers: tsvt.KeyMods { ctrl: true, shift: true }, unshifted_codepoint: '-', ..press }, "", "\x1b[189;12;31;1;24;1_")
+    win32_is(tsvt.KeyEvent { key: .BracketLeft, unshifted_codepoint: '[', ..press }, "[", "\x1b[219;26;91;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .BracketLeft, modifiers: tsvt.KeyMods { ctrl: true }, unshifted_codepoint: '[', ..press }, "", "\x1b[219;26;27;1;8;1_")
+    win32_is(tsvt.KeyEvent { key: .BracketLeft, modifiers: tsvt.KeyMods { alt: true }, unshifted_codepoint: '[', ..press }, "[", "\x1b[219;26;91;1;2;1_")
+    win32_is(tsvt.KeyEvent { key: .Backslash, modifiers: tsvt.KeyMods { ctrl: true }, unshifted_codepoint: 0x5c, ..press }, "", "\x1b[220;43;28;1;8;1_")
+    win32_is(tsvt.KeyEvent { key: .BracketRight, modifiers: tsvt.KeyMods { ctrl: true }, unshifted_codepoint: ']', ..press }, "", "\x1b[221;27;29;1;8;1_")
+    win32_is(tsvt.KeyEvent { key: .Quote, unshifted_codepoint: 0x27, ..press }, "'", "\x1b[222;40;39;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .Quote, modifiers: tsvt.KeyMods { shift: true }, consumed: tsvt.KeyMods { shift: true }, unshifted_codepoint: 0x27, ..press }, "\"", "\x1b[222;40;34;1;16;1_")
+    win32_is(tsvt.KeyEvent { key: .Backquote, unshifted_codepoint: '`', ..press }, "`", "\x1b[192;41;96;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .Semicolon, unshifted_codepoint: ';', ..press }, ";", "\x1b[186;39;59;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .Slash, unshifted_codepoint: '/', ..press }, "/", "\x1b[191;53;47;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .Comma, unshifted_codepoint: ',', ..press }, ",", "\x1b[188;51;44;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .Period, unshifted_codepoint: '.', ..press }, ".", "\x1b[190;52;46;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .Equal, unshifted_codepoint: '=', ..press }, "=", "\x1b[187;13;61;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .IntlBackslash, unshifted_codepoint: 0x5c, ..press }, "\\", "\x1b[226;86;92;1;0;1_")
+}
+
+test "input/key_encode: win32: enter, tab, escape, backspace and space" {
+    let press = input_event(.Unidentified)
+    win32_is(tsvt.KeyEvent { key: .Enter, ..press }, "\r", "\x1b[13;28;13;1;0;1_")
+    win32_is(tsvt.KeyEvent { action: .Release, key: .Enter, ..press }, "", "\x1b[13;28;13;0;0;1_")
+    win32_is(tsvt.KeyEvent { key: .Enter, modifiers: tsvt.KeyMods { ctrl: true }, ..press }, "", "\x1b[13;28;10;1;8;1_")
+    win32_is(tsvt.KeyEvent { key: .Enter, modifiers: tsvt.KeyMods { ctrl: true, right_ctrl: true }, ..press }, "", "\x1b[13;28;10;1;4;1_")
+    win32_is(tsvt.KeyEvent { key: .Enter, modifiers: tsvt.KeyMods { shift: true }, ..press }, "", "\x1b[13;28;13;1;16;1_")
+    win32_is(tsvt.KeyEvent { key: .Enter, modifiers: tsvt.KeyMods { ctrl: true, shift: true }, ..press }, "", "\x1b[13;28;0;1;24;1_")
+    win32_is(tsvt.KeyEvent { key: .Enter, modifiers: tsvt.KeyMods { ctrl: true, alt: true }, ..press }, "", "\x1b[13;28;0;1;10;1_")
+    win32_is(tsvt.KeyEvent { key: .Enter, modifiers: tsvt.KeyMods { ctrl: true, alt: true, shift: true }, ..press }, "", "\x1b[13;28;0;1;26;1_")
+    win32_is(tsvt.KeyEvent { key: .Enter, modifiers: tsvt.KeyMods { caps_lock: true }, ..press }, "", "\x1b[13;28;13;1;128;1_")
+    win32_is(tsvt.KeyEvent { key: .Enter, modifiers: tsvt.KeyMods { caps_lock: true, shift: true }, ..press }, "", "\x1b[13;28;13;1;144;1_")
+    win32_is(tsvt.KeyEvent { key: .NumpadEnter, ..press }, "", "\x1b[13;28;13;1;256;1_")
+    win32_is(tsvt.KeyEvent { key: .NumpadEnter, modifiers: tsvt.KeyMods { ctrl: true }, ..press }, "", "\x1b[13;28;10;1;264;1_")
+    win32_is(tsvt.KeyEvent { key: .NumpadEnter, modifiers: tsvt.KeyMods { shift: true }, ..press }, "", "\x1b[13;28;13;1;272;1_")
+    win32_is(tsvt.KeyEvent { key: .NumpadEnter, modifiers: tsvt.KeyMods { ctrl: true, shift: true }, ..press }, "", "\x1b[13;28;0;1;280;1_")
+    win32_is(tsvt.KeyEvent { key: .NumpadEnter, modifiers: tsvt.KeyMods { ctrl: true, alt: true }, ..press }, "", "\x1b[13;28;0;1;266;1_")
+    win32_is(tsvt.KeyEvent { key: .Tab, ..press }, "\t", "\x1b[9;15;9;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .Tab, modifiers: tsvt.KeyMods { shift: true }, ..press }, "", "\x1b[9;15;9;1;16;1_")
+    win32_is(tsvt.KeyEvent { key: .Tab, modifiers: tsvt.KeyMods { ctrl: true }, ..press }, "", "\x1b[9;15;0;1;8;1_")
+    win32_is(tsvt.KeyEvent { key: .Tab, modifiers: tsvt.KeyMods { ctrl: true, shift: true }, ..press }, "", "\x1b[9;15;0;1;24;1_")
+    win32_is(tsvt.KeyEvent { key: .Escape, ..press }, "\x1b", "\x1b[27;1;27;1;0;1_")
+    win32_is(tsvt.KeyEvent { action: .Release, key: .Escape, ..press }, "", "\x1b[27;1;27;0;0;1_")
+    win32_is(tsvt.KeyEvent { key: .Escape, modifiers: tsvt.KeyMods { shift: true }, ..press }, "", "\x1b[27;1;27;1;16;1_")
+    win32_is(tsvt.KeyEvent { key: .Backspace, ..press }, "\x7f", "\x1b[8;14;8;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .Backspace, modifiers: tsvt.KeyMods { shift: true }, ..press }, "", "\x1b[8;14;8;1;16;1_")
+    win32_is(tsvt.KeyEvent { key: .Backspace, modifiers: tsvt.KeyMods { ctrl: true }, ..press }, "", "\x1b[8;14;127;1;8;1_")
+    win32_is(tsvt.KeyEvent { key: .Backspace, modifiers: tsvt.KeyMods { ctrl: true, shift: true }, ..press }, "", "\x1b[8;14;0;1;24;1_")
+    win32_is(tsvt.KeyEvent { key: .Backspace, modifiers: tsvt.KeyMods { alt: true }, ..press }, "", "\x1b[8;14;8;1;2;1_")
+    win32_is(tsvt.KeyEvent { action: .Release, key: .Backspace, modifiers: tsvt.KeyMods { alt: true }, ..press }, "", "\x1b[8;14;0;0;2;1_")
+    win32_is(tsvt.KeyEvent { key: .Backspace, modifiers: tsvt.KeyMods { alt: true, shift: true }, ..press }, "", "\x1b[8;14;8;1;18;1_")
+    win32_is(tsvt.KeyEvent { key: .Backspace, modifiers: tsvt.KeyMods { ctrl: true, alt: true }, ..press }, "", "\x1b[8;14;0;1;10;1_")
+    win32_is(tsvt.KeyEvent { key: .Space, unshifted_codepoint: ' ', ..press }, " ", "\x1b[32;57;32;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .Space, modifiers: tsvt.KeyMods { shift: true }, unshifted_codepoint: ' ', ..press }, " ", "\x1b[32;57;32;1;16;1_")
+    win32_is(tsvt.KeyEvent { key: .Space, modifiers: tsvt.KeyMods { ctrl: true }, unshifted_codepoint: ' ', ..press }, "", "\x1b[32;57;32;1;8;1_")
+    win32_is(tsvt.KeyEvent { key: .Space, modifiers: tsvt.KeyMods { ctrl: true, shift: true }, unshifted_codepoint: ' ', ..press }, "", "\x1b[32;57;0;1;24;1_")
+}
+
+test "input/key_encode: win32: arrow, editing and function keys" {
+    let press = input_event(.Unidentified)
+    win32_is(tsvt.KeyEvent { key: .ArrowUp, ..press }, "", "\x1b[38;72;0;1;256;1_")
+    win32_is(tsvt.KeyEvent { action: .Release, key: .ArrowUp, ..press }, "", "\x1b[38;72;0;0;256;1_")
+    win32_is(tsvt.KeyEvent { key: .ArrowDown, ..press }, "", "\x1b[40;80;0;1;256;1_")
+    win32_is(tsvt.KeyEvent { key: .ArrowLeft, ..press }, "", "\x1b[37;75;0;1;256;1_")
+    win32_is(tsvt.KeyEvent { key: .ArrowRight, ..press }, "", "\x1b[39;77;0;1;256;1_")
+    win32_is(tsvt.KeyEvent { key: .ArrowUp, modifiers: tsvt.KeyMods { ctrl: true }, ..press }, "", "\x1b[38;72;0;1;264;1_")
+    win32_is(tsvt.KeyEvent { key: .ArrowLeft, modifiers: tsvt.KeyMods { shift: true }, ..press }, "", "\x1b[37;75;0;1;272;1_")
+    win32_is(tsvt.KeyEvent { key: .ArrowRight, modifiers: tsvt.KeyMods { alt: true }, ..press }, "", "\x1b[39;77;0;1;258;1_")
+    win32_is(tsvt.KeyEvent { action: .Release, key: .ArrowRight, modifiers: tsvt.KeyMods { alt: true }, ..press }, "", "\x1b[39;77;0;0;258;1_")
+    win32_is(tsvt.KeyEvent { key: .Insert, ..press }, "", "\x1b[45;82;0;1;256;1_")
+    win32_is(tsvt.KeyEvent { key: .Delete, ..press }, "", "\x1b[46;83;0;1;256;1_")
+    win32_is(tsvt.KeyEvent { key: .Home, ..press }, "", "\x1b[36;71;0;1;256;1_")
+    win32_is(tsvt.KeyEvent { key: .End, ..press }, "", "\x1b[35;79;0;1;256;1_")
+    win32_is(tsvt.KeyEvent { key: .PageUp, ..press }, "", "\x1b[33;73;0;1;256;1_")
+    win32_is(tsvt.KeyEvent { key: .PageDown, ..press }, "", "\x1b[34;81;0;1;256;1_")
+    win32_is(tsvt.KeyEvent { key: .Delete, modifiers: tsvt.KeyMods { ctrl: true }, ..press }, "", "\x1b[46;83;0;1;264;1_")
+    win32_is(tsvt.KeyEvent { key: .Delete, modifiers: tsvt.KeyMods { shift: true }, ..press }, "", "\x1b[46;83;0;1;272;1_")
+    win32_is(tsvt.KeyEvent { key: .ContextMenu, ..press }, "", "\x1b[93;93;0;1;256;1_")
+    win32_is(tsvt.KeyEvent { key: .F1, ..press }, "", "\x1b[112;59;0;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .F2, ..press }, "", "\x1b[113;60;0;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .F5, ..press }, "", "\x1b[116;63;0;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .F10, ..press }, "", "\x1b[121;68;0;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .F12, ..press }, "", "\x1b[123;88;0;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .F13, ..press }, "", "\x1b[124;100;0;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .F1, modifiers: tsvt.KeyMods { shift: true }, ..press }, "", "\x1b[112;59;0;1;16;1_")
+    win32_is(tsvt.KeyEvent { key: .F5, modifiers: tsvt.KeyMods { ctrl: true }, ..press }, "", "\x1b[116;63;0;1;8;1_")
+    // Not captured.
+    win32_is(tsvt.KeyEvent { key: .Pause, ..press }, "", "\x1b[19;69;0;1;0;1_")
+    // Ctrl+Pause is Break. These were captured by sending the
+    // keyboard's scan codes (Ctrl, then E0 46) with SendInput, which
+    // Windows maps the same way as a real keyboard. The console never
+    // showed the press because the host raised CTRL_BREAK_EVENT for
+    // it and dropped it.
+    win32_is(tsvt.KeyEvent { key: .Pause, modifiers: tsvt.KeyMods { ctrl: true }, ..press }, "", "\x1b[3;70;3;1;264;1_")
+    win32_is(tsvt.KeyEvent { action: .Release, key: .Pause, modifiers: tsvt.KeyMods { ctrl: true }, ..press }, "", "\x1b[3;70;3;0;264;1_")
+    win32_is(tsvt.KeyEvent { action: .Release, key: .Pause, modifiers: tsvt.KeyMods { ctrl: true, right_ctrl: true }, ..press }, "", "\x1b[3;70;3;0;260;1_")
+    win32_is(tsvt.KeyEvent { key: .Pause, modifiers: tsvt.KeyMods { ctrl: true, alt: true }, ..press }, "", "\x1b[3;70;0;1;266;1_")
+    win32_is(tsvt.KeyEvent { action: .Release, key: .Pause, modifiers: tsvt.KeyMods { ctrl: true, alt: true }, ..press }, "", "\x1b[3;70;0;0;266;1_")
+}
+
+test "input/key_encode: win32: keypad" {
+    let press = input_event(.Unidentified)
+    // With Num Lock off, the digits are navigation keys.
+    win32_is(tsvt.KeyEvent { key: .Numpad0, ..press }, "", "\x1b[45;82;0;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .Numpad1, ..press }, "", "\x1b[35;79;0;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .Numpad5, ..press }, "", "\x1b[12;76;0;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .Numpad8, ..press }, "", "\x1b[38;72;0;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .NumpadDecimal, ..press }, "", "\x1b[46;83;0;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .NumpadAdd, ..press }, "+", "\x1b[107;78;43;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .NumpadSubtract, ..press }, "-", "\x1b[109;74;45;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .NumpadMultiply, ..press }, "*", "\x1b[106;55;42;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .NumpadDivide, ..press }, "/", "\x1b[111;53;47;1;256;1_")
+    win32_is(tsvt.KeyEvent { key: .NumpadEqual, ..press }, "", "\x1b[12;89;0;1;0;1_")
+    // Ghostty's own keypad navigation keys, which Windows reports
+    // as the digit keys with Num Lock off. Not captured.
+    win32_is(tsvt.KeyEvent { key: .NumpadUp, ..press }, "", "\x1b[38;72;0;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .NumpadInsert, modifiers: tsvt.KeyMods { num_lock: true }, ..press }, "", "\x1b[45;82;0;1;32;1_")
+
+    // Num Lock on.
+    win32_is(tsvt.KeyEvent { key: .Numpad0, modifiers: tsvt.KeyMods { num_lock: true }, ..press }, "0", "\x1b[96;82;48;1;32;1_")
+    win32_is(tsvt.KeyEvent { action: .Release, key: .Numpad0, modifiers: tsvt.KeyMods { num_lock: true }, ..press }, "", "\x1b[96;82;48;0;32;1_")
+    win32_is(tsvt.KeyEvent { key: .Numpad1, modifiers: tsvt.KeyMods { num_lock: true }, ..press }, "1", "\x1b[97;79;49;1;32;1_")
+    win32_is(tsvt.KeyEvent { key: .Numpad5, modifiers: tsvt.KeyMods { num_lock: true }, ..press }, "5", "\x1b[101;76;53;1;32;1_")
+    win32_is(tsvt.KeyEvent { key: .Numpad8, modifiers: tsvt.KeyMods { num_lock: true }, ..press }, "8", "\x1b[104;72;56;1;32;1_")
+    win32_is(tsvt.KeyEvent { key: .NumpadDecimal, modifiers: tsvt.KeyMods { num_lock: true }, ..press }, ".", "\x1b[110;83;46;1;32;1_")
+    win32_is(tsvt.KeyEvent { key: .NumpadAdd, modifiers: tsvt.KeyMods { num_lock: true }, ..press }, "+", "\x1b[107;78;43;1;32;1_")
+    win32_is(tsvt.KeyEvent { key: .NumpadDivide, modifiers: tsvt.KeyMods { num_lock: true }, ..press }, "/", "\x1b[111;53;47;1;288;1_")
+    win32_is(tsvt.KeyEvent { key: .NumpadEnter, modifiers: tsvt.KeyMods { num_lock: true }, ..press }, "", "\x1b[13;28;13;1;288;1_")
+    win32_is(tsvt.KeyEvent { key: .ArrowUp, modifiers: tsvt.KeyMods { num_lock: true }, ..press }, "", "\x1b[38;72;0;1;288;1_")
+    // Shift with Num Lock on types the navigation key, and Windows
+    // clears the Shift bit in its record.
+    win32_is(tsvt.KeyEvent { key: .Numpad8, modifiers: tsvt.KeyMods { num_lock: true, shift: true }, ..press }, "", "\x1b[38;72;0;1;32;1_")
+    win32_is(tsvt.KeyEvent { key: .Numpad8, modifiers: tsvt.KeyMods { num_lock: true, ctrl: true }, ..press }, "", "\x1b[104;72;0;1;40;1_")
+
+    // A keypad digit key whose text or unshifted codepoint is its
+    // digit means Num Lock is on, even if the mods don't say so.
+    // macOS never reports Num Lock. Not captured.
+    win32_is(tsvt.KeyEvent { key: .Numpad8, unshifted_codepoint: '8', ..press }, "8", "\x1b[104;72;56;1;32;1_")
+    win32_is(tsvt.KeyEvent { action: .Release, key: .Numpad8, unshifted_codepoint: '8', ..press }, "", "\x1b[104;72;56;0;32;1_")
+    win32_is(tsvt.KeyEvent { key: .Numpad8, modifiers: tsvt.KeyMods { shift: true }, unshifted_codepoint: '8', ..press }, "8", "\x1b[104;72;56;1;48;1_")
+    win32_is(tsvt.KeyEvent { key: .NumpadDecimal, unshifted_codepoint: ',', ..press }, ",", "\x1b[110;83;44;1;32;1_")
+}
+
+test "input/key_encode: win32: modifier and lock keys alone" {
+    let press = input_event(.Unidentified)
+    win32_is(tsvt.KeyEvent { key: .ShiftLeft, modifiers: tsvt.KeyMods { shift: true }, ..press }, "", "\x1b[16;42;0;1;16;1_")
+    win32_is(tsvt.KeyEvent { action: .Release, key: .ShiftLeft, ..press }, "", "\x1b[16;42;0;0;0;1_")
+    // A platform that still reports the modifier in its release.
+    win32_is(tsvt.KeyEvent { action: .Release, key: .ShiftLeft, modifiers: tsvt.KeyMods { shift: true }, ..press }, "", "\x1b[16;42;0;0;0;1_")
+    win32_is(tsvt.KeyEvent { key: .ShiftRight, modifiers: tsvt.KeyMods { shift: true, right_shift: true }, ..press }, "", "\x1b[16;54;0;1;16;1_")
+    win32_is(tsvt.KeyEvent { key: .ControlLeft, modifiers: tsvt.KeyMods { ctrl: true }, ..press }, "", "\x1b[17;29;0;1;8;1_")
+    win32_is(tsvt.KeyEvent { action: .Release, key: .ControlLeft, ..press }, "", "\x1b[17;29;0;0;0;1_")
+    // A platform that doesn't report sides.
+    win32_is(tsvt.KeyEvent { key: .ControlRight, modifiers: tsvt.KeyMods { ctrl: true }, ..press }, "", "\x1b[17;29;0;1;260;1_")
+    win32_is(tsvt.KeyEvent { action: .Release, key: .ControlRight, modifiers: tsvt.KeyMods { ctrl: true }, ..press }, "", "\x1b[17;29;0;0;256;1_")
+    win32_is(tsvt.KeyEvent { key: .AltLeft, modifiers: tsvt.KeyMods { alt: true }, ..press }, "", "\x1b[18;56;0;1;2;1_")
+    win32_is(tsvt.KeyEvent { action: .Release, key: .AltLeft, ..press }, "", "\x1b[18;56;0;0;0;1_")
+    win32_is(tsvt.KeyEvent { key: .AltRight, modifiers: tsvt.KeyMods { alt: true, right_alt: true }, ..press }, "", "\x1b[18;56;0;1;257;1_")
+    win32_is(tsvt.KeyEvent { action: .Release, key: .AltRight, ..press }, "", "\x1b[18;56;0;0;256;1_")
+    // Shift pressed and released while Ctrl is held.
+    win32_is(tsvt.KeyEvent { key: .ShiftLeft, modifiers: tsvt.KeyMods { ctrl: true, shift: true }, ..press }, "", "\x1b[16;42;0;1;24;1_")
+    win32_is(tsvt.KeyEvent { action: .Release, key: .ShiftLeft, modifiers: tsvt.KeyMods { ctrl: true }, ..press }, "", "\x1b[16;42;0;0;8;1_")
+    win32_is(tsvt.KeyEvent { key: .MetaLeft, modifiers: tsvt.KeyMods { super_key: true }, ..press }, "", "\x1b[91;91;0;1;256;1_")
+    // Not captured, because the release opened the Start menu.
+    win32_is(tsvt.KeyEvent { action: .Release, key: .MetaLeft, ..press }, "", "\x1b[91;91;0;0;256;1_")
+    // A lock key's record carries the state it leaves behind.
+    win32_is(tsvt.KeyEvent { key: .CapsLock, modifiers: tsvt.KeyMods { caps_lock: true }, ..press }, "", "\x1b[20;58;0;1;128;1_")
+    win32_is(tsvt.KeyEvent { key: .CapsLock, ..press }, "", "\x1b[20;58;0;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .NumLock, modifiers: tsvt.KeyMods { num_lock: true }, ..press }, "", "\x1b[144;69;0;1;288;1_")
+    win32_is(tsvt.KeyEvent { key: .NumLock, ..press }, "", "\x1b[144;69;0;1;256;1_")
+}
+
+test "input/key_encode: win32: repeat" {
+    let press = input_event(.KeyB)
+    win32_is(tsvt.KeyEvent { action: .Repeat, unshifted_codepoint: 'b', ..press }, "b", "\x1b[66;48;98;1;0;1_")
+}
+
+test "input/key_encode: win32: other layouts" {
+    let press = input_event(.Unidentified)
+    // German: Z is where Y is on a US keyboard.
+    win32_is(tsvt.KeyEvent { key: .KeyY, unshifted_codepoint: 'z', ..press }, "z", "\x1b[90;21;122;1;0;1_")
+    // French: the 1 key types &.
+    win32_is(tsvt.KeyEvent { key: .Digit1, unshifted_codepoint: '&', ..press }, "&", "\x1b[49;2;38;1;0;1_")
+    win32_is(tsvt.KeyEvent { action: .Release, key: .Digit1, unshifted_codepoint: '&', ..press }, "", "\x1b[49;2;38;0;0;1_")
+    // French: A is where Q is on a US keyboard, shifted on release.
+    win32_is(tsvt.KeyEvent { action: .Release, key: .KeyQ, modifiers: tsvt.KeyMods { shift: true }, unshifted_codepoint: 'a', ..press }, "", "\x1b[65;16;65;0;16;1_")
+    // Russian: the F key types а. Ctrl uses the virtual key.
+    win32_is(tsvt.KeyEvent { key: .KeyF, unshifted_codepoint: 0x430, ..press }, "а", "\x1b[70;33;1072;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .KeyF, modifiers: tsvt.KeyMods { ctrl: true }, unshifted_codepoint: 0x430, ..press }, "", "\x1b[70;33;6;1;8;1_")
+    // German AltGr+Q types @. Windows reports AltGr as right Alt with
+    // left Ctrl, both used by the layout.
+    win32_is(tsvt.KeyEvent { key: .KeyQ, modifiers: tsvt.KeyMods { ctrl: true, alt: true, right_alt: true }, consumed: tsvt.KeyMods { ctrl: true, alt: true }, unshifted_codepoint: 'q', ..press }, "@", "\x1b[81;16;64;1;9;1_")
+}
+
+test "input/key_encode: win32: punctuation on other layouts" {
+    let press = input_event(.Unidentified)
+    // German: the "+" key is where "]" is on a US keyboard. Its code
+    // comes from the character it types, and its Ctrl character from
+    // its position.
+    win32_is(tsvt.KeyEvent { key: .BracketRight, unshifted_codepoint: '+', ..press }, "+", "\x1b[187;27;43;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .BracketRight, modifiers: tsvt.KeyMods { ctrl: true }, unshifted_codepoint: '+', ..press }, "", "\x1b[187;27;29;1;8;1_")
+    win32_is(tsvt.KeyEvent { key: .BracketRight, modifiers: tsvt.KeyMods { ctrl: true, alt: true, right_alt: true }, consumed: tsvt.KeyMods { ctrl: true, alt: true }, unshifted_codepoint: '+', ..press }, "~", "\x1b[187;27;126;1;9;1_")
+    // German: "-" is on the US slash key, and Ctrl+Shift with it is
+    // 0x1F.
+    win32_is(tsvt.KeyEvent { key: .Slash, unshifted_codepoint: '-', ..press }, "-", "\x1b[189;53;45;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .Slash, modifiers: tsvt.KeyMods { ctrl: true }, unshifted_codepoint: '-', ..press }, "", "\x1b[189;53;0;1;8;1_")
+    win32_is(tsvt.KeyEvent { key: .Slash, modifiers: tsvt.KeyMods { ctrl: true, shift: true }, unshifted_codepoint: '-', ..press }, "", "\x1b[189;53;31;1;24;1_")
+    // German: "ß" is on the US minus key.
+    win32_is(tsvt.KeyEvent { key: .Minus, unshifted_codepoint: 0xdf, ..press }, "ß", "\x1b[219;12;223;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .Minus, modifiers: tsvt.KeyMods { ctrl: true, shift: true }, unshifted_codepoint: 0xdf, ..press }, "", "\x1b[219;12;0;1;24;1_")
+    // German: wrong codes, right control characters. A German
+    // keyboard gives "ü" VK_OEM_1 (186) and "#" VK_OEM_2 (191). A UK
+    // keyboard gives "#" VK_OEM_7 (222), so the character can't
+    // decide.
+    win32_is(tsvt.KeyEvent { key: .BracketLeft, modifiers: tsvt.KeyMods { ctrl: true }, unshifted_codepoint: 0xfc, ..press }, "", "\x1b[219;26;27;1;8;1_")
+    win32_is(tsvt.KeyEvent { key: .Backslash, modifiers: tsvt.KeyMods { ctrl: true }, unshifted_codepoint: '#', ..press }, "", "\x1b[220;43;28;1;8;1_")
+    // German: "z" is where "y" is on a US keyboard. Letters follow
+    // the character, for the code and for Ctrl.
+    win32_is(tsvt.KeyEvent { key: .KeyY, modifiers: tsvt.KeyMods { ctrl: true }, unshifted_codepoint: 'z', ..press }, "", "\x1b[90;21;26;1;8;1_")
+
+    // Swedish: "+" is on the US minus key and "å" on the US "[" key.
+    win32_is(tsvt.KeyEvent { key: .Minus, unshifted_codepoint: '+', ..press }, "+", "\x1b[187;12;43;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .Minus, modifiers: tsvt.KeyMods { ctrl: true, shift: true }, unshifted_codepoint: '+', ..press }, "", "\x1b[187;12;0;1;24;1_")
+    win32_is(tsvt.KeyEvent { key: .BracketLeft, unshifted_codepoint: 0xe5, ..press }, "å", "\x1b[221;26;229;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .BracketLeft, modifiers: tsvt.KeyMods { ctrl: true }, unshifted_codepoint: 0xe5, ..press }, "", "\x1b[221;26;27;1;8;1_")
+    // Swedish: wrong character. Swedish gives 0x1F for Ctrl with "-"
+    // and nothing with Ctrl+Shift, the reverse of US and German.
+    win32_is(tsvt.KeyEvent { key: .Slash, modifiers: tsvt.KeyMods { ctrl: true }, unshifted_codepoint: '-', ..press }, "", "\x1b[189;53;0;1;8;1_")
+
+    // Spanish: "'" is on the US minus key. Its code is wrong, as
+    // Spanish gives it VK_OEM_4 (219), but Ctrl+Shift with it is
+    // rightly nothing.
+    win32_is(tsvt.KeyEvent { key: .Minus, modifiers: tsvt.KeyMods { ctrl: true, shift: true }, unshifted_codepoint: 0x27, ..press }, "", "\x1b[189;12;0;1;24;1_")
+    // Spanish: "ñ" is on the US semicolon key.
+    win32_is(tsvt.KeyEvent { key: .Semicolon, unshifted_codepoint: 0xf1, ..press }, "ñ", "\x1b[192;39;241;1;0;1_")
+    // French (Standard, AZERTY): "." is on the US M key.
+    win32_is(tsvt.KeyEvent { key: .KeyM, unshifted_codepoint: '.', ..press }, ".", "\x1b[190;50;46;1;0;1_")
+    // Russian: "." is on the US slash key, which keeps VK_OEM_2.
+    win32_is(tsvt.KeyEvent { key: .Slash, unshifted_codepoint: '.', ..press }, ".", "\x1b[191;53;46;1;0;1_")
+    // Dvorak: "-" is on the US quote key.
+    win32_is(tsvt.KeyEvent { key: .Quote, unshifted_codepoint: '-', ..press }, "-", "\x1b[189;40;45;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .Quote, modifiers: tsvt.KeyMods { ctrl: true, shift: true }, unshifted_codepoint: '-', ..press }, "", "\x1b[189;40;31;1;24;1_")
+    // Czech: the 1 key types "+" and keeps its digit's code.
+    win32_is(tsvt.KeyEvent { key: .Digit1, unshifted_codepoint: '+', ..press }, "+", "\x1b[49;2;43;1;0;1_")
+}
+
+test "input/key_encode: win32: Windows key data" {
+    let press = input_event(.Unidentified)
+    // German "ü", where US has "[". Without the key data its code is
+    // VK_OEM_4 (219).
+    win32_is(tsvt.KeyEvent { key: .BracketLeft, unshifted_codepoint: 0xfc, win32: tsvt.Win32Key { virtual_key: 0xBA, scan_code: 0x1A, character: .Some(0xfc) }, ..press }, "ü", "\x1b[186;26;252;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .BracketLeft, modifiers: tsvt.KeyMods { ctrl: true }, unshifted_codepoint: 0xfc, win32: tsvt.Win32Key { virtual_key: 0xBA, scan_code: 0x1A, character: .Some(0x1b) }, ..press }, "", "\x1b[186;26;27;1;8;1_")
+    // German "#", where US has "\". Without the key data its code is
+    // VK_OEM_5 (220).
+    win32_is(tsvt.KeyEvent { key: .Backslash, unshifted_codepoint: '#', win32: tsvt.Win32Key { virtual_key: 0xBF, scan_code: 0x2B, character: .Some(0x23) }, ..press }, "#", "\x1b[191;43;35;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .Backslash, modifiers: tsvt.KeyMods { ctrl: true }, unshifted_codepoint: '#', win32: tsvt.Win32Key { virtual_key: 0xBF, scan_code: 0x2B, character: .Some(0x1c) }, ..press }, "", "\x1b[191;43;28;1;8;1_")
+    // German Ctrl with "<" gives nothing. Without the key data it is
+    // 0x1C.
+    win32_is(tsvt.KeyEvent { key: .IntlBackslash, modifiers: tsvt.KeyMods { ctrl: true }, unshifted_codepoint: '<', win32: tsvt.Win32Key { virtual_key: 0xE2, scan_code: 0x56, character: .Some(0x0) }, ..press }, "", "\x1b[226;86;0;1;8;1_")
+    // Spanish "'", where US has "-". Without the key data its code is
+    // VK_OEM_MINUS (189).
+    win32_is(tsvt.KeyEvent { key: .Minus, unshifted_codepoint: 0x27, win32: tsvt.Win32Key { virtual_key: 0xDB, scan_code: 0x0C, character: .Some(0x27) }, ..press }, "'", "\x1b[219;12;39;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .Minus, modifiers: tsvt.KeyMods { ctrl: true, shift: true }, unshifted_codepoint: 0x27, win32: tsvt.Win32Key { virtual_key: 0xDB, scan_code: 0x0C, character: .Some(0x0) }, ..press }, "", "\x1b[219;12;0;1;24;1_")
+    // Swedish Ctrl with "-" gives 0x1F and Ctrl+Shift gives nothing,
+    // the reverse of US. Without the key data both follow US.
+    win32_is(tsvt.KeyEvent { key: .Slash, modifiers: tsvt.KeyMods { ctrl: true }, unshifted_codepoint: '-', win32: tsvt.Win32Key { virtual_key: 0xBD, scan_code: 0x35, character: .Some(0x1f) }, ..press }, "", "\x1b[189;53;31;1;8;1_")
+    win32_is(tsvt.KeyEvent { key: .Slash, modifiers: tsvt.KeyMods { ctrl: true, shift: true }, unshifted_codepoint: '-', win32: tsvt.Win32Key { virtual_key: 0xBD, scan_code: 0x35, character: .Some(0x0) }, ..press }, "", "\x1b[189;53;0;1;24;1_")
+    // Japanese "@", where US has "[". Its code is VK_OEM_3 and Ctrl
+    // with it gives nothing. Without the key data they are VK_OEM_4
+    // (219) and ESC.
+    win32_is(tsvt.KeyEvent { key: .BracketLeft, unshifted_codepoint: '@', win32: tsvt.Win32Key { virtual_key: 0xC0, scan_code: 0x1A, character: .Some(0x40) }, ..press }, "@", "\x1b[192;26;64;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .BracketLeft, modifiers: tsvt.KeyMods { ctrl: true }, unshifted_codepoint: '@', win32: tsvt.Win32Key { virtual_key: 0xC0, scan_code: 0x1A, character: .Some(0x0) }, ..press }, "", "\x1b[192;26;0;1;8;1_")
+    // Japanese "[", where US has "]". Ctrl with it gives ESC. Without
+    // the key data it gives 0x1D.
+    win32_is(tsvt.KeyEvent { key: .BracketRight, modifiers: tsvt.KeyMods { ctrl: true }, unshifted_codepoint: '[', win32: tsvt.Win32Key { virtual_key: 0xDB, scan_code: 0x1B, character: .Some(0x1b) }, ..press }, "", "\x1b[219;27;27;1;8;1_")
+    // Japanese ":", where US has "'", and the Ro key, which has no US
+    // counterpart.
+    win32_is(tsvt.KeyEvent { key: .Quote, unshifted_codepoint: ':', win32: tsvt.Win32Key { virtual_key: 0xBA, scan_code: 0x28, character: .Some(0x3a) }, ..press }, ":", "\x1b[186;40;58;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .IntlRo, unshifted_codepoint: 0x5c, win32: tsvt.Win32Key { virtual_key: 0xE2, scan_code: 0x73, character: .Some(0x5c) }, ..press }, "\\", "\x1b[226;115;92;1;0;1_")
+
+    // Only a virtual key code. The encoder works out the scan code and
+    // the character, and uses the given code for Ctrl's character.
+    // Without it, the German Z key with no unshifted codepoint would
+    // be VK_Y with 0x19.
+    win32_is(tsvt.KeyEvent { key: .BracketLeft, unshifted_codepoint: 0xfc, win32: tsvt.Win32Key { virtual_key: 0xBA }, ..press }, "ü", "\x1b[186;26;252;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .KeyY, modifiers: tsvt.KeyMods { ctrl: true }, win32: tsvt.Win32Key { virtual_key: 0x5A }, ..press }, "", "\x1b[90;21;26;1;8;1_")
+    // Only a scan code. A French keyboard's A key, named from its
+    // virtual key code, is where US has Q.
+    win32_is(tsvt.KeyEvent { key: .KeyA, unshifted_codepoint: 'a', win32: tsvt.Win32Key { scan_code: 0x10 }, ..press }, "a", "\x1b[65;16;97;1;0;1_")
+    // Only a character, the Swedish Ctrl with "-".
+    win32_is(tsvt.KeyEvent { key: .Slash, modifiers: tsvt.KeyMods { ctrl: true }, unshifted_codepoint: '-', win32: tsvt.Win32Key { character: .Some(0x1f) }, ..press }, "", "\x1b[189;53;31;1;8;1_")
+    // The extended flag without a scan code is ignored.
+    win32_is(tsvt.KeyEvent { key: .KeyA, unshifted_codepoint: 'a', win32: tsvt.Win32Key { extended: true }, ..press }, "a", "\x1b[65;30;97;1;0;1_")
+    // A code above 0xFF can't be from Windows, so the encoder works
+    // it out.
+    win32_is(tsvt.KeyEvent { key: .KeyA, unshifted_codepoint: 'a', win32: tsvt.Win32Key { virtual_key: 0x141, scan_code: 0x11E }, ..press }, "a", "\x1b[65;30;97;1;0;1_")
+
+    // German Y is where US has Z. A program that names keys from
+    // virtual key codes calls it the Y key, whose US scan code is
+    // 0x15. With the real scan code the record is right.
+    win32_is(tsvt.KeyEvent { key: .KeyY, unshifted_codepoint: 'y', win32: tsvt.Win32Key { scan_code: 0x2C }, ..press }, "y", "\x1b[89;44;121;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .KeyZ, unshifted_codepoint: 'y', ..press }, "y", "\x1b[89;44;121;1;0;1_")
+
+    // A release with no character gets the one the encoder works out,
+    // here from the unshifted codepoint.
+    win32_is(tsvt.KeyEvent { action: .Release, key: .BracketLeft, unshifted_codepoint: 0xfc, win32: tsvt.Win32Key { virtual_key: 0xBA, scan_code: 0x1A }, ..press }, "", "\x1b[186;26;252;0;0;1_")
+
+    // A key the encoder has no code for gets a record with one, and
+    // its text goes in it.
+    win32_is(tsvt.KeyEvent { win32: tsvt.Win32Key { virtual_key: 0x41, scan_code: 0x1E, character: .Some(0x61) }, ..press }, "a", "\x1b[65;30;97;1;0;1_")
+    win32_is(tsvt.KeyEvent { action: .Release, win32: tsvt.Win32Key { virtual_key: 0x41, scan_code: 0x1E, character: .Some(0x61) }, ..press }, "", "\x1b[65;30;97;0;0;1_")
+    // Text from an input method is written as plain text.
+    win32_is(tsvt.KeyEvent { key: .KeyA, unshifted_codepoint: 'a', win32: tsvt.Win32Key { virtual_key: 0xE5, scan_code: 0x1E }, ..press }, "あ", "あ")
+
+    // A character outside the Basic Multilingual Plane comes from the
+    // text, as two records. A lone surrogate is written as it is.
+    win32_is(tsvt.KeyEvent { key: .KeyA, unshifted_codepoint: 'a', win32: tsvt.Win32Key { virtual_key: 0x41, scan_code: 0x1E, character: .Some(0xd83d) }, ..press }, "😀", "\x1b[65;30;55357;1;0;1_\x1b[65;30;56832;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .KeyA, unshifted_codepoint: 'a', win32: tsvt.Win32Key { virtual_key: 0x41, scan_code: 0x1E, character: .Some(0xde00) }, ..press }, "", "\x1b[65;30;56832;1;0;1_")
+
+    // The keypad and Break, with the values Windows reports for them.
+    // The encoder keeps the given codes, and still clears the Shift
+    // bit for a keypad key that Shift made a navigation key.
+    win32_is(tsvt.KeyEvent { key: .Numpad8, win32: tsvt.Win32Key { virtual_key: 0x26, scan_code: 0x48, character: .Some(0x0) }, ..press }, "", "\x1b[38;72;0;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .Numpad8, modifiers: tsvt.KeyMods { num_lock: true, shift: true }, win32: tsvt.Win32Key { virtual_key: 0x26, scan_code: 0x48, character: .Some(0x0) }, ..press }, "", "\x1b[38;72;0;1;32;1_")
+    win32_is(tsvt.KeyEvent { key: .Numpad8, modifiers: tsvt.KeyMods { num_lock: true }, win32: tsvt.Win32Key { virtual_key: 0x68, scan_code: 0x48, character: .Some(0x38) }, ..press }, "8", "\x1b[104;72;56;1;32;1_")
+    win32_is(tsvt.KeyEvent { key: .Numpad8, modifiers: tsvt.KeyMods { num_lock: true, ctrl: true }, win32: tsvt.Win32Key { virtual_key: 0x68, scan_code: 0x48, character: .Some(0x0) }, ..press }, "", "\x1b[104;72;0;1;40;1_")
+    win32_is(tsvt.KeyEvent { key: .NumpadUp, win32: tsvt.Win32Key { virtual_key: 0x26 }, ..press }, "", "\x1b[38;72;0;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .Numpad8, win32: tsvt.Win32Key { virtual_key: 0x26 }, ..press }, "", "\x1b[38;72;0;1;0;1_")
+    win32_is(tsvt.KeyEvent { key: .Pause, modifiers: tsvt.KeyMods { ctrl: true }, win32: tsvt.Win32Key { virtual_key: 0x03, scan_code: 0x46, extended: true, character: .Some(0x3) }, ..press }, "", "\x1b[3;70;3;1;264;1_")
+    win32_is(tsvt.KeyEvent { key: .Pause, modifiers: tsvt.KeyMods { ctrl: true, alt: true }, win32: tsvt.Win32Key { virtual_key: 0x03, scan_code: 0x46, extended: true, character: .Some(0x0) }, ..press }, "", "\x1b[3;70;0;1;266;1_")
+    win32_is(tsvt.KeyEvent { key: .Pause, modifiers: tsvt.KeyMods { ctrl: true }, win32: tsvt.Win32Key { virtual_key: 0x03 }, ..press }, "", "\x1b[3;70;3;1;264;1_")
+    // The enhanced bit comes from the extended flag.
+    win32_is(tsvt.KeyEvent { key: .NumpadEnter, win32: tsvt.Win32Key { virtual_key: 0x0D, scan_code: 0x1C, extended: true, character: .Some(0xd) }, ..press }, "", "\x1b[13;28;13;1;256;1_")
+    win32_is(tsvt.KeyEvent { key: .ControlRight, modifiers: tsvt.KeyMods { ctrl: true, right_ctrl: true }, win32: tsvt.Win32Key { virtual_key: 0x11, scan_code: 0x1D, extended: true, character: .Some(0x0) }, ..press }, "", "\x1b[17;29;0;1;260;1_")
+}
+
+test "input/key_encode: win32: text that no single key typed" {
+    let press = input_event(.Unidentified)
+    // Input method text arrives without a key and is written as
+    // plain text.
+    win32_is(press, "日本語", "日本語")
+    win32_is(tsvt.KeyEvent { key: .Enter, ..press }, "あ", "あ")
+    win32_is(tsvt.KeyEvent { key: .KeyE, unshifted_codepoint: 'e', ..press }, "é", "é")
+    // Nothing while composing, and nothing for a key with no code.
+    win32_is(tsvt.KeyEvent { key: .KeyA, composing: true, unshifted_codepoint: 'a', ..press }, "a", "")
+    win32_is(tsvt.KeyEvent { key: .ShiftLeft, modifiers: tsvt.KeyMods { shift: true }, composing: true, ..press }, "", "")
+    win32_is(press, "", "")
+    win32_is(tsvt.KeyEvent { action: .Release, ..press }, "日", "")
+    // A key with no virtual key code writes its text, even a
+    // control character.
+    win32_is(press, "\r", "\r")
+    win32_is(tsvt.KeyEvent { key: .Fn, ..press }, "", "")
+    // One key that types a character outside the Basic Multilingual
+    // Plane writes two press records, one per surrogate, as
+    // Windows Terminal does. The release carries no character.
+    win32_is(tsvt.KeyEvent { key: .KeyA, unshifted_codepoint: 0x1f600, ..press }, "😀", "\x1b[65;30;55357;1;0;1_\x1b[65;30;56832;1;0;1_")
+    win32_is(tsvt.KeyEvent { action: .Release, key: .KeyA, unshifted_codepoint: 0x1f600, ..press }, "", "\x1b[65;30;0;0;0;1_")
+}
+
+test "input/key_encode: win32: macOS Option" {
+    let press = input_event(.Unidentified)
+    let option_a = tsvt.KeyEvent { key: .KeyA, modifiers: tsvt.KeyMods { alt: true }, consumed: tsvt.KeyMods { alt: true }, unshifted_codepoint: 'a', ..press }
+    win32_mac_is(option_a, "å", .False, "\x1b[65;30;229;1;9;1_", "\x1b[65;30;229;1;2;1_")
+    win32_mac_is(option_a, "å", .Right, "\x1b[65;30;229;1;9;1_", "\x1b[65;30;229;1;2;1_")
+    win32_mac_is(tsvt.KeyEvent { action: .Release, key: .KeyA, modifiers: tsvt.KeyMods { alt: true }, unshifted_codepoint: 'a', ..press }, "", .False, "\x1b[65;30;0;0;9;1_", "\x1b[65;30;0;0;2;1_")
+    win32_mac_is(tsvt.KeyEvent { key: .KeyA, modifiers: tsvt.KeyMods { alt: true }, unshifted_codepoint: 'a', ..press }, "a", .True, "\x1b[65;30;97;1;2;1_", "\x1b[65;30;97;1;2;1_")
+    win32_mac_is(tsvt.KeyEvent { key: .KeyA, modifiers: tsvt.KeyMods { alt: true }, unshifted_codepoint: 'a', ..press }, "a", .Left, "\x1b[65;30;97;1;2;1_", "\x1b[65;30;97;1;2;1_")
+    // The Option keys themselves.
+    win32_mac_is(tsvt.KeyEvent { key: .AltLeft, modifiers: tsvt.KeyMods { alt: true }, ..press }, "", .False, "\x1b[18;56;0;1;9;1_", "\x1b[18;56;0;1;2;1_")
+    win32_mac_is(tsvt.KeyEvent { action: .Release, key: .AltLeft, ..press }, "", .False, "\x1b[18;56;0;0;0;1_", "\x1b[18;56;0;0;0;1_")
+    win32_mac_is(tsvt.KeyEvent { action: .Release, key: .AltLeft, modifiers: tsvt.KeyMods { ctrl: true }, ..press }, "", .False, "\x1b[18;56;0;0;8;1_", "\x1b[18;56;0;0;8;1_")
+    win32_mac_is(tsvt.KeyEvent { key: .AltRight, modifiers: tsvt.KeyMods { alt: true, right_alt: true }, ..press }, "", .Left, "\x1b[18;56;0;1;265;1_", "\x1b[18;56;0;1;257;1_")
+    win32_mac_is(tsvt.KeyEvent { key: .AltLeft, modifiers: tsvt.KeyMods { alt: true }, ..press }, "", .Left, "\x1b[18;56;0;1;2;1_", "\x1b[18;56;0;1;2;1_")
+}
+
+test "input/key_encode: win32: kitty flags take precedence" {
+    let kitty = tsvt.KeyFlags { disambiguate: true, report_events: true }
+    for n in 0u16..0xFFFF {
+        let .Some(key) = tsvt.Key.from_u16(n) else {
+            assert n > 100
+            return
+        }
+        for action in [tsvt.KeyAction.Press, .Repeat, .Release] {
+            for modifiers in [tsvt.KeyMods {}, tsvt.KeyMods { ctrl: true }, tsvt.KeyMods { shift: true, alt: true }] {
+                let press = input_event(key)
+                let e = tsvt.KeyEvent { action, modifiers, ..press }
+                let plain = input_encoded(e, b"", tsvt.KeyOptions { flags: kitty })
+                assert input_is(input_encoded(e, b"", tsvt.KeyOptions { flags: kitty, win32_input: true }), plain.view_of())
+            }
+        }
+    }
+}
+
+test "c/key_encode: encode: win32 input ctrl+enter" {
+    let o = tsvt.KeyOptions { win32_input: true }
+    let press = input_event(.Enter)
+    press.modifiers = tsvt.KeyMods { ctrl: true }
+    assert input_is(input_encoded(press, b"", o), b"\x1b[13;28;10;1;8;1_")
+    press.action = .Release
+    assert input_is(input_encoded(press, b"", o), b"\x1b[13;28;10;0;8;1_")
+    let t = terminal(80, 24)
+    feed(mut t, "\x1b[?9001h")
+    assert t.has_mode(tsvt.MODE_WIN32_INPUT) && !t.key_options().win32_input
+}

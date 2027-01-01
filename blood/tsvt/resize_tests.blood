@@ -458,3 +458,41 @@ test "the row of a point whose text is dropped is below the first one" {
     let row = Row.new()
     assert t.read_row(points[1].row - t.first_row(), mut row) && resize_test_char(t, row, points[1].x) == 0x48
 }
+
+/// The screen of a terminal that must not take rows out of its scrollback, after each of the sizes.
+priv fn resize_test_pushed(cols: u64, rows: u64, text: str, sizes: [(u64, u64)]) -> Terminal {
+    let t = test_terminal(cols, rows, text)
+    t.host.resize_pulls_scrollback = false
+    for size in sizes { t.resize(size.0, size.1) }
+    t
+}
+
+test "without a pull the screen keeps its first row when it gets more room" {
+    let text = "one\r\ntwo\r\nthree\r\nfour"
+    for (cols, rows) in [(8u64, 6u64), (20, 2), (20, 6)] {
+        let t = resize_test_pushed(8, 2, text, [(cols, rows)])
+        assert t.scrollback_rows() == 2 && test_row(t, t.scrollback_rows() + 0) == "three" && test_row(t, t.scrollback_rows() + 1) == "four"
+        assert t.cursor().y == 1 && t.cursor().x == 4
+        // With the setting back on, the next one takes them.
+        t.host.resize_pulls_scrollback = true
+        t.resize(cols, rows + 9)
+        assert t.scrollback_rows() == (if rows == 2 { 0 } else { 2 })
+    }
+}
+
+test "without a pull blank rows above the screen stay in the scrollback" {
+    // Six blank rows after the text, of which four left the screen.
+    let text = "abcdefgh\r\n\n\n\n\n\n"
+    for (cols, scrolled) in [(4u64, 6u64), (16, 5)] {
+        let t = resize_test_pushed(8, 2, text, [(cols, 2)])
+        assert t.scrollback_rows() == scrolled && t.cursor().y == 1
+        assert test_row(t, t.scrollback_rows() + 0) == "" && test_row(t, t.scrollback_rows() + 1) == ""
+        test_feed(mut t, "x")
+        assert test_row(t, t.scrollback_rows() + 1) == "x"
+    }
+}
+
+test "without a pull only a line that ends on the screen comes back" {
+    let t = resize_test_pushed(4, 2, "before\r\nabcdefghijkl\r\nend", [(12, 2)])
+    assert test_row(t, t.scrollback_rows() + 0) == "abcdefghijkl" && test_row(t, t.scrollback_rows() + 1) == "end" && t.scrollback_rows() == 1
+}

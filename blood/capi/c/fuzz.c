@@ -105,6 +105,16 @@ static void step_rest(tsvt_terminal t, uint64_t op)
         e.action = (uint32_t)below(4);
         tsvt_key_encode_with(&o, &e, out, (size_t)below(BUFFER + 1));
         tsvt_key_encode_with(NULL, &e, out, below(16));
+        e.modifiers = (uint32_t)below(1024);
+        tsvt_win32_key native = {
+            .virtual_key = (uint16_t)below(300),
+            .scan_code = (uint16_t)below(300),
+            .extended = below(2) == 0,
+            .has_character = below(2) == 0,
+            .character = (uint16_t)below(0x10000),
+        };
+        tsvt_key_encode_win32(t, &e, below(4) == 0 ? NULL : &native, out, (size_t)below(64));
+        tsvt_key_encode(t, &e, out, (size_t)below(64));
         tsvt_set_key_platform(t, (uint32_t)below(5), below(2) == 0);
         break;
     }
@@ -259,6 +269,7 @@ static void step(tsvt_terminal *pool)
         tsvt_finish_clipboard_write(t, (uint32_t)below(4), (uint32_t)below(6), below(2) == 0);
         tsvt_set_notifications(t, (uint32_t)below(300));
         tsvt_set_unknown_sequences(t, (size_t)below(100));
+        tsvt_set_resize_pulls_scrollback(t, below(2) == 0);
         if (below(2)) tsvt_notification_activated(t, below(4) ? buffer : NULL, (size_t)below(9), (uint32_t)below(3));
         else tsvt_notification_closed(t, below(4) ? buffer : NULL, (size_t)below(9));
         break;

@@ -10,7 +10,7 @@ README](../packages/terminal/README.md#what-programs-can-use) has the details.
 | Parser | ECMA-48 control sequences, DEC private modes, sequences and UTF-8 characters split across writes |
 | Colors | 16, 256 and 24-bit colors, underline styles and colors, OSC 4, 10 to 19, 104 and 110 to 119 |
 | Characters | Unicode 18 widths and grapheme clusters (mode 2027), DEC special graphics, the British set |
-| Keyboard | Legacy encoding, modifyOtherKeys, and the Kitty keyboard protocol with all its flags |
+| Keyboard | Legacy encoding, modifyOtherKeys, the Kitty keyboard protocol with all its flags, and the key records of Windows consoles (mode 9001) |
 | Mouse | X10, normal, button and any-event tracking; UTF-8, SGR, URXVT and SGR-pixel formats; pointer shapes |
 | Images | Kitty graphics: direct and chunked transfer, PNG, placements, animation, Unicode placeholders; Sixel |
 | Clipboard | OSC 52 and the Kitty clipboard protocol (OSC 5522), as events that you allow or refuse |
@@ -23,7 +23,7 @@ README](../packages/terminal/README.md#what-programs-can-use) has the details.
 | Your own protocols | OSC and APC sequences that the engine does not handle, as events that you switch on |
 | Programs | Status reports (OSC 7501) and, in Blood only, resume reports (OSC 7577), as events that you switch on |
 | Extensions | Kitty multiple cursors and, in Blood only, glyphs that a program registers |
-| Resize | Reflow of wrapped lines when the width changes, in the scrollback too |
+| Resize | Reflow of wrapped lines when the width changes, in the scrollback too; for ConPTY without taking rows back from the scrollback |
 | Selection and search | Words, lines, command output and rectangles; search through the whole scrollback |
 | Snapshots | Save and restore of a terminal, even in the middle of a sequence |
 | Export | Plain text, escape sequences and HTML |

@@ -194,6 +194,10 @@ absolute number of index zero is `tsvt_first_row`. A row keeps its absolute numb
 `tsvt_resizes` counts, and absolute numbers stored before that name other text. To keep a selection or the
 place of a view, resize with `tsvt_resize_with_points`, which moves such points with their text.
 
+**Windows.** In front of a pseudoconsole (ConPTY), call `tsvt_set_resize_pulls_scrollback(t, false)`, so that a resize
+does what the console does. While the console asks for it, which `tsvt_mode(t, 9001, false)` tells, encode keys with
+`tsvt_key_encode_win32`, so that programs hear of every key.
+
 **Prompts.** With a shell that marks its prompts (OSC 133), `tsvt_prompt_above` and `tsvt_prompt_below` find
 the row to scroll to, and `tsvt_prompt_click_encode` turns a click into what moves the cursor of the shell.
 

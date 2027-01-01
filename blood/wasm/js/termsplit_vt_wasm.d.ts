@@ -1,4 +1,4 @@
-/** Encodes key events the way the legacy, `modifyOtherKeys` and Kitty protocols ask for. */
+/** Encodes key events the way the legacy, `modifyOtherKeys` and Kitty protocols or a Windows console ask for. */
 export class WasmKeyEncoder {
   free(): void;
   [Symbol.dispose](): void;
@@ -131,6 +131,11 @@ export class WasmTerminal {
    * questions for what it holds. Both are off in a new terminal.
    */
   setClipboard(write: boolean, read: boolean): void;
+  /**
+   * For a program behind a pseudoconsole of Windows (ConPTY): a resize leaves the scrollback where it is, and
+   * `keyOptions()` asks for keys as records while mode 9001 is on. Off in a new terminal.
+   */
+  setWindowsPty(on: boolean): void;
   /**
    * Which notifications of Kitty (OSC 99) become events: 0 for none, or 1 plus 2 for clicks that are
    * reported, 4 for closing that is reported, 8 for `occasion`, 16 for buttons, 32 for sounds, 64 for

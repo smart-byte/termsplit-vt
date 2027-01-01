@@ -232,6 +232,9 @@ pub fn color_report() -> str {
 The encoders turn a key, a mouse event, a paste or a focus change into the bytes that a program expects.
 `key_encode` takes the key, the text of the key, the options from `Terminal.key_options` and the output. It
 uses the legacy encoding unless one of the Kitty keyboard flags is set, and it appends nothing when it fails.
+In front of a pseudoconsole of Windows (ConPTY), turn `Host.resize_pulls_scrollback` off, so that a resize does what the
+console does. While the console asks for it (`Terminal.has_mode(MODE_WIN32_INPUT)`), set `KeyOptions.win32_input`, so
+that programs hear of every key.
 The text is what the key types without Ctrl or Alt. Leave out a control character, such as U+0003 for Ctrl+C:
 the encoder finds the bytes from the key and the modifiers.
 The first arrow key below is encoded in the legacy way; the second one comes after the program turned on
@@ -378,7 +381,7 @@ pub fn snapshot_report() -> str {
 ```
 
 Only this engine reads snapshots. Version 0.1 reads those of later versions as long as they have no images
-and neither of the modes 80 and 8452 is set.
+and none of the modes 80, 8452 and 9001 is set.
 For any other terminal, such as the one of a user who attaches to a session, write the screen as VT sequences
 and send them to a new terminal of the same size:
 

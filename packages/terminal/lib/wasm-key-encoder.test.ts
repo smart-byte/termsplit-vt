@@ -122,6 +122,17 @@ describe("WasmKeyEncoder", () => {
       term.free();
     });
 
+    test("mode 9001 sets its option for a pseudoconsole of Windows only", () => {
+      const { term, keys } = terminal("\x1b[?1035l\x1b[?1036l\x1b[?9001h");
+      expect(term.getKeyOptions()).toBe(0);
+      term.setWindowsPty(true);
+      expect(term.getKeyOptions()).toBe(1 << KeyEncoderOption.WIN32_INPUT);
+      expect(press(keys, Key.BACKSPACE, Mods.SHIFT)).toBe("\x1b[8;14;8;1;16;1_");
+      term.write("\x1b[?9001l");
+      expect(term.getKeyOptions()).toBe(0);
+      term.free();
+    });
+
     test("the Kitty keyboard flags begin at bit 8", () => {
       const { term } = terminal("\x1b[?1035l\x1b[?1036l\x1b[>31u");
       expect(term.getKeyOptions()).toBe(31 << 8);

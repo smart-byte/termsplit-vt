@@ -329,3 +329,74 @@ describe("clipboard of a program", () => {
     await vi.waitFor(() => expect(sent.join("")).toBe(answer("")));
   });
 });
+
+describe("behind a pseudoconsole of Windows", () => {
+  const press = (type: string, init: KeyboardEventInit) =>
+    term.textarea!.dispatchEvent(
+      new KeyboardEvent(type, { bubbles: true, cancelable: true, ...init }),
+    );
+  const enter = { code: "Enter", key: "Enter", shiftKey: true };
+
+  test("keys are records once the console asks for them", async () => {
+    await open(undefined, { windowsPty: true });
+    press("keydown", enter);
+    expect(sent).toEqual(["\r"]);
+
+    term.write("\x1b[?9001h");
+    press("keyup", enter);
+    press("keydown", enter);
+    press("keyup", enter);
+    expect(sent.slice(1)).toEqual([
+      "\x1b[13;28;13;0;16;1_",
+      "\x1b[13;28;13;1;16;1_",
+      "\x1b[13;28;13;0;16;1_",
+    ]);
+
+    term.options.windowsPty = false;
+    press("keydown", enter);
+    expect(sent.at(-1)).toBe("\r");
+  });
+
+  test("letters, the space bar and modifier keys are records, too", async () => {
+    await open(undefined, { windowsPty: true });
+    const a = { code: "KeyA", key: "a" };
+    press("keydown", a);
+    press("keydown", { code: "ShiftLeft", key: "Shift", shiftKey: true });
+    expect(sent).toEqual(["a"]);
+
+    term.write("\x1b[?9001h");
+    sent.length = 0;
+    press("keydown", a);
+    press("keyup", a);
+    press("keydown", { code: "ShiftLeft", key: "Shift", shiftKey: true });
+    press("keydown", { code: "Space", key: " ", shiftKey: true });
+    press("keyup", { code: "Space", key: " ", shiftKey: true });
+    press("keyup", { code: "ShiftLeft", key: "Shift" });
+    expect(sent).toEqual([
+      "\x1b[65;30;97;1;0;1_",
+      "\x1b[65;30;97;0;0;1_",
+      "\x1b[16;42;0;1;16;1_",
+      "\x1b[32;57;32;1;16;1_",
+      "\x1b[32;57;32;0;16;1_",
+      "\x1b[16;42;0;0;0;1_",
+    ]);
+  });
+
+  test("text that the keyboard composed stays text", async () => {
+    await open(undefined, { windowsPty: true });
+    term.write("\x1b[?9001h");
+    press("keydown", { code: "KeyQ", key: "@", ctrlKey: true, altKey: true });
+    expect(sent).toEqual(["@"]);
+  });
+
+  test("a larger size leaves the scrollback where it is", async () => {
+    for (const windowsPty of [false, true]) {
+      await open(undefined, { windowsPty });
+      term.write("1\r\n2\r\n3\r\n4\r\n5\r\n6");
+      expect(term.buffer.active.baseY).toBe(2);
+      term.resize(20, 6);
+      expect(term.buffer.active.baseY).toBe(windowsPty ? 2 : 0);
+      if (!windowsPty) term.dispose();
+    }
+  });
+});

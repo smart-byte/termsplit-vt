@@ -949,6 +949,57 @@ test "Screen: resize more rows, less cols pulls scrollback like separate resizes
     assert t.cursor().y == 3
 }
 
+test "Screen: resize (no reflow) more rows no scrollback pull" {
+    let t = terminal_with(7, 3, 100)
+    t.host.resize_pulls_scrollback = false
+    t.write(b"\x1b[?7l")
+    print(mut t, "1ABCD\n2EFGH\n3IJKL\n4ABCD\n5EFGH")
+    assert t.cursor().y == 2
+    t.resize(7, 10)
+    assert t.cursor().y == 2
+    assert plain_string(t) == "3IJKL\n4ABCD\n5EFGH"
+    assert screen_string(t) == "1ABCD\n2EFGH\n3IJKL\n4ABCD\n5EFGH"
+}
+
+test "Screen: resize more cols no scrollback pull" {
+    let t = terminal_with(5, 3, 100)
+    t.host.resize_pulls_scrollback = false
+    print(mut t, "1AAAA\n2BBBB\n3CCCCDD\n4E")
+    assert plain_string(t) == "3CCCC\nDD\n4E"
+    t.resize(10, 3)
+    assert t.cursor().x == 2 && t.cursor().y == 1
+    assert plain_string(t) == "3CCCCDD\n4E"
+    assert screen_string(t) == "1AAAA\n2BBBB\n3CCCCDD\n4E"
+}
+
+test "Screen: resize more cols no scrollback pull wrap straddles scrollback" {
+    let t = terminal_with(5, 3, 100)
+    t.host.resize_pulls_scrollback = false
+    print(mut t, "1AAAA\n2BBBBXX\n3C\n4D")
+    assert plain_string(t) == "XX\n3C\n4D"
+    t.resize(10, 3)
+    assert t.cursor().y == 2
+    assert plain_string(t) == "2BBBBXX\n3C\n4D"
+}
+
+test "Screen: resize more cols and rows no scrollback pull" {
+    let t = terminal_with(5, 3, 100)
+    t.host.resize_pulls_scrollback = false
+    print(mut t, "1AAAA\n2BBBB\n3CCCCDD\n4E")
+    t.resize(10, 5)
+    assert t.cursor().y == 1
+    assert plain_string(t) == "3CCCCDD\n4E"
+}
+
+test "Screen: resize less cols no scrollback pull" {
+    let t = terminal_with(10, 3, 100)
+    t.host.resize_pulls_scrollback = false
+    print(mut t, "0Z\n1AAAA\n2BBBBXX\n3C")
+    t.resize(5, 3)
+    assert t.cursor().y == 2
+    assert plain_string(t) == "2BBBB\nXX\n3C"
+}
+
 test "Screen: resize more rows then shrink again" {
     let t = terminal_with(5, 3, 10)
     print(mut t, "1ABC")

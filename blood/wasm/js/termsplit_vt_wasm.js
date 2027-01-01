@@ -502,6 +502,11 @@ export class WasmTerminal {
     wasm.tsvt_set_clipboard(low, high, this.#live(), (write ? 1 : 0) | (read ? 2 : 0));
   }
 
+  /** Whether the program runs behind a pseudoconsole of Windows (ConPTY). */
+  setWindowsPty(on) {
+    wasm.tsvt_set_windows_pty(low, high, this.#live(), on ? 1 : 0);
+  }
+
   /** Which notifications of Kitty (OSC 99) and how many bytes of an unknown sequence become events. */
   setEvents(notifications, unknownBytes) {
     integer(notifications, 0, 255, "notifications");
@@ -1159,7 +1164,7 @@ export class WasmKeyEncoder {
   [Symbol.dispose ?? Symbol.for("Symbol.dispose")]() {}
 
   setOption(option, value) {
-    if (!Number.isInteger(option) || option < 0 || option > 6)
+    if (!Number.isInteger(option) || option < 0 || option > 7)
       throw new Error("key encoder option is invalid");
     if (!Number.isInteger(value) || value < 0 || value > (option === 5 ? 0x1f : 1)) {
       throw new RangeError(`key encoder option ${option} accepts 0..${option === 5 ? 31 : 1}`);
@@ -1170,7 +1175,7 @@ export class WasmKeyEncoder {
 
   /** Sets all options: bit `n` is option `n`, and the Kitty flags begin at bit 8. */
   setOptions(options) {
-    if (!Number.isInteger(options) || (options & ~0x1f5f) !== 0)
+    if (!Number.isInteger(options) || (options & ~0x1fdf) !== 0)
       throw new RangeError("key encoder options are invalid");
     this.#options = options;
   }
@@ -1210,7 +1215,7 @@ export function moduleMemory() {
 }
 
 export function facadeStatus() {
-  return "tsvt-wasm-facade-v11";
+  return "tsvt-wasm-facade-v12";
 }
 
 /** The Unicode version of the width and grapheme tables. */

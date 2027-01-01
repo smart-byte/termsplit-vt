@@ -174,3 +174,17 @@ test "DECRQSS reports protection that was turned off as off" {
         assert test_replies(mut t) == "\x1bP1$$r$on\"q\x1b\\"
     }
 }
+
+test "the mode for Win32 input is reported, and kept in a copy and a snapshot" {
+    let t = test_terminal(10, 2, "\x1b[?9001$$p\x1b[?9001h\x1b[?9001$$p")
+    assert test_replies(mut t) == "\x1b[?9001;2$$y\x1b[?9001;1$$y"
+    let saved = snap_save(mut t)
+    let back = Terminal.new(Config { cols: 10, rows: 2 })
+    assert back.restore(saved.view_of()) is .Ok(_) && back.has_mode(MODE_WIN32_INPUT)
+    assert fmt_replay(t).has_mode(MODE_WIN32_INPUT) && !t.key_options().win32_input
+}
+
+test "XTSAVE and XTRESTORE without a list cover the mode for Win32 input" {
+    let t = test_terminal(10, 2, "\x1b[?9001h\x1b[?s\x1b[?9001l\x1b[?r\x1b[?9001$$p")
+    assert test_replies(mut t) == "\x1b[?9001;1$$y"
+}

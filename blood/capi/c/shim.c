@@ -196,6 +196,11 @@ bool tsvt_set_notifications(tsvt_terminal terminal, uint32_t support)
     return tsvtb_set_notifications(terminal, support);
 }
 
+bool tsvt_set_resize_pulls_scrollback(tsvt_terminal terminal, bool on)
+{
+    return tsvtb_set_resize_pulls_scrollback(terminal, on);
+}
+
 bool tsvt_set_unknown_sequences(tsvt_terminal terminal, size_t max_bytes)
 {
     return tsvtb_set_unknown_sequences(terminal, max_bytes);
@@ -458,7 +463,8 @@ bool tsvt_key_options_of(tsvt_terminal terminal, tsvt_key_options *options)
     return true;
 }
 
-size_t tsvt_key_encode(tsvt_terminal terminal, const tsvt_key_event *event, uint8_t *out, size_t capacity)
+static size_t key_encode(tsvt_terminal terminal, const tsvt_key_event *event, const uint32_t *win32, size_t win32_words,
+                         uint8_t *out, size_t capacity)
 {
     if (!event) return TSVT_FAILED_COUNT;
     uint32_t words[6];
@@ -469,7 +475,29 @@ size_t tsvt_key_encode(tsvt_terminal terminal, const tsvt_key_event *event, uint
     size_t out_length = out ? capacity : 0;
     if (ranges_overlap(text, text_length, out, out_length)) return TSVT_FAILED_COUNT;
     if (ranges_overlap((const uint8_t *)event, sizeof *event, out, out_length)) return TSVT_FAILED_COUNT;
-    return tsvtb_key_encode(terminal, words, 6, text, text_length, out, out_length);
+    return tsvtb_key_encode(terminal, words, 6, win32, win32_words, text, text_length, out, out_length);
+}
+
+size_t tsvt_key_encode(tsvt_terminal terminal, const tsvt_key_event *event, uint8_t *out, size_t capacity)
+{
+    return key_encode(terminal, event, NULL, 0, out, capacity);
+}
+
+size_t tsvt_key_encode_win32(tsvt_terminal terminal, const tsvt_key_event *event, const tsvt_win32_key *native,
+                             uint8_t *out, size_t capacity)
+{
+    tsvt_win32_key key = {0};
+    if (native) {
+        if (ranges_overlap((const uint8_t *)native, sizeof *native, out, out ? capacity : 0)) return TSVT_FAILED_COUNT;
+        key = *native;
+    }
+    if (key.virtual_key > 255u || key.scan_code > 255u) return TSVT_FAILED_COUNT;
+    uint32_t words[3] = {
+        key.virtual_key,
+        key.scan_code | (key.extended ? 1u << 16 : 0u),
+        key.character | (key.has_character ? 1u << 16 : 0u),
+    };
+    return key_encode(terminal, event, words, 3, out, capacity);
 }
 
 size_t tsvt_key_encode_with(const tsvt_key_options *options, const tsvt_key_event *event, uint8_t *out,

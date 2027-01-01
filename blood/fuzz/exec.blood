@@ -35,6 +35,8 @@ priv struct Embedder {
     /// Whether the drag protocol is on, and whether the size of a cell is known.
     drag: bool
     cells: bool
+    /// Whether a resize may take rows out of the scrollback.
+    pulls: bool
 }
 
 priv fn embedder_of(steps: u64) -> Embedder {
@@ -44,6 +46,7 @@ priv fn embedder_of(steps: u64) -> Embedder {
         hold: if steps % 2 == 0 { 0 } else { 1 + (steps / 2) % 3 }
         drag: steps % 5 != 0
         cells: steps % 3 != 0
+        pulls: steps / 2 % 3 != 0
     }
 }
 
@@ -777,6 +780,13 @@ priv fn encode_problem(t: tsvt.Terminal, kind: u64, a: u64, b: u64) -> str {
         let action = if b % 3 == 0 { tsvt.KeyAction.Release } else if b % 3 == 1 { tsvt.KeyAction.Press } else { tsvt.KeyAction.Repeat }
         let e = tsvt.KeyEvent { action, key, modifiers: mods, consumed: tsvt.KeyMods {}, composing: b % 7 == 0, unshifted_codepoint: (a % 128).to_u32() }
         let _ = tsvt.key_encode(e, [], t.key_options(), mut out)
+        let given = tsvt.Win32Key { virtual_key: (a / 64 % 300).to_u16(), scan_code: (b / 16 % 300).to_u16(), extended: a % 3 == 0, character: if b % 5 == 0 { Option<u16>.Some((a % 65536).to_u16()) } else { .None } }
+        for win32 in [tsvt.Win32Key {}, given] {
+            let text: [u8] = match a % 5 { 0 => b"a", 1 => b"\xf0\x9f\x98\x80", 2 => b"\xff", 3 => b"ab", _ => b"" }
+            let record = std.bytes.Bytes.new()
+            let _ = tsvt.key_encode(tsvt.KeyEvent { win32, ..e }, text, tsvt.KeyOptions { win32_input: true }, mut record)
+            if record.len() > 64 { return failure("encoder_output", "a key record of ${record.len()} bytes") }
+        }
     } else if kind == 1 {
         let e = tsvt.MouseEvent { action: tsvt.MouseAction.Press, button: .Some(tsvt.MouseButton.Left), modifiers: tsvt.MouseModifiers {}, position: tsvt.MousePosition { x: (a % 2000).to_f32(), y: (b % 2000).to_f32() } }
         let o = tsvt.MouseOptions { event_mode: t.mouse_events(), format: t.mouse_format(), size: tsvt.MouseSize { screen_width: 800, screen_height: 600, cell_width: 8, cell_height: 16, padding_top: 0, padding_bottom: 0, padding_right: 0, padding_left: 0 } }
@@ -864,7 +874,15 @@ priv fn run_step(mut run: Run, step: Step) -> str {
             let points: Vec<tsvt.Point> = []
             let end = run.t.first_row() + run.t.scrollback_rows() + run.t.rows()
             for row in end - std.num.min(end - run.t.first_row(), 200)..end { points.push(tsvt.Point { row, x: row * 7 % run.t.cols() }) }
+            // The line on the first row of the screen can begin above it.
+            let top = run.t.scrollback_rows()
+            let row = tsvt.Row.new()
+            let straddles = run.t.read_row(top, mut row) && row.flags & tsvt.ROW_CONTINUED != 0
+            points.push(tsvt.Point { row: run.t.first_row() + top, x: 0 })
             run.t.resize_with_points(cols, rows, mut points[..])
+            if !run.t.host.resize_pulls_scrollback && !straddles && points[points.len() - 1].row > run.t.first_row() + run.t.scrollback_rows() {
+                return failure("scrollback_pulled", "the first row of the screen is now row ${points[points.len() - 1].row}, the screen begins at ${run.t.first_row() + run.t.scrollback_rows()}")
+            }
             for p in points {
                 if p.x >= cols || p.row >= run.t.first_row() + run.t.scrollback_rows() + rows { return failure("point_outside", "row ${p.row} column ${p.x}") }
             }
@@ -1505,6 +1523,7 @@ priv fn host_setup(mut t: tsvt.Terminal, host: Embedder) {
     t.host.notifications = tsvt.NotificationSupport.from_bits(255)
     // Small, so that sequences are also cut off.
     t.host.unknown_bytes = 24
+    t.host.resize_pulls_scrollback = host.pulls
     t.host.program_status = true
     t.host.program_resume = true
     // The drag protocol is ignored without this; plans that do not use it keep the default.

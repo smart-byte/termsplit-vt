@@ -703,6 +703,16 @@ test "PageList: PageList resize reflow less cols cursor not on last line preserv
     assert t.cursor().x == 1 && t.cursor().y == 1
 }
 
+test "PageList: PageList resize reflow less cols no scrollback pull blank active" {
+    let t = terminal_with(5, 5, 1000)
+    t.host.resize_pulls_scrollback = false
+    feed(mut t, "ab\r\nab\r\nab\r\nab\r\nab\r\n\n\n\n\n")
+    assert t.scrollback_rows() == 5
+    t.resize(4, 5)
+    assert t.cols() == 4 && t.scrollback_rows() == 5
+    assert t.cursor().y == 4
+}
+
 test "PageList: PageList resize reflow less cols copy style" {
     let t = terminal_with(4, 2, 0)
     feed(mut t, "\x1b[1m012")

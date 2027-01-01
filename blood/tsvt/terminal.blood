@@ -94,6 +94,8 @@ pub const MODE_PASTE_EVENTS: u64 = 0x400_0000_0000
 pub const MODE_SIXEL_DISPLAY: u64 = 0x800_0000_0000
 /// ?8452: the cursor goes to the right of a Sixel image.
 pub const MODE_SIXEL_RIGHT: u64 = 0x1000_0000_0000
+/// ?9001: a Windows console host asks for keys as records, see `KeyOptions.win32_input`.
+pub const MODE_WIN32_INPUT: u64 = 0x2000_0000_0000
 
 /// Modes that are on in a new terminal: 12, ?7, ?25, ?1007, ?1035 and ?1036.
 pub const MODE_DEFAULTS: u64 = 0x6400_2204
@@ -142,6 +144,10 @@ pub struct Host {
     pub cell_height: u64 = 0
     pub color_scheme: Option<ColorScheme> = .None
     pub visible: bool = true
+    /// Whether rows may come back from the scrollback when the screen gets more room. Without it, blank rows
+    /// follow at the bottom, and only a line that begins in the scrollback and ends on the screen can come back.
+    /// For a program behind Windows ConPTY, whose own screen cannot take rows back.
+    pub resize_pulls_scrollback: bool = true
     /// What the embedder takes part in. To programs the others look unsupported.
     pub clipboard_read: bool = false
     /// Takes `Event.ClipboardQuery` (OSC 52) also without `clipboard_read`, which offers OSC 5522 too.

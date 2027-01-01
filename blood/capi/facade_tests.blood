@@ -85,11 +85,11 @@ test "a key encodes to its sequence, and a bad key value is INVALID" {
     let h = tsvtb_new(ft_config(10, 2)[0..8])
     let out: [u8; 16] = [0u8; 16]
     let up: [u32; 6] = [1u32, 78u32, 0u32, 0u32, 0u32, 0u32]
-    let n = tsvtb_key_encode(h, up, b"", mut out)
+    let n = tsvtb_key_encode(h, up, [], b"", mut out)
     assert n == 3
     assert out[0] == 27 && out[1] == 91u8 && out[2] == 65u8
     let bad: [u32; 6] = [1u32, 9999u32, 0u32, 0u32, 0u32, 0u32]
-    assert tsvtb_key_encode(h, bad, b"", mut out) == INVALID
+    assert tsvtb_key_encode(h, bad, [], b"", mut out) == INVALID
     assert tsvtb_free(h)
 }
 
@@ -97,11 +97,11 @@ test "a key word wider than its field is INVALID, not cut to the field" {
     let h = tsvtb_new(ft_config(10, 2)[0..8])
     let out: [u8; 16] = [0u8; 16]
     let wide_key: [u32; 6] = [1u32, 0x10000u32 + 78u32, 0u32, 0u32, 0u32, 0u32]
-    assert tsvtb_key_encode(h, wide_key, b"", mut out) == INVALID
+    assert tsvtb_key_encode(h, wide_key, [], b"", mut out) == INVALID
     let wide_mods: [u32; 6] = [1u32, 78u32, 0x10001u32, 0u32, 0u32, 0u32]
-    assert tsvtb_key_encode(h, wide_mods, b"", mut out) == INVALID
+    assert tsvtb_key_encode(h, wide_mods, [], b"", mut out) == INVALID
     let wide_action: [u32; 6] = [0x101u32, 78u32, 0u32, 0u32, 0u32, 0u32]
-    assert tsvtb_key_encode(h, wide_action, b"", mut out) == INVALID
+    assert tsvtb_key_encode(h, wide_action, [], b"", mut out) == INVALID
     assert tsvtb_free(h)
 }
 

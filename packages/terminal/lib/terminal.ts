@@ -607,6 +607,7 @@ export class Terminal implements ITerminalCore {
       clipboardProvider: options.clipboardProvider,
       kittyNotifications: options.kittyNotifications,
       unknownSequences: options.unknownSequences ?? 0,
+      windowsPty: options.windowsPty ?? false,
       disableDefaultAddons: options.disableDefaultAddons,
     };
     validateAccessibilityLabel(baseOptions.accessibilityLabel);
@@ -693,6 +694,10 @@ export class Terminal implements ITerminalCore {
       case "clipboardProvider":
         this.clipboardRequests = [];
         if (this.wasmTerm) this.allowClipboard(this.wasmTerm);
+        break;
+
+      case "windowsPty":
+        this.wasmTerm?.setWindowsPty(this.options.windowsPty === true);
         break;
 
       case "kittyNotifications":
@@ -895,6 +900,7 @@ export class Terminal implements ITerminalCore {
     });
     this.allowClipboard(vt);
     this.reportEvents(vt);
+    vt.setWindowsPty(this.options.windowsPty === true);
     return vt;
   }
 

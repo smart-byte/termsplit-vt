@@ -288,8 +288,8 @@ priv fn code_terminal(mut c: Coder, mut t: Terminal) {
     code(mut c, mut t.left, cols - 1)
     code(mut c, mut t.right, cols - 1)
     if t.top > t.bottom || (t.top == t.bottom && rows != 1) || t.left > t.right || (t.left == t.right && cols != 1) { c.failed = true }
-    code(mut c, mut t.modes, MODE_SIXEL_RIGHT * 2 - 1)
-    code(mut c, mut t.saved_modes, MODE_SIXEL_RIGHT * 2 - 1)
+    code(mut c, mut t.modes, MODE_WIN32_INPUT * 2 - 1)
+    code(mut c, mut t.saved_modes, MODE_WIN32_INPUT * 2 - 1)
     code_u32(mut c, mut t.previous, 0x10_FFFF)
     if !scalar_is_text(t.previous.to_u64()) { c.failed = true }
     code_bool(mut c, mut t.alternate)

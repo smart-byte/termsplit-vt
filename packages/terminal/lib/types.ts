@@ -27,6 +27,7 @@ export enum KeyEncoderOption {
   MODIFY_OTHER_KEYS_STATE_2 = 4, // xterm modifyOtherKeys
   KITTY_KEYBOARD_FLAGS = 5,
   BACKARROW_KEY_MODE = 6, // DEC mode 67
+  WIN32_INPUT = 7, // mode 9001, with VtTerminal.setWindowsPty()
 }
 
 /** Whether a key event is a press, a release or an auto-repeat. */

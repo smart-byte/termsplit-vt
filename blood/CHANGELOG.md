@@ -40,6 +40,10 @@ All notable changes to TermSplit VT for Blood are documented in this file. The e
 - Sixel images, with the modes 80 (Sixel display) and 8452, the sizes and colors that XTSMGRAPHICS reports, and `4` in
   the answer to DA1. They come with the other images, and are on when the application takes images and has set the
   size of a cell.
+- For Windows: `KeyOptions.win32_input` sends keys as the records of a Windows console (`tsvt_key_encode_win32` in the
+  C library), and without `Host.resize_pulls_scrollback` (`tsvt_set_resize_pulls_scrollback`) a resize takes no rows
+  back from the scrollback, which a pseudoconsole (ConPTY) cannot follow. Mode 9001, with which a console asks for the
+  records, is stored and reported. The browser module has both as `setWindowsPty`.
 
 ### Changed
 

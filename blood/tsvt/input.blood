@@ -683,10 +683,12 @@ pub struct KeyEvent {
     pub composing: bool
     /// Layout-derived unshifted codepoint, or zero when unavailable.
     pub unshifted_codepoint: u32
+    /// What Windows says about the key. Only `KeyOptions.win32_input` reads it.
+    pub win32: Win32Key = Win32Key {}
 }
 
-/// Encoder configuration. Any non-empty `flags` selects the Kitty encoder;
-/// otherwise the legacy encoder runs with the DEC and xterm settings below.
+/// Encoder configuration. Any non-empty `flags` selects the Kitty encoder, then `win32_input` the one for
+/// Windows; otherwise the legacy encoder runs with the DEC and xterm settings below.
 @derive(Copy, Eq, Show)
 pub struct KeyOptions {
     pub flags: KeyFlags = KeyFlags {}
@@ -705,6 +707,9 @@ pub struct KeyOptions {
     pub alt_esc_prefix: bool = false
     /// xterm modifyOtherKeys level 2.
     pub modify_other_keys_state_2: bool = false
+    /// Win32 input mode: every press, repeat and release as a key record for a console host, unless `flags` are
+    /// set. Any program can turn mode 9001 on, so only an embedder in front of ConPTY should follow it with this.
+    pub win32_input: bool = false
 }
 
 /// Failure of `key_encode`. Output is left unchanged.
@@ -719,7 +724,8 @@ pub enum KeyEncodeError {
 }
 
 /// Encodes one key event as PTY bytes, choosing the Kitty encoder when any
-/// Kitty flag is set and the legacy encoder otherwise. `text` is what the key
+/// Kitty flag is set, the one for Windows with `win32_input` and the legacy
+/// encoder otherwise. `text` is what the key
 /// types without Ctrl or Alt; leave out a control character, such as U+0003 for
 /// Ctrl+C, because the bytes follow from the key. Nothing is appended on
 /// error. Returns `Ok` with no bytes for suppressed events such as releases
@@ -735,6 +741,8 @@ pub fn key_encode(e: KeyEvent, text: [u8], o: KeyOptions, mut out: std.bytes.Byt
     let kitty = KeyFlags.bits(o.flags) != 0
     if kitty {
         input_kitty_encode(e, text, o, mut out)
+    } else if o.win32_input {
+        win32_encode(e, text, o, mut out)
     } else {
         input_legacy_encode(e, text, o, mut out)
     }

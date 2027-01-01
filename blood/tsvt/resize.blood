@@ -17,8 +17,10 @@ priv struct Pin {
 priv const PIN_CURSOR: u64 = 0
 priv const PIN_SAVED: u64 = 1
 priv const PIN_PROMPT: u64 = 2
+/// The first row of the screen before a reflow that may not pull rows out of the scrollback.
+priv const PIN_TOP: u64 = 3
 /// Pin of the first image placement; the others follow in order.
-priv const PIN_GRAPHICS: u64 = 3
+priv const PIN_GRAPHICS: u64 = 4
 priv const PIN_NONE: u64 = 0xFFFF_FFFF_FFFF_FFFF
 /// Marks a pin that already has its row number after the reflow.
 priv const PIN_MOVED: u64 = 0x8000_0000_0000_0000
@@ -333,7 +335,7 @@ priv fn grid_resize_rows(mut t: Terminal, mut g: Grid, rows: u64, y: u64, mut pi
     let pull: u64 = 0
     let push: u64 = 0
     if rows > old {
-        if y + 1 >= old { pull = std.num.min(rows - old, history_count(t.screen.history)) }
+        if y + 1 >= old && t.host.resize_pulls_scrollback { pull = std.num.min(rows - old, history_count(t.screen.history)) }
     } else {
         // Blank rows below the text go before rows above it do.
         let keep = old
@@ -443,6 +445,7 @@ priv enum ReflowBlank {
 @overflow(wrap)
 priv fn grid_reflow(mut t: Terminal, mut g: Grid, cols: u64, y: u64, mut pins: buf<Pin>) {
     let rows = g.rows
+    if !t.host.resize_pulls_scrollback { pins.set(PIN_TOP, Pin { row: t.screen.scrolled, x: 0, light: true }) }
     let cursor = pins.get(PIN_CURSOR)
     let below: u64 = if y + 1 < rows { rows - y - 1 } else { 0 }
     let wrapped_before: u64 = 0
@@ -512,11 +515,14 @@ priv fn grid_reflow(mut t: Terminal, mut g: Grid, cols: u64, y: u64, mut pins: b
         if pin.row != PIN_NONE { pins.set(i, Pin { row: pin.row & ~PIN_MOVED, ..pin }) }
     }
 
-    // Rows the cursor had below it stay below it, less those that new wraps above it need.
     let written = r.done
     let height = std.num.max(written, rows)
     let place = pins.get(PIN_CURSOR).row - first
-    if place < written && place + rows >= height {
+    let top = pins.get(PIN_TOP).row
+    if top != PIN_NONE {
+        height = std.num.max(height, top - first + rows)
+    } else if place < written && place + rows >= height {
+        // Rows the cursor had below it stay below it, less those that new wraps above it need.
         let above = height - rows
         let wrapped: u64 = 0
         for k in above..place + 1 {

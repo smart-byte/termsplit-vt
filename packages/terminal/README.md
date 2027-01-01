@@ -332,6 +332,11 @@ For a protocol of your own, set `unknownSequences` to the most bytes of a sequen
 you need: every OSC and APC that the engine doesn't handle then comes as
 `onUnknownSequence`. Any program can send one, so check what it holds.
 
+On Windows, set `windowsPty: true` when the programs run behind ConPTY, as with node-pty. A larger
+window then takes no lines back from the scrollback, which ConPTY couldn't follow. If ConPTY asks for
+it (mode 9001), programs also hear of keys such as Shift+Enter and Ctrl+Enter that have no bytes of
+their own.
+
 Programs reach the clipboard (OSC 52) only through the option `clipboardProvider`, and
 only as far as you give it methods:
 

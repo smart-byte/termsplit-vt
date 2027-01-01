@@ -305,6 +305,25 @@
       "transformation": "Written for this repository."
     },
     {
+      "id": "blood-tsvt-win32_key",
+      "destination_path": "blood/tsvt/win32_key.blood",
+      "origin": "port",
+      "ghostty_sources": [
+        "src/input/key_encode.zig",
+        "src/input/keycodes.zig",
+        "src/input/win32.zig"
+      ],
+      "upstream_revisions": [
+        "44d45fd828674ec65077366c9aa725a7e4741c71"
+      ],
+      "license": "MIT",
+      "notice_files": [
+        "blood/THIRD_PARTY_NOTICES.md",
+        "blood/licenses/Ghostty-MIT.txt"
+      ],
+      "transformation": "The key records of Windows consoles and their tables, ported to Blood."
+    },
+    {
       "id": "blood-tsvt-tests-image_files",
       "destination_path": "blood/tsvt/image_files_tests.blood",
       "origin": "tests",

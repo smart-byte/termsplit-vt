@@ -661,6 +661,51 @@ static void test_drawing(void)
     CHECK(tsvt_rows_moved(s) == false);
 }
 
+/* --- Windows --- */
+
+static void test_windows(void)
+{
+    tsvt_terminal t = make(10, 2);
+    uint8_t out[64];
+    tsvt_key_event e = {0};
+    e.action = TSVT_KEY_PRESS;
+    e.key = TSVT_KEY_ENTER;
+    e.modifiers = TSVT_MOD_CTRL;
+    const char press[] = "\x1b[13;28;10;1;8;1_", release[] = "\x1b[13;28;10;0;8;1_";
+    CHECK(tsvt_key_encode_win32(0, &e, NULL, out, sizeof out) == SIZE_MAX && tsvt_key_encode_win32(t, NULL, NULL, out, sizeof out) == SIZE_MAX);
+    CHECK(tsvt_key_encode_win32(t, &e, NULL, out, sizeof out) == sizeof press - 1 && memcmp(out, press, sizeof press - 1) == 0);
+    e.action = TSVT_KEY_RELEASE;
+    CHECK(tsvt_key_encode_win32(t, &e, NULL, out, sizeof out) == sizeof release - 1 && memcmp(out, release, sizeof release - 1) == 0);
+    /* The other function does not change. */
+    CHECK(tsvt_key_encode(t, &e, out, sizeof out) == 0);
+
+    /* The German "#" key, where a US keyboard has the backslash. */
+    e = (tsvt_key_event){.action = TSVT_KEY_PRESS, .key = TSVT_KEY_BACKSLASH, .modifiers = TSVT_MOD_CTRL, .unshifted_codepoint = '#'};
+    tsvt_win32_key native = {.virtual_key = 0xBF, .scan_code = 0x2B, .has_character = true, .character = 0x1C};
+    const char hash[] = "\x1b[191;43;28;1;8;1_";
+    CHECK(tsvt_key_encode_win32(t, &e, &native, out, sizeof out) == sizeof hash - 1 && memcmp(out, hash, sizeof hash - 1) == 0);
+    /* An extended key. */
+    e = (tsvt_key_event){.action = TSVT_KEY_PRESS, .key = TSVT_KEY_CONTROL_RIGHT};
+    native = (tsvt_win32_key){.virtual_key = 0x11, .scan_code = 0x1D, .extended = true, .has_character = true};
+    const char ctrl[] = "\x1b[17;29;0;1;260;1_";
+    CHECK(tsvt_key_encode_win32(t, &e, &native, out, sizeof out) == sizeof ctrl - 1 && memcmp(out, ctrl, sizeof ctrl - 1) == 0);
+    native.virtual_key = 0x100;
+    CHECK(tsvt_key_encode_win32(t, &e, &native, out, sizeof out) == SIZE_MAX);
+    native.virtual_key = 0;
+    native.scan_code = 0xE01D;
+    CHECK(tsvt_key_encode_win32(t, &e, &native, out, sizeof out) == SIZE_MAX);
+    native.scan_code = 0x1D;
+    CHECK(tsvt_key_encode_win32(t, &e, &native, (uint8_t *)&native, sizeof native) == SIZE_MAX);
+
+    CHECK(tsvt_set_resize_pulls_scrollback(0, false) == false && tsvt_set_resize_pulls_scrollback(t, false));
+    feed(t, "1\r\n2\r\n3\r\n4");
+    CHECK(tsvt_scrollback_rows(t) == 2 && tsvt_resize(t, 10, 4) && tsvt_scrollback_rows(t) == 2);
+    CHECK(tsvt_set_resize_pulls_scrollback(t, true));
+    feed(t, "\x1b[4;1H");
+    CHECK(tsvt_resize(t, 10, 5) && tsvt_scrollback_rows(t) == 1);
+    CHECK(tsvt_free(t));
+}
+
 /* --- Key, mouse, focus and paste input --- */
 
 static void test_keys(void)
@@ -2011,6 +2056,7 @@ int main(void)
     test_image_files();
     test_notifications();
     test_unknown_sequences();
+    test_windows();
     test_images();
     test_snapshot();
     test_snapshot_with_images();

@@ -13,8 +13,9 @@
 import type { KeyEncoder } from "./vt-engine";
 import { Key, KeyEncoderOption, Mods, type TerminalKeyInput } from "./types";
 
-/** Options with which a program hears of Shift on every key: modifyOtherKeys and the Kitty flags. */
-const SHIFT_REPORTED = (1 << KeyEncoderOption.MODIFY_OTHER_KEYS_STATE_2) | 0x1f00;
+/** Options with which a program hears of Shift on every key. The Kitty flags begin at bit 8. */
+const SHIFT_REPORTED =
+  (1 << KeyEncoderOption.MODIFY_OTHER_KEYS_STATE_2) | (1 << KeyEncoderOption.WIN32_INPUT) | 0x1f00;
 
 /**
  * Enter / Backspace / Escape keep their bare form (\r, DEL, ESC) under Shift —

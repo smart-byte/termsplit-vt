@@ -54,6 +54,7 @@ pub fn mode_from_number(number: u16, ansi: bool) -> u64 {
         2048 => MODE_REPORT_SIZE
         5522 => MODE_PASTE_EVENTS
         8452 => MODE_SIXEL_RIGHT
+        9001 => MODE_WIN32_INPUT
         _ => 0
     }
 }
@@ -84,9 +85,10 @@ priv const MODE_PLAIN: u64 = MODE_KEYBOARD_LOCK
     | MODE_PASTE_EVENTS
     | MODE_SIXEL_DISPLAY
     | MODE_SIXEL_RIGHT
+    | MODE_WIN32_INPUT
 
 /// Modes `CSI ? s` and `CSI ? r` cover when they name none.
-priv const MODE_SAVED_BY_DEFAULT: u64 = 0x1FFF_FFFF_FFFF
+priv const MODE_SAVED_BY_DEFAULT: u64 = (MODE_WIN32_INPUT * 2 - 1)
     & ~(MODE_KEYBOARD_LOCK
         | MODE_INSERT
         | MODE_SEND_RECEIVE

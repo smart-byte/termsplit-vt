@@ -196,19 +196,19 @@ input/key_encode.zig	ctrlseq: russian ctrl c	same	ctrlSeq is private; checked th
 input/key_encode.zig	ctrlseq: russian shifted ctrl c	same		input/key_encode: ctrlseq: russian shifted ctrl c
 input/key_encode.zig	ctrlseq: russian alt ctrl c	same	ctrlSeq is private; the encoder adds the Escape that Alt prefixes	input/key_encode: ctrlseq: russian alt ctrl c
 input/key_encode.zig	ctrlseq: right ctrl c	same	ctrlSeq is private; checked through key_encode	input/key_encode: ctrlseq: right ctrl c
-input/key_encode.zig	win32: letters with modifiers	absent	tsvt has no win32-input-mode encoder: key_encode offers the Kitty and legacy forms only, so the CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _ records are missing	
-input/key_encode.zig	win32: digits and punctuation	absent	tsvt has no win32-input-mode encoder: key_encode offers the Kitty and legacy forms only, so the CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _ records are missing	
-input/key_encode.zig	win32: enter, tab, escape, backspace and space	absent	tsvt has no win32-input-mode encoder: key_encode offers the Kitty and legacy forms only, so the CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _ records are missing	
-input/key_encode.zig	win32: arrow, editing and function keys	absent	tsvt has no win32-input-mode encoder: key_encode offers the Kitty and legacy forms only, so the CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _ records are missing	
-input/key_encode.zig	win32: keypad	absent	tsvt has no win32-input-mode encoder: key_encode offers the Kitty and legacy forms only, so the CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _ records are missing	
-input/key_encode.zig	win32: modifier and lock keys alone	absent	tsvt has no win32-input-mode encoder: key_encode offers the Kitty and legacy forms only, so the CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _ records are missing	
-input/key_encode.zig	win32: repeat	absent	tsvt has no win32-input-mode encoder: key_encode offers the Kitty and legacy forms only, so the CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _ records are missing	
-input/key_encode.zig	win32: other layouts	absent	tsvt has no win32-input-mode encoder: key_encode offers the Kitty and legacy forms only, so the CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _ records are missing	
-input/key_encode.zig	win32: punctuation on other layouts	absent	tsvt has no win32-input-mode encoder: key_encode offers the Kitty and legacy forms only, so the CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _ records are missing	
-input/key_encode.zig	win32: Windows key data	absent	tsvt has no win32-input-mode encoder: key_encode offers the Kitty and legacy forms only, so the CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _ records are missing	
-input/key_encode.zig	win32: text that no single key typed	absent	tsvt has no win32-input-mode encoder: key_encode offers the Kitty and legacy forms only, so the CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _ records are missing	
-input/key_encode.zig	win32: macOS Option	absent	tsvt has no win32-input-mode encoder: key_encode offers the Kitty and legacy forms only, so the CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _ records are missing	
-input/key_encode.zig	win32: kitty flags take precedence	absent	tsvt has no win32-input-mode encoder: key_encode offers the Kitty and legacy forms only, so the CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _ records are missing	
+input/key_encode.zig	win32: letters with modifiers	same		input/key_encode: win32: letters with modifiers
+input/key_encode.zig	win32: digits and punctuation	same		input/key_encode: win32: digits and punctuation
+input/key_encode.zig	win32: enter, tab, escape, backspace and space	same		input/key_encode: win32: enter, tab, escape, backspace and space
+input/key_encode.zig	win32: arrow, editing and function keys	same		input/key_encode: win32: arrow, editing and function keys
+input/key_encode.zig	win32: keypad	same		input/key_encode: win32: keypad
+input/key_encode.zig	win32: modifier and lock keys alone	same		input/key_encode: win32: modifier and lock keys alone
+input/key_encode.zig	win32: repeat	same		input/key_encode: win32: repeat
+input/key_encode.zig	win32: other layouts	same		input/key_encode: win32: other layouts
+input/key_encode.zig	win32: punctuation on other layouts	same		input/key_encode: win32: punctuation on other layouts
+input/key_encode.zig	win32: Windows key data	same		input/key_encode: win32: Windows key data
+input/key_encode.zig	win32: text that no single key typed	same		input/key_encode: win32: text that no single key typed
+input/key_encode.zig	win32: macOS Option	same		input/key_encode: win32: macOS Option
+input/key_encode.zig	win32: kitty flags take precedence	same		input/key_encode: win32: kitty flags take precedence
 input/key_mods.zig	unnamed test block, line 160	internal	bit layout of a Zig type; a Blood value has no bit layout	
 input/key_mods.zig	translation macos-option-as-alt	internal	private translation of modifiers for macOS option as alt; the option settings are translated in the key_encode rows	
 input/key_mods.zig	RemapSet: unsided remap creates both left and right mappings	absent	Ghostty RemapSet (the key-remap setting: parse, format, compare, copy) is application configuration; tsvt has no remap table and takes modifiers as given	
@@ -528,7 +528,7 @@ terminal/PageList.zig	PageList resize reflow less cols blank lines	same		PageLis
 terminal/PageList.zig	PageList resize reflow less cols blank lines between	same		PageList: PageList resize reflow less cols blank lines between
 terminal/PageList.zig	PageList resize reflow less cols blank lines between no scrollback	same		PageList: PageList resize reflow less cols blank lines between no scrollback
 terminal/PageList.zig	PageList resize reflow less cols cursor not on last line preserves location	same	the pin's location is checked through the terminal cursor, which the resize keeps on its row	PageList: PageList resize reflow less cols cursor not on last line preserves location
-terminal/PageList.zig	PageList resize reflow less cols no scrollback pull blank active	absent	Ghostty option pull_scrollback = false, which keeps the top of the active area when trailing blank rows are trimmed on a shrink with reflow. tsvt Terminal.resize(cols, rows) has no such option; an application would use it to keep the screen in place when the window shrinks.	
+terminal/PageList.zig	PageList resize reflow less cols no scrollback pull blank active	same		PageList: PageList resize reflow less cols no scrollback pull blank active
 terminal/PageList.zig	PageList resize reflow less cols copy style	same		PageList: PageList resize reflow less cols copy style
 terminal/PageList.zig	PageList resize reflow less cols to eliminate a wide char	same	the eliminated wide character leaves a blank cell with no codepoint; checked as an empty codepoint list	PageList: PageList resize reflow less cols to eliminate a wide char
 terminal/PageList.zig	PageList resize reflow less cols to wrap a wide char	same		PageList: PageList resize reflow less cols to wrap a wide char
@@ -725,11 +725,11 @@ terminal/Screen.zig	Screen: resize (no reflow) more rows trims blank lines	same	
 terminal/Screen.zig	Screen: resize (no reflow) more cols	same	reflow off is DECAWM off (ESC[?7l), which Terminal.resize follows	Screen: resize (no reflow) more cols
 terminal/Screen.zig	Screen: resize (no reflow) less cols	same	reflow off is DECAWM off (ESC[?7l), which Terminal.resize follows	Screen: resize (no reflow) less cols
 terminal/Screen.zig	Screen: resize (no reflow) more rows with scrollback cursor end	same		Screen: resize (no reflow) more rows with scrollback cursor end
-terminal/Screen.zig	Screen: resize (no reflow) more rows no scrollback pull	absent	Screen.resize with pull_scrollback = false; Terminal.resize has no option to keep the scrollback where it is; an application would use it to keep the scrollback where it is when the rows grow	
-terminal/Screen.zig	Screen: resize more cols no scrollback pull	absent	Screen.resize with pull_scrollback = false; Terminal.resize has no option to keep the scrollback where it is; an application would use it to keep the scrollback where it is when the rows grow	
-terminal/Screen.zig	Screen: resize more cols no scrollback pull wrap straddles scrollback	absent	Screen.resize with pull_scrollback = false; Terminal.resize has no option to keep the scrollback where it is; an application would use it to keep the scrollback where it is when the rows grow	
-terminal/Screen.zig	Screen: resize more cols and rows no scrollback pull	absent	Screen.resize with pull_scrollback = false; Terminal.resize has no option to keep the scrollback where it is; an application would use it to keep the scrollback where it is when the rows grow	
-terminal/Screen.zig	Screen: resize less cols no scrollback pull	absent	Screen.resize with pull_scrollback = false; Terminal.resize has no option to keep the scrollback where it is; an application would use it to keep the scrollback where it is when the rows grow	
+terminal/Screen.zig	Screen: resize (no reflow) more rows no scrollback pull	same		Screen: resize (no reflow) more rows no scrollback pull
+terminal/Screen.zig	Screen: resize more cols no scrollback pull	same		Screen: resize more cols no scrollback pull
+terminal/Screen.zig	Screen: resize more cols no scrollback pull wrap straddles scrollback	same		Screen: resize more cols no scrollback pull wrap straddles scrollback
+terminal/Screen.zig	Screen: resize more cols and rows no scrollback pull	same		Screen: resize more cols and rows no scrollback pull
+terminal/Screen.zig	Screen: resize less cols no scrollback pull	same		Screen: resize less cols no scrollback pull
 terminal/Screen.zig	Screen: resize (no reflow) less rows with scrollback	same		Screen: resize (no reflow) less rows with scrollback
 terminal/Screen.zig	Screen: resize (no reflow) less rows with empty trailing	same		Screen: resize (no reflow) less rows with empty trailing
 terminal/Screen.zig	Screen: resize (no reflow) more rows with soft wrapping	same	the wrap flags are read with Terminal.read_row; the row is the absolute row, counted from the oldest row	Screen: resize (no reflow) more rows with soft wrapping
@@ -1406,7 +1406,7 @@ terminal/Terminal.zig	Terminal: softReset palette	same		Terminal: softReset pale
 terminal/Terminal.zig	Terminal: resize less cols with wide char then print	same		Terminal: resize less cols with wide char then print
 terminal/Terminal.zig	Terminal: resize less cols without reflow cutting wide char tail	same		Terminal: resize less cols without reflow cutting wide char tail
 terminal/Terminal.zig	Terminal: resize with left and right margin set	same		Terminal: resize with left and right margin set
-terminal/Terminal.zig	Terminal: resize without scrollback pull	absent	no public function turns off pulling scrollback rows back into the screen on resize; an embedder that keeps its own history uses it	
+terminal/Terminal.zig	Terminal: resize without scrollback pull	same		Terminal: resize without scrollback pull
 terminal/Terminal.zig	Terminal: resize prompt redraw clears prompts that reflow splits or joins	differs	DIFFERENCES.md, Resizing: A prompt that the shell will redraw is cleared as far as it is still on the screen	Terminal: resize prompt redraw clears prompts that reflow splits or joins
 terminal/Terminal.zig	Terminal: resize prompt redraw keeps the previous prompt when reflow joins rows	same		Terminal: resize prompt redraw keeps the previous prompt when reflow joins rows
 terminal/Terminal.zig	Terminal: resize reflow doesn't join a prompt onto the row above	same		Terminal: resize reflow doesn't join a prompt onto the row above
@@ -1689,13 +1689,13 @@ terminal/c/key_encode.zig	set macos option as alt	internal	C setter that writes 
 terminal/c/key_encode.zig	set_from_terminal	internal	the C setters that the original calls before the sync are C ABI; the defaults of a fresh terminal are checked	c/key_encode: set_from_terminal
 terminal/c/key_encode.zig	set_from_terminal null	internal	C null-argument handling (invalid_value); tsvt has no null objects	
 terminal/c/key_encode.zig	encode: kitty ctrl release with ctrl mod set	internal	the C buffer sizing (required size, out of space) is C ABI; the bytes are checked through key_encode	c/key_encode: encode: kitty ctrl release with ctrl mod set
-terminal/c/key_encode.zig	encode: win32 input ctrl+enter	absent	tsvt has no win32-input-mode encoder: the CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _ records are missing	
+terminal/c/key_encode.zig	encode: win32 input ctrl+enter	internal	the setters of the C encoder are C ABI; the bytes are checked through key_encode	c/key_encode: encode: win32 input ctrl+enter
 terminal/c/key_event.zig	alloc	internal	C allocator of the event object; tsvt's KeyEvent is a plain struct	
 terminal/c/key_event.zig	set	internal	C setters of event fields through a pointer; KeyEvent fields are plain values	
 terminal/c/key_event.zig	get	internal	C getters returning the zero value for a null event; tsvt has no null events	
 terminal/c/key_event.zig	complete key event	internal	fills the fields of a C event object and reads them back; tsvt's KeyEvent is a plain struct, encoded by key_encode	
 terminal/c/key_event.zig	null event	internal	C null-argument handling (invalid_value and zero values); tsvt has no null events	
-terminal/c/key_event.zig	win32	absent	tsvt has no win32 key record: virtual key, scan code, character and repeat fields of a win32 event are missing	
+terminal/c/key_event.zig	win32	internal	sets a field of a C event object and reads it back; tsvt's KeyEvent is a plain struct with a field win32	
 terminal/c/kitty_graphics.zig	placement_iterator new/free	absent	no placement iterator or C handle; Terminal.images(mut out) fills a Vec, and callers filter by z themselves	
 terminal/c/kitty_graphics.zig	placement_iterator free null	absent	no placement iterator or C handle; Terminal.images(mut out) fills a Vec, and callers filter by z themselves	
 terminal/c/kitty_graphics.zig	placement_iterator next on empty storage	absent	no placement iterator or C handle; Terminal.images(mut out) fills a Vec, and callers filter by z themselves	

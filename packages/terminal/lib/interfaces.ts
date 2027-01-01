@@ -147,6 +147,13 @@ export interface ITerminalCommonOptions {
    */
   kittyNotifications?: IKittyNotificationSupport;
   /**
+   * Whether the programs run behind a pseudoconsole of Windows (ConPTY), as with node-pty on Windows. Then a
+   * larger size takes no rows back from the scrollback, which the console couldn't follow, and keys go out as
+   * Windows records while the console asks for them, so that programs can tell Shift+Enter from Enter.
+   * Default: false. Not used with the frame backend.
+   */
+  windowsPty?: boolean;
+  /**
    * The most bytes of an OSC or APC sequence that the engine doesn't handle, for `onUnknownSequence`, up to
    * 1,048,576. Default: 0, which turns the event off. Not used with the frame backend.
    */
