@@ -250,7 +250,7 @@ pub fn tsvtb_set_visible(handle: u64, visible: bool) -> bool {
 }
 
 /// Sets what the embedder takes part in: bit 0 clipboard read, bit 1 clipboard write, bit 2 program
-/// status, bit 3 drag and drop.
+/// status, bit 3 drag and drop, bit 4 images in files.
 @export("tsvtb_set_capabilities")
 pub fn tsvtb_set_capabilities(handle: u64, bits: u32) -> bool {
     match cterm_lease(handle) {
@@ -261,6 +261,7 @@ pub fn tsvtb_set_capabilities(handle: u64, bits: u32) -> bool {
             s[0].t.host.clipboard_write = bits & 2 != 0
             s[0].t.host.program_status = bits & 4 != 0
             s[0].t.host.drag_and_drop = bits & 8 != 0
+            s[0].t.host.image_files = bits & 16 != 0
             cterm_give(move lease, move b)
             true
         }

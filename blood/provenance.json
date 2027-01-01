@@ -305,6 +305,17 @@
       "transformation": "Written for this repository."
     },
     {
+      "id": "blood-tsvt-tests-image_files",
+      "destination_path": "blood/tsvt/image_files_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/extras.blood",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
       "id": "blood-tsvt-images",
       "destination_path": "blood/tsvt/images.blood",
       "origin": "port",

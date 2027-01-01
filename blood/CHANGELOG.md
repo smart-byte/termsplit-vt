@@ -22,6 +22,9 @@ All notable changes to TermSplit VT for Blood are documented in this file. The e
   1.6 MB.
 - Snapshots can hold images: `Terminal.snapshot(mut out, true)`, `tsvt_snapshot_with_images` and
   `WasmTerminal.snapshot(true)`. `Terminal.images_bytes` tells how much memory they take.
+- Images in files and shared memory: with `Host.image_files` (`TSVT_CAN_READ_IMAGE_FILES` in the C library) the
+  terminal asks for the bytes with `Event.ImageFile`, and `answer_image_file` takes them. Without it they are
+  refused as before. The engine itself opens no files.
 
 ### Changed
 

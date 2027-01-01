@@ -259,6 +259,12 @@ priv fn kgfx_finish_transmission(mut st: KgfxState, pend: KgfxPending) -> (KgfxR
     (kgfx_ok_reply(id, pend.image_number, pend.placement_id), id, false)
 }
 
+/// Bytes of an image that is sent as it is, or zero when its size does not follow from the command.
+priv fn kgfx_raw_len(t: KgfxTransmission, limit: u64) -> u64 {
+    if t.compressed || t.format == ImageFormat.Png { return 0 }
+    match kgfx_expected_len(t.width, t.height, if t.format == ImageFormat.Rgb { 3 } else { 4 }, limit) { .Ok(n) => n, .Err(_) => 0 }
+}
+
 /// Ends a transmission in parts that is not complete. The image that it was to replace goes as well,
 /// because the program gave it up when it used its id again.
 priv fn kgfx_abandon(mut st: KgfxState) {
@@ -287,10 +293,10 @@ priv fn kgfx_transmit(mut st: KgfxState, move cmd: KgfxCommand, move display: Op
             continued
         }
         .None => {
-            if t.medium != KgfxMedium.Direct {
-                refused = .Some(.UnsupportedMedium)
-            } else if t.format_unknown {
+            if t.format_unknown {
                 refused = .Some(.UnsupportedFormat)
+            } else if t.medium != KgfxMedium.Direct {
+                refused = .Some(.UnsupportedMedium)
             }
             KgfxPending {
                 transmission: t,
@@ -349,15 +355,28 @@ priv fn kgfx_transmission_of(control: KgfxControl) -> KgfxTransmission {
     }
 }
 
+/// Lets `cmd` carry its pixels in itself.
+priv fn kgfx_set_data(mut cmd: KgfxCommand, move data: Vec<u8>) {
+    let t = kgfx_transmission_of(cmd.control)
+    t.medium = .Direct
+    cmd.data = data
+    cmd.control = match cmd.control {
+        .TransmitAndDisplay(_, d) => .TransmitAndDisplay(t, d)
+        .Query(_) => .Query(t)
+        .TransmitFrame(k) => .TransmitFrame(KgfxFrameTransmit { transmission: t, ..k })
+        _ => .Transmit(t)
+    }
+}
+
 /// `a=q`: validates a transmission without storing it.
 priv fn kgfx_query(cmd: KgfxCommand, t: KgfxTransmission, limit: u64, mut work: u64) -> KgfxReply {
     // The answer names the image, so there is none without an id. A number does not stand for one here.
     if cmd.image_id == 0u32 { return kgfx_silent_reply() }
-    if t.medium != KgfxMedium.Direct {
-        return kgfx_reply_error(cmd.image_id, cmd.image_number, cmd.placement_id, "EINVAL: unsupported medium")
-    }
     if t.format_unknown {
         return kgfx_reply_error(cmd.image_id, cmd.image_number, cmd.placement_id, "EINVAL: unsupported format")
+    }
+    if t.medium != KgfxMedium.Direct {
+        return kgfx_reply_error(cmd.image_id, cmd.image_number, cmd.placement_id, "EINVAL: unsupported medium")
     }
     if cmd.data.len() > limit {
         return kgfx_reply_error(cmd.image_id, cmd.image_number, cmd.placement_id, kgfx_image_error_message(.StorageFull))
@@ -535,11 +554,11 @@ priv fn kgfx_frame_begin(mut st: KgfxState, move cmd: KgfxCommand, keys: KgfxFra
     let at: u64 = kgfx_image_at(st, cmd.image_id, cmd.image_number) ?? return kgfx_frame_failure(cmd.image_id, cmd.image_number, cmd.placement_id, edit, "ENOENT: image not found")
     let image_id: u32 = st.images[at].id
     let t: KgfxTransmission = keys.transmission
-    if t.medium != KgfxMedium.Direct {
-        return kgfx_frame_failure(image_id, cmd.image_number, cmd.placement_id, edit, "EINVAL: unsupported medium")
-    }
     if t.format_unknown {
         return kgfx_frame_failure(image_id, cmd.image_number, cmd.placement_id, edit, "EINVAL: unsupported format")
+    }
+    if t.medium != KgfxMedium.Direct {
+        return kgfx_frame_failure(image_id, cmd.image_number, cmd.placement_id, edit, "EINVAL: unsupported medium")
     }
     if cmd.data.len() > kgfx_image_limit(st) {
         return kgfx_frame_failure(image_id, cmd.image_number, cmd.placement_id, edit, kgfx_image_error_message(.StorageFull))
@@ -652,15 +671,10 @@ priv fn kgfx_write_reply(r: KgfxReply, mut out: std.bytes.Bytes) {
     out.push_bytes(b"\x1b\\")
 }
 
-/// Runs one graphics command. `body` is the APC payload after the `G` byte. Malformed commands
-/// produce no reply and no change, as the protocol requires.
-priv fn kgfx_execute(mut st: KgfxState, body: [u8], ctx: KgfxContext) -> KgfxOutcome {
+/// Runs one graphics command.
+priv fn kgfx_run(mut st: KgfxState, move cmd: KgfxCommand, ctx: KgfxContext) -> KgfxOutcome {
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     let none: KgfxCursorMove = KgfxCursorMove {}
-    let cmd: KgfxCommand = match kgfx_parse_command(body) {
-        .Ok(c) => c
-        .Err(_) => return KgfxOutcome { reply: out, cursor: none, changed: false }
-    }
     let quiet: KgfxQuiet = cmd.quiet
     if cmd.image_id > 0u32 && cmd.image_number > 0u32 {
         let r: KgfxReply = kgfx_reply_error(cmd.image_id, cmd.image_number, cmd.placement_id, "EINVAL: image ID and number are mutually exclusive")

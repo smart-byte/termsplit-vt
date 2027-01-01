@@ -14,6 +14,8 @@ priv struct Extras {
     glyphs: GlyphGlossary
     clipboard: KclipState
     drops: KdndState
+    /// Waits for `Terminal.answer_image_file`.
+    image_request: Option<KgfxCommand> = .None
 }
 
 priv fn extras_need(mut t: Terminal) {
@@ -86,10 +88,66 @@ priv fn graphics_prune(mut t: Terminal) {
     kgfx_prune_before(mut t.extras[0].graphics, t.first_row(), graphics_grid(t))
 }
 
-/// Runs a graphics command, given without its leading `G`.
+/// The longest name of a file or of shared memory that a program can give, as long as a path can be on Linux.
+priv const IMAGE_FILE_NAME_MAX: u64 = 4096
+
+/// Runs a graphics command, given without its leading `G`. A malformed one produces no reply and no
+/// change, as the protocol requires.
 priv fn graphics_run(mut t: Terminal, body: [u8]) {
     if t.config.graphics_bytes == 0 { return }
+    let .Ok(cmd) = kgfx_parse_command(body) else { return }
     extras_need(mut t)
+    if t.host.image_files && t.config.events && image_file_of(cmd) is .Some(file) {
+        graphics_prune(mut t)
+        // With its data in it the command would look like the next part of a transfer.
+        if !(cmd.control is .Query(_)) { kgfx_abandon(mut t.extras[0].graphics) }
+        if !(cmd.control is .TransmitFrame(_)) || kgfx_image_at(t.extras[0].graphics, cmd.image_id, cmd.image_number) is .Some(_) {
+            cmd.data = []
+            t.extras[0].image_request = .Some(cmd)
+            event_push(mut t, .ImageFile(file))
+            return
+        }
+    }
+    graphics_execute(mut t, move cmd)
+}
+
+/// What `cmd` asks the embedder to read. None when it is answered without the bytes: the embedder may
+/// delete the file that it reads. A name with a zero byte would end early in a C program.
+priv fn image_file_of(cmd: KgfxCommand) -> Option<ImageFile> {
+    if (cmd.image_id != 0 && cmd.image_number != 0) || (cmd.image_id == 0 && cmd.control is .Query(_)) { return .None }
+    let t = kgfx_transmission_of(cmd.control)
+    if t.format_unknown { return .None }
+    let source: ImageFileSource = match t.medium {
+        .Direct => return .None
+        .File => .File
+        .TempFile => .TemporaryFile
+        .SharedMem => .SharedMemory
+    }
+    if cmd.data.len() == 0 || cmd.data.len() > IMAGE_FILE_NAME_MAX || cmd.data.view_of().any({ b => b == 0 }) { return .None }
+    // Shared memory is rounded up to a page, so its end is not the end of the image.
+    let size = if t.size == 0 && source == .SharedMemory { kgfx_raw_len(t, KGFX_IMAGE_MAX_BYTES) } else { t.size.to_u64() }
+    .Some(ImageFile { source, name: std.bytes.Bytes.from_vec(cmd.data.clone()), offset: t.offset.to_u64(), size })
+}
+
+/// Answers `Event.ImageFile` with the bytes that it asks for, before the rest of the output is written.
+/// `None` refuses, and so does a `Terminal.write` without an answer. False when no request waits.
+pub fn Terminal.answer_image_file(mut t: Terminal, data: Option<[u8]>) -> bool {
+    if t.extras.len() == 0 { return false }
+    let .Some(cmd) = std.mem.replace(mut t.extras[0].image_request, .None) else { return false }
+    t.blocked = events_hold(t)
+    if data is .Some(bytes) { kgfx_set_data(mut cmd, bytes.to_vec()) }
+    graphics_execute(mut t, move cmd)
+    replies_check(mut t)
+    true
+}
+
+/// Output comes while a request for a file waits that the embedder has seen.
+@cold
+priv fn image_file_ignored(mut t: Terminal) {
+    if t.holding == 0 { let _ = t.answer_image_file(.None) }
+}
+
+priv fn graphics_execute(mut t: Terminal, move cmd: KgfxCommand) {
     graphics_prune(mut t)
     let grid = graphics_grid(t)
     let context = KgfxContext {
@@ -102,7 +160,7 @@ priv fn graphics_run(mut t: Terminal, body: [u8]) {
         active_top: t.screen.scrolled
         alternate_screen: t.alternate
     }
-    let outcome = kgfx_execute(mut t.extras[0].graphics, body, context)
+    let outcome = kgfx_run(mut t.extras[0].graphics, move cmd, context)
     work_add(mut t, std.mem.replace(mut t.extras[0].graphics.work, 0))
     // The height comes from the program. Once the margins scrolled by a whole screen, more rows
     // change nothing.

@@ -1508,7 +1508,14 @@ fn images2_placed(t: tsvt.Terminal, image: u32, placement: u32) -> Option<tsvt.I
     .None
 }
 
-/// A transfer through a file or a shared memory object: the engine refuses it.
+/// The embedder gives the bytes of an image of 20 by 15 pixels for the file that `body` names.
+fn images2_from_file(mut t: tsvt.Terminal, body: str) -> bool {
+    let _ = t.write(std.bytes.of_str(images2_apc(body)))
+    let asked = t.next_event() is .Some(.ImageFile(_)) && t.answer_image_file(.Some(Vec.filled<u8>(900, 1u8).view_of()))
+    asked && replies(mut t) == "\x1b_Gi=31;OK\x1b\\" && images2_pixel_count(t, 31) == 900
+}
+
+/// A transfer through a file or a shared memory object, which the engine refuses without the option.
 fn images2_refused(mut t: tsvt.Terminal, body: str) -> bool {
     images2_send(mut t, body) == "\x1b_Gi=31;EINVAL: unsupported medium\x1b\\" && t.image(31).is_none()
 }

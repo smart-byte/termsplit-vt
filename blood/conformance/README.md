@@ -147,7 +147,7 @@ one named by an identifier (`test isSafe {`) keeps the identifier. An unnamed bl
 | `terminal/kitty/graphics_animation.zig` | 0 | 0 | 1 | 0 | 1 |
 | `terminal/kitty/graphics_command.zig` | 7 | 0 | 31 | 0 | 38 |
 | `terminal/kitty/graphics_exec.zig` | 53 | 6 | 16 | 2 | 77 |
-| `terminal/kitty/graphics_image.zig` | 13 | 20 | 10 | 0 | 43 |
+| `terminal/kitty/graphics_image.zig` | 15 | 18 | 10 | 0 | 43 |
 | `terminal/kitty/graphics_pixel.zig` | 0 | 0 | 6 | 0 | 6 |
 | `terminal/kitty/graphics_storage.zig` | 26 | 1 | 50 | 4 | 81 |
 | `terminal/kitty/graphics_unicode.zig` | 5 | 0 | 1 | 0 | 6 |
@@ -224,7 +224,7 @@ one named by an identifier (`test isSafe {`) keeps the identifier. An unnamed bl
 | `terminal/tmux/viewer.zig` | 0 | 0 | 0 | 19 | 19 |
 | `terminal/x11_color.zig` | 0 | 0 | 1 | 1 | 2 |
 | `terminal/xt_checksum.zig` | 0 | 0 | 3 | 9 | 12 |
-| **sum** | **1541** | **95** | **1238** | **1144** | **4018** |
+| **sum** | **1543** | **93** | **1238** | **1144** | **4018** |
 
 ## What this does not prove
 

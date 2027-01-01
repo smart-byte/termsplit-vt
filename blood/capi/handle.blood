@@ -48,6 +48,7 @@ pub const EVENT_PROGRAM_STATUS: u32 = 12
 pub const EVENT_CLIPBOARD_WRITE: u32 = 13
 pub const EVENT_CLIPBOARD_READ: u32 = 14
 pub const EVENT_DRAG_AND_DROP: u32 = 15
+pub const EVENT_IMAGE_FILE: u32 = 16
 
 /// A clipboard write that the program made and that waits for its answer.
 priv struct OpenWrite {
@@ -383,6 +384,13 @@ priv fn event_encode(e: tsvt.Event, id: u32, mut out: std.bytes.Bytes) -> u32 {
             push_u64(mut out, cols, 8)
             push_u64(mut out, rows, 8)
             EVENT_RESIZE_REQUEST
+        }
+        .ImageFile(file) => {
+            out.push_byte(match file.source { .File => 0, .TemporaryFile => 1, .SharedMemory => 2 })
+            push_u64(mut out, file.offset, 8)
+            push_u64(mut out, file.size, 8)
+            push_text(mut out, file.name.view_of())
+            EVENT_IMAGE_FILE
         }
         .ColorChanged(slot) => {
             out.push_u32_le(color_slot_code(slot))

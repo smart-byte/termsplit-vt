@@ -1,0 +1,241 @@
+namespace tsvt
+
+/// A terminal whose embedder opens files for programs.
+priv fn files_terminal(input: str) -> Terminal {
+    let t = Terminal.new(Config { cols: 10, rows: 4, graphics_bytes: 1000 })
+    t.host.cell_width = 8
+    t.host.cell_height = 16
+    t.host.image_files = true
+    files_ask(mut t, input)
+    t
+}
+
+/// Writes `input`, whose last command asks for a file. The engine acts at the first byte of the `ESC \`
+/// that ends a command, so the second one is left for the next write.
+priv fn files_ask(mut t: Terminal, input: str) {
+    if input.len() == 0 { return }
+    assert t.write(std.bytes.of_str(input)) == input.len() - 1
+}
+
+/// A terminal that asked for the file `a` as image 1, and whose embedder saw that.
+priv fn files_asked() -> Terminal {
+    let t = files_terminal(images_test_apc("a=T,i=1,t=f,f=24,s=1,v=1,c=2,r=1;L2E="))
+    assert files_next(mut t).name.view_of().eq(b"/a")
+    t
+}
+
+priv fn files_replies(mut t: Terminal) -> str {
+    let out = std.bytes.Bytes.new()
+    t.take_replies(mut out)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn files_next(mut t: Terminal) -> ImageFile {
+    let .Some(event) = t.next_event() else { return ImageFile { source: .File, name: std.bytes.Bytes.from_vec(b"no event".to_vec()) } }
+    match move event { .ImageFile(file) => file, _ => ImageFile { source: .File, name: std.bytes.Bytes.from_vec(b"another event".to_vec()) } }
+}
+
+test "an image in a file waits for the embedder, who gives its bytes" {
+    for (code, source) in [("f", ImageFileSource.File), ("t", .TemporaryFile), ("s", .SharedMemory)] {
+        // L3RtcC9h is /tmp/a.
+        let t = files_terminal(images_test_apc("a=T,i=1,t=$code,f=24,s=2,v=1,S=6,O=4,m=1;L3RtcC9h"))
+        assert !t.has_replies()
+        let file = files_next(mut t)
+        assert file.source == source && file.name.view_of().eq(b"/tmp/a") && file.size == 6 && file.offset == 4
+        assert t.answer_image_file(.Some(b"abcdef"))
+        assert files_replies(mut t) == "\x1b_Gi=1;OK\x1b\\"
+        assert t.image_pixels(1) is .Some(pixels) && pixels.eq(b"abcdef")
+        assert images_test_list(t).len() == 1
+        assert !t.answer_image_file(.Some(b"abcdef"))
+        assert !t.has_replies()
+    }
+}
+
+test "the output after an image in a file is applied after the answer" {
+    let t = files_terminal("")
+    let input = "ab${images_test_apc("a=T,i=1,t=f,f=24,s=1,v=1,c=2,r=1;L2E=")}cd"
+    assert t.write(std.bytes.of_str(input)) == input.len() - 3
+    assert t.write(b"\\cd") == 0
+    let _ = files_next(mut t)
+    assert t.answer_image_file(.Some(b"abc"))
+    assert t.write(b"\\cd") == 3
+    assert test_row(t, 0) == "ab  cd"
+}
+
+test "an image in a file that the embedder refuses or ignores is refused" {
+    let refused = "\x1b_Gi=1;EINVAL: unsupported medium\x1b\\"
+    for how in 0..2 {
+        for action in ["t", "T", "q", "f"] {
+            let t = files_terminal("${images_test_apc("a=t,i=1,f=24,s=1,v=1,q=2;AAAA")}${images_test_apc("a=$action,i=1,t=f,f=24,s=1,v=1;L2E=")}")
+            let _ = files_next(mut t)
+            if how == 0 { assert t.answer_image_file(.None) }
+            assert t.write(b"\\x") == 2
+            assert files_replies(mut t) == refused
+            assert test_row(t, 0) == "x"
+            assert !t.answer_image_file(.Some(b"abc"))
+            assert !t.has_replies()
+        }
+    }
+}
+
+test "an empty write is no refusal of an image in a file" {
+    let t = files_asked()
+    assert t.write(b"") == 0
+    assert t.answer_image_file(.Some(b"abc"))
+    assert files_replies(mut t) == "\x1b_Gi=1;OK\x1b\\"
+}
+
+test "nobody is asked for images in files without the option, without events and for names that no file has" {
+    let refused = "\x1b_Gi=1;EINVAL: unsupported medium\x1b\\"
+    let command = images_test_apc("a=t,i=1,t=f,f=24,s=1,v=1;L2E=")
+    let off = files_terminal("")
+    off.host.image_files = false
+    let quiet = Terminal.new(Config { cols: 10, rows: 4, events: false })
+    quiet.host.image_files = true
+    test_feed(mut off, command)
+    test_feed(mut quiet, command)
+    assert off.next_event() is .None && files_replies(mut off) == refused
+    assert files_replies(mut quiet) == refused
+    // The second name is /a, a zero byte, b. The third one has 4,098 bytes.
+    for name in ["", "L2EAYg==", test_repeat("YWFh", 1366)] {
+        let t = files_terminal("")
+        let long = images_test_apc("a=t,i=1,t=f,f=24,s=1,v=1;$name")
+        assert t.write(std.bytes.of_str(long)) == long.len()
+        assert t.next_event() is .None && files_replies(mut t) == refused
+    }
+    let none = Terminal.new(Config { cols: 10, rows: 4, graphics_bytes: 0 })
+    none.host.image_files = true
+    test_feed(mut none, command)
+    assert none.next_event() is .None && !none.has_replies()
+}
+
+test "an animation frame and compressed data can come from a file" {
+    let t = files_terminal("${images_test_apc("a=t,i=1,f=24,s=1,v=1,q=2;AAAA")}${images_test_apc("a=f,i=1,t=t,f=24,s=1,v=1,z=40;L2E=")}")
+    let _ = files_next(mut t)
+    assert t.answer_image_file(.Some(b"abc"))
+    assert files_replies(mut t) == "\x1b_Gi=1,r=2;OK\x1b\\"
+    assert t.extras[0].graphics.images[0].animation.frames.len() == 1
+    // Three bytes in a stored block of zlib.
+    files_ask(mut t, "\\${images_test_apc("a=t,i=2,t=f,f=24,s=1,v=1,o=z;L2E=")}")
+    let _ = files_next(mut t)
+    assert t.answer_image_file(.Some([0x78u8, 0x01, 0x01, 0x03, 0x00, 0xFC, 0xFF, 'a', 'b', 'c', 0x02, 0x4D, 0x01, 0x27]))
+    assert t.image_pixels(2) is .Some(pixels) && pixels.eq(b"abc")
+}
+
+test "a file that does not hold the image, or more than fits, is refused" {
+    for (size, error) in [(2u64, "EINVAL: invalid data"), (1001, "ENOSPC: image storage full")] {
+        let t = files_asked()
+        assert t.answer_image_file(.Some(Vec.filled<u8>(size, 1u8).view_of()))
+        assert files_replies(mut t) == "\x1b_Gi=1;$error\x1b\\"
+        assert t.image(1) is .None
+    }
+}
+
+test "an image in a file ends a transfer whose chunks still arrive" {
+    let t = files_terminal("${images_test_apc("a=t,i=1,f=24,s=1,v=2,m=1;AAAA")}${images_test_apc("a=t,i=2,t=f,f=24,s=1,v=1;L2E=")}")
+    let _ = files_next(mut t)
+    assert t.answer_image_file(.Some(b"abc"))
+    test_feed(mut t, "\\${images_test_apc("m=0;AAAA")}")
+    assert t.image(1) is .None && t.image(2) is .Some(_)
+}
+
+test "nobody is asked for a file whose bytes would change nothing" {
+    let conflict = "EINVAL: image ID and number are mutually exclusive"
+    for (action, ids, reply) in [
+        ("t", "i=1,I=2", "\x1b_Gi=1,I=2;$conflict\x1b\\"),
+        ("q", "I=2", ""),
+        ("f", "i=9", "\x1b_Gi=9;ENOENT: image not found\x1b\\"),
+    ] {
+        let t = files_terminal("")
+        test_feed(mut t, "${images_test_apc("a=t,i=1,f=24,s=1,v=1,q=2;/wAA")}${images_test_apc("a=t,i=1,f=24,s=1,v=2,m=1;AAAA")}")
+        let command = images_test_apc("a=$action,$ids,t=t,f=24,s=1,v=1;L2E=")
+        assert t.write(std.bytes.of_str(command)) == command.len()
+        assert t.next_event() is .None && files_replies(mut t) == reply
+        // Only the frame ends the transfer, and the image that it was to replace with it.
+        test_feed(mut t, images_test_apc("m=0;AAAA"))
+        assert (t.image(1) is .Some(_)) == (action != "f")
+    }
+}
+
+test "nobody is asked for a file in a format that does not exist" {
+    for action in ["t", "T", "q", "f"] {
+        let t = files_terminal("")
+        test_feed(mut t, images_test_apc("a=t,i=1,f=24,s=1,v=1,q=2;AAAA"))
+        let command = images_test_apc("a=$action,i=1,t=t,f=9,s=1,v=1;L2E=")
+        assert t.write(std.bytes.of_str(command)) == command.len()
+        assert t.next_event() is .None && files_replies(mut t) == "\x1b_Gi=1;EINVAL: unsupported format\x1b\\"
+    }
+}
+
+test "the size of an image in shared memory is known when its pixels are sent as they are" {
+    for (keys, size) in [
+        ("t=s,f=24,s=2,v=3", 18u64), ("t=s,f=32,s=2,v=3", 24), ("t=s,s=2,v=3", 24), ("t=s,f=24,s=2,v=3,S=5", 5),
+        ("t=s,f=24,s=2,v=3,o=z", 0), ("t=s,f=100", 0), ("t=s,f=24,s=2,v=10001", 0), ("t=f,f=24,s=2,v=3", 0),
+    ] {
+        let t = files_terminal(images_test_apc("a=t,i=1,$keys;L2E="))
+        assert files_next(mut t).size == size
+    }
+}
+
+test "nobody is asked for a frame of an image whose rows are gone" {
+    let t = Terminal.new(Config { cols: 10, rows: 2, scrollback_rows: 0, graphics_bytes: 1000 })
+    t.host.cell_width = 8
+    t.host.cell_height = 16
+    t.host.image_files = true
+    test_feed(mut t, "${images_test_apc("a=T,f=24,s=1,v=1,c=1,r=1;AAAA")}\n\n\n")
+    let command = images_test_apc("a=f,i=2147483647,t=t,f=24,s=1,v=1;L2E=")
+    assert t.write(std.bytes.of_str(command)) == command.len()
+    assert t.next_event() is .None && files_replies(mut t) == "\x1b_Gi=2147483647;ENOENT: image not found\x1b\\"
+}
+
+test "a command for an image in a file may end in an 8-bit ST" {
+    let t = files_terminal("")
+    assert t.write(b"\x1b_Ga=T,i=1,t=f,f=24,s=1,v=1,c=2,r=1;L2E=\x9ccd") == 41
+    assert t.write(b"cd") == 0
+    let _ = files_next(mut t)
+    assert t.answer_image_file(.Some(b"abc"))
+    assert t.write(b"cd") == 2
+    assert test_row(t, 0) == "  cd"
+}
+
+test "a question about an image in a file leaves a transfer alone" {
+    let t = files_terminal("${images_test_apc("a=t,i=1,f=24,s=1,v=2,m=1;AAAA")}${images_test_apc("a=q,i=2,t=f,f=24,s=1,v=1;L2E=")}")
+    let _ = files_next(mut t)
+    assert t.answer_image_file(.Some(b"abc"))
+    assert files_replies(mut t) == "\x1b_Gi=2;OK\x1b\\"
+    test_feed(mut t, "\\${images_test_apc("m=0;AAAA")}")
+    assert t.image(1) is .Some(_) && t.image(2) is .None
+}
+
+test "a reset and a restore forget the image in a file" {
+    let asks = images_test_apc("a=T,i=1,t=f,f=24,s=1,v=1,c=2,r=1;L2E=")
+    for seen in [true, false] {
+        let t = files_terminal(asks)
+        let other = files_terminal(asks)
+        if seen {
+            let _ = files_next(mut t)
+            let _ = files_next(mut other)
+        }
+        let saved = snap_with_images(mut t)
+        t.reset()
+        assert other.restore(saved.view_of()) is .Ok(_)
+        if !seen {
+            // The event may still be there; its answer comes too late.
+            while t.next_event() is .Some(_) {}
+            while other.next_event() is .Some(_) {}
+        }
+        assert !t.answer_image_file(.Some(b"abc")) && !other.answer_image_file(.Some(b"abc"))
+        assert t.image(1) is .None && other.image(1) is .None
+        assert !t.has_replies() && !other.has_replies()
+        assert t.write(b"\\x") == 2 && other.write(b"\\x") == 2
+    }
+}
+
+test "the reply to an image in a file counts for the most that may wait" {
+    let t = files_terminal("${test_repeat("\x1b[5n", REPLY_LIMIT / 4 - 1)}${images_test_apc("a=T,i=1,t=f,f=24,s=1,v=1;L2E=")}")
+    let _ = files_next(mut t)
+    assert t.answer_image_file(.Some(b"abc"))
+    assert t.write(b"\\x") == 0
+    assert files_replies(mut t).ends_with("OK\x1b\\")
+    assert t.write(b"\\x") == 2
+}

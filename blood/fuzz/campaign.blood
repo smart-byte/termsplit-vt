@@ -205,7 +205,7 @@ priv fn reproducer(text: str, seed: u64, kind: str) -> str {
     out.push_str("}\n\n")
     out.push_str("test \"fuzz reproducer $seed\" {\n")
     out.push_str("    let t = Terminal.new(Config { cols: ${setup[1]}, rows: ${setup[2]}, scrollback_rows: ${setup[3]}, graphics_bytes: ${setup[4]}, events: $events })\n")
-    for name in ["clipboard_read", "clipboard_write", "program_status", "program_resume"] { out.push_str("    t.host.$name = true\n") }
+    for name in ["clipboard_read", "clipboard_write", "program_status", "program_resume", "image_files"] { out.push_str("    t.host.$name = true\n") }
     out.push_str("    t.host.drag_and_drop = ${host.drag}\n")
     if host.cells { out.push_str("    t.host.cell_width = 8\n    t.host.cell_height = 16\n") }
     if host.sizes { out.push_str("    // The run granted each size request at once, which this test does not.\n") }

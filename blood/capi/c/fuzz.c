@@ -247,6 +247,7 @@ static void step(tsvt_terminal *pool)
         break;
     }
     case 13:
+        tsvt_answer_image_file(t, below(4) ? buffer : NULL, (size_t)below(64));
         tsvt_finish_clipboard_write(t, (uint32_t)below(4), (uint32_t)below(6), below(2) == 0);
         break;
     case 14: {
@@ -342,7 +343,7 @@ static void step(tsvt_terminal *pool)
         break;
     }
     case 29:
-        tsvt_set_capabilities(t, (uint32_t)below(16));
+        tsvt_set_capabilities(t, (uint32_t)below(32));
         tsvt_set_key_platform(t, (uint32_t)below(4), below(2) == 0);
         break;
     case 30: {

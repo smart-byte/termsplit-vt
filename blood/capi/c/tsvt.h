@@ -237,7 +237,26 @@ enum tsvt_event_kind {
     /* OSC 72, drag and drop. u8: 0 the program registered or unregistered, 1 it answered the
      * current drag (see tsvt_drag_accepted), 2 the drop ended without a transfer, also because
      * another drag took its place, 3 it copied, 4 it moved. Only with TSVT_CAN_DRAG_AND_DROP. */
-    TSVT_EVENT_DRAG_AND_DROP = 15
+    TSVT_EVENT_DRAG_AND_DROP = 15,
+    /* The program left an image in a file, on the machine that it runs on. u8 where
+     * (TSVT_IMAGE_IN_*), u64 where the data begins, u64 how many bytes it has (zero: all that
+     * follow), text path of the file or name of the shared memory, 1 to 4096 bytes and none of them
+     * zero. Answer with tsvt_answer_image_file before you write the rest of the output. The program
+     * chooses the name, so a file that only you may read can be meant: open regular files only, none
+     * below /proc, /sys or /dev except /dev/shm (look at the path with links and ".." resolved), and
+     * read no more than `graphics_bytes` of the configuration. Only with TSVT_CAN_READ_IMAGE_FILES;
+     * without it the program gets an error. */
+    TSVT_EVENT_IMAGE_FILE = 16
+};
+
+enum tsvt_image_source {
+    TSVT_IMAGE_IN_FILE = 0,
+    /* You delete the file once you read it. Do so only when its path, with links and ".." resolved,
+     * is in a directory for temporary files and contains "tty-graphics-protocol", or a program could
+     * have any file deleted. */
+    TSVT_IMAGE_IN_TEMPORARY_FILE = 1,
+    /* A POSIX shared memory object. You unlink it once you read it. */
+    TSVT_IMAGE_IN_SHARED_MEMORY = 2
 };
 
 enum tsvt_prompt_mark {
@@ -278,7 +297,9 @@ enum tsvt_capability {
     TSVT_CAN_WRITE_CLIPBOARD = 2,
     TSVT_CAN_PROGRAM_STATUS = 4,
     /* It passes drags to tsvt_drag_move, tsvt_drag_leave and tsvt_drag_drop. */
-    TSVT_CAN_DRAG_AND_DROP = 8
+    TSVT_CAN_DRAG_AND_DROP = 8,
+    /* It answers TSVT_EVENT_IMAGE_FILE. */
+    TSVT_CAN_READ_IMAGE_FILES = 16
 };
 
 /* What tsvt_format writes. */
@@ -826,8 +847,8 @@ bool tsvt_free(tsvt_terminal terminal);
 
 /* Feeds program output to the terminal and returns how many bytes it used. It stops early when
  * its event queue or its reply buffer is full, after about 10 ms of slow sequences, and right after
- * a request for another size (TSVT_EVENT_RESIZE_REQUEST), so that you can resize before the text
- * that is laid out for it.
+ * a request for another size (TSVT_EVENT_RESIZE_REQUEST) or for an image in a file
+ * (TSVT_EVENT_IMAGE_FILE), so that you can answer before the output that builds on it.
  * Drain tsvt_next_event and tsvt_take_replies, then pass the rest. Returns SIZE_MAX for an invalid
  * handle and for a null `bytes` with a nonzero length. */
 size_t tsvt_write(tsvt_terminal terminal, const uint8_t *bytes, size_t length);
@@ -1222,6 +1243,11 @@ bool tsvt_images_tick(tsvt_terminal terminal, uint64_t now_ms, uint64_t *next_ms
  * keeps its proportions and stands in the middle of the cells that the program chose for it. A row
  * beyond the screen has none. Returns SIZE_MAX for an invalid handle and when memory ran out. */
 size_t tsvt_placeholder_images(tsvt_terminal terminal, uint64_t row, tsvt_image_placement *placements, size_t capacity);
+
+/* Answers TSVT_EVENT_IMAGE_FILE with the bytes that it asks for. A null `data` with a zero `length` refuses,
+ * and so does a tsvt_write without an answer. Returns false when no request waits, for a null `data` with another
+ * length and for an invalid handle. */
+bool tsvt_answer_image_file(tsvt_terminal terminal, const uint8_t *data, size_t length);
 
 /* --- Clipboard, and drag and drop --- */
 

@@ -366,7 +366,7 @@ static void test_clipboard(void)
     CHECK(n > strlen(refused) && memcmp(reply, refused, strlen(refused)) == 0);
 
     CHECK(tsvt_set_capabilities(t, TSVT_CAN_WRITE_CLIPBOARD));
-    CHECK(tsvt_set_capabilities(t, 16) == false);
+    CHECK(tsvt_set_capabilities(t, 32) == false);
     feed(t, "\x1b]5522;type=write:id=7\x07");
     feed(t, "\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;aGk=\x07");
     feed(t, "\x1b]5522;type=wdata\x07");
@@ -897,6 +897,61 @@ static void test_images_without_graphics(void)
     CHECK(tsvt_free(t));
 }
 
+static void test_image_files(void)
+{
+    tsvt_config c;
+    tsvt_config_init(&c);
+    c.cols = 10;
+    c.rows = 4;
+    c.graphics_bytes = 1000;
+    tsvt_terminal t = tsvt_new(&c);
+    char command[] = "\x1b_Ga=t,i=1,t=t,f=24,s=1,v=1,S=3,O=5;L3RtcC9h\x1b\\";
+    size_t n = strlen(command);
+    uint8_t p[64];
+    uint8_t r[64];
+
+    /* Without the capability nobody is asked. */
+    feed(t, command);
+    CHECK(expect_event(t, TSVT_EVENT_IMAGE_FILE, p, sizeof p) == SIZE_MAX);
+    CHECK(tsvt_take_replies(t, r, sizeof r) == strlen("\x1b_Gi=1;EINVAL: unsupported medium\x1b\\"));
+    CHECK(tsvt_answer_image_file(t, (const uint8_t *)"abc", 3) == false);
+
+    CHECK(tsvt_set_capabilities(t, TSVT_CAN_READ_IMAGE_FILES));
+    CHECK(tsvt_write(t, (const uint8_t *)command, n) == n - 1);
+    /* More output waits until the event was read, which needs enough room. */
+    uint32_t kind = TSVT_EVENT_NONE;
+    CHECK(tsvt_write(t, (const uint8_t *)"\\x", 2) == 0);
+    CHECK(tsvt_next_event(t, &kind, p, 26) == 27 && kind == TSVT_EVENT_IMAGE_FILE);
+    CHECK(tsvt_write(t, (const uint8_t *)"\\x", 2) == 0);
+    CHECK(expect_event(t, TSVT_EVENT_IMAGE_FILE, p, sizeof p) == 27);
+    CHECK(p[0] == TSVT_IMAGE_IN_TEMPORARY_FILE && get_u64(p + 1) == 5 && get_u64(p + 9) == 3);
+    CHECK(get_u32(p + 17) == 6 && memcmp(p + 21, "/tmp/a", 6) == 0);
+    CHECK(tsvt_answer_image_file(t, NULL, 3) == false);
+    CHECK(tsvt_answer_image_file(t, (const uint8_t *)"abc", 3));
+    CHECK(tsvt_take_replies(t, r, sizeof r) == strlen("\x1b_Gi=1;OK\x1b\\"));
+    CHECK(tsvt_image_pixels(t, 1, r, sizeof r) == 3 && memcmp(r, "abc", 3) == 0);
+    CHECK(tsvt_answer_image_file(t, NULL, 0) == false && tsvt_answer_image_file(0, NULL, 0) == false);
+
+    /* A null pointer refuses, and so does more output without an answer. */
+    for (int ignore = 0; ignore < 2; ignore++) {
+        feed(t, "\\");
+        command[13] = ignore ? 's' : 'f';
+        CHECK(tsvt_write(t, (const uint8_t *)command, n) == n - 1);
+        CHECK(expect_event(t, TSVT_EVENT_IMAGE_FILE, p, sizeof p) != SIZE_MAX);
+        CHECK(p[0] == (ignore ? TSVT_IMAGE_IN_SHARED_MEMORY : TSVT_IMAGE_IN_FILE));
+        if (ignore) feed(t, "\\x");
+        else CHECK(tsvt_answer_image_file(t, NULL, 0));
+        CHECK(tsvt_take_replies(t, r, sizeof r) == strlen("\x1b_Gi=1;EINVAL: unsupported medium\x1b\\"));
+    }
+    /* An empty file is not a refusal. */
+    feed(t, "\\");
+    CHECK(tsvt_write(t, (const uint8_t *)command, n) == n - 1);
+    CHECK(expect_event(t, TSVT_EVENT_IMAGE_FILE, p, sizeof p) != SIZE_MAX);
+    CHECK(tsvt_answer_image_file(t, (const uint8_t *)"", 0));
+    CHECK(tsvt_take_replies(t, r, sizeof r) == strlen("\x1b_Gi=1;EINVAL: invalid data\x1b\\"));
+    CHECK(tsvt_free(t));
+}
+
 static void test_images(void)
 {
     tsvt_config c;
@@ -1256,7 +1311,7 @@ static void test_drag_and_drop(void)
     CHECK(expect_event(t, TSVT_EVENT_DRAG_AND_DROP, p, sizeof p) == SIZE_MAX);
     CHECK(tsvt_take_replies(t, r, sizeof r) == 0);
     CHECK(tsvt_drag_move(t, &drag, (const uint8_t *)"text/plain", 10) == false);
-    CHECK(tsvt_set_capabilities(t, 16) == false);
+    CHECK(tsvt_set_capabilities(t, 32) == false);
     CHECK(tsvt_set_capabilities(t, TSVT_CAN_DRAG_AND_DROP));
 
     feed(t, "\x1b]72;t=a:i=3;text/plain\x1b\\");
@@ -1863,6 +1918,7 @@ int main(void)
     test_gesture();
     test_search();
     test_images_without_graphics();
+    test_image_files();
     test_images();
     test_snapshot();
     test_snapshot_with_images();

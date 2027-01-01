@@ -178,7 +178,7 @@ bool tsvt_set_visible(tsvt_terminal terminal, bool visible)
 bool tsvt_set_capabilities(tsvt_terminal terminal, uint32_t capabilities)
 {
     if (capabilities & ~(uint32_t)(TSVT_CAN_READ_CLIPBOARD | TSVT_CAN_WRITE_CLIPBOARD | TSVT_CAN_PROGRAM_STATUS |
-                                   TSVT_CAN_DRAG_AND_DROP))
+                                   TSVT_CAN_DRAG_AND_DROP | TSVT_CAN_READ_IMAGE_FILES))
         return false;
     return tsvtb_set_capabilities(terminal, capabilities);
 }
@@ -903,6 +903,12 @@ bool tsvt_images_tick(tsvt_terminal terminal, uint64_t now_ms, uint64_t *next_ms
     bool changed = tsvtb_tick_images(terminal, now_ms, &next, 1);
     if (next_ms) *next_ms = next;
     return changed;
+}
+
+bool tsvt_answer_image_file(tsvt_terminal terminal, const uint8_t *data, size_t length)
+{
+    if (!data && length != 0) return false;
+    return tsvtb_answer_image_file(terminal, data, length, data == NULL);
 }
 
 /* --- Clipboard, and drag and drop --- */

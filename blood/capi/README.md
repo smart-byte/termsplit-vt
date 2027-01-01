@@ -206,7 +206,9 @@ the size of a cell with `tsvt_set_cell_size`: the size of an image on the screen
 `tsvt_images` lists what to draw, each with its place, its size and the part of the image to show.
 Images that a program shows through Unicode placeholder cells come from `tsvt_placeholder_images`, row by
 row, in the same form. Animations move on when the embedder calls `tsvt_images_tick` at the time it asks
-for in `next_ms`.
+for in `next_ms`. A program on the same machine can also leave an image in a file or in shared memory. With
+`TSVT_CAN_READ_IMAGE_FILES` that comes as `TSVT_EVENT_IMAGE_FILE`, and `tsvt_answer_image_file` takes the
+bytes; the library opens no files, and the header says what to check before you do.
 
 **Clipboard and drag and drop.** A text that a program puts on the clipboard with OSC 52 always comes as
 `TSVT_EVENT_CLIPBOARD_TEXT`, and the embedder decides whether it gets there. Programs can read the

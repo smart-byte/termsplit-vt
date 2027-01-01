@@ -25,11 +25,11 @@ drain what it reports, and read the rows that it changed. The first program of t
 
 `write` takes the bytes of one read and returns how many of them it used. It stops early when the event queue
 or the reply buffer is full, after an event with more than 64 KiB of clipboard data, after a request for
-another size (`ResizeRequest`), and after about 10 ms of slow sequences. The caller keeps the rest, drains the
-events and the replies, and writes again.
-Drain both even when you have no use for one of them: while either is full, `write` uses no more input. After a
-size request, call `Terminal.resize` before you write the rest, because the rest is often laid out for the new
-size. The loop of `examples/streaming.blood` drains and writes again:
+another size (`ResizeRequest`) or an image in a file (`ImageFile`), and after about 10 ms of slow sequences.
+The caller keeps the rest, drains the events and the replies, and writes again. Drain both even when you have
+no use for one of them: while either is full, `write` uses no more input. After a size request, call
+`Terminal.resize` before you write the rest, because the rest is often laid out for the new size. The loop of
+`examples/streaming.blood` drains and writes again:
 
 ```blood
 fn feed(mut t: tsvt.Terminal, bytes: [u8]) {
@@ -122,6 +122,7 @@ back to the program in the order they were made.
 | `ClipboardText` | OSC 52: a text for the clipboard. It always comes; the embedder decides whether it gets there. |
 | `ClipboardQuery`, `ClipboardWrite`, `ClipboardRead` | OSC 52 and OSC 5522. They come only after the embedder has set `t.host.clipboard_read` or `t.host.clipboard_write`; `t.host.clipboard_query` is enough for `ClipboardQuery`. The answers go through `answer_clipboard`, `finish_clipboard_write` and `finish_clipboard_read`. |
 | `DragAndDrop` | The Kitty drag and drop protocol. A program gets an answer only after the embedder has set `t.host.drag_and_drop`. |
+| `ImageFile` | The program left an image in a file or in shared memory. It comes only after the embedder has set `t.host.image_files`. Give the bytes to `answer_image_file` before you write the rest of the output; the engine opens no files. |
 | `Program`, `Resume`, `ColorChanged`, `ResizeRequest` | The program status and resume protocols, color changes, and size requests |
 | `Prompt` | OSC 133 shell marks, with the row of the mark, and for the end of a command its exit code. `t.cursor_at_prompt()` tells whether the shell waits for a command, and `t.prompt_click()` how it wants to hear of a click there. |
 | `Reset` | RIS. It also ends the progress and the program status that the program reported. |
@@ -129,7 +130,7 @@ back to the program in the order they were made.
 `Config.events: false` switches the queue off. The queue holds 1024 events and the reply buffer 1 MiB; at
 either limit `write` stops early, as described above, and also after an event with more than 64 KiB of
 clipboard data. With the queue off, `write` does not stop for size requests, and the size requests are not
-reported.
+reported. Images in files are then refused.
 
 The example `examples/pty_shell.blood` starts `/bin/sh` on a pseudo-terminal. The shell runs one short
 script that prints escape sequences; the example is not an interactive shell session. The loop below
@@ -348,10 +349,11 @@ pub fn images_report() -> str {
 `snapshot` writes both screens, the scrollback, the modes, the styles and hyperlinks, and a sequence that is
 still incomplete, and with `images` the Kitty graphics as plain pixels; `images_bytes` tells how much they
 add. Left out are extra cursors, registered glyphs, a clipboard write that is still arriving (OSC 5522), the
-permissions that the user gave for such writes and reads, and the registration of a program for drops (OSC
-72). `restore` takes the size and the state from the bytes and keeps the `Config`, the `Host` and the default
-colors of the terminal that restores; it returns an error for bytes it cannot read and for a screen of more
-than 4,194,304 cells. Apart from what is left out, a restored terminal goes on exactly like the original:
+permissions that the user gave for such writes and reads, the registration of a program for drops (OSC 72)
+and an image in a file that waits for its answer. `restore` takes the size and the state from the bytes and
+keeps the `Config`, the `Host` and the default colors of the terminal that restores; it returns an error for
+bytes it cannot read and for a screen of more than 4,194,304 cells. Apart from what is left out, a restored
+terminal goes on exactly like the original:
 
 ```blood
 pub fn snapshot_report() -> str {
@@ -412,6 +414,7 @@ Every input is bounded. The limits are these:
 | Kitty image placements per screen | 4096 |
 | Kitty images per screen | 4096; a new image past that removes older ones |
 | Kitty command payload | 65 MiB after encoding |
+| Name of a file or of shared memory with an image | 4096 bytes; a longer one is refused |
 | Kitty decoded image | 400 MiB; at most 10,000 pixels per side |
 | Kitty animation frames per screen | 65,536, summed over all images of the screen |
 | Glyph protocol request | 1 MiB; 65,536 bytes of decoded payload |

@@ -315,12 +315,17 @@ priv fn clip_text() -> std.bytes.Bytes {
 }
 
 /// The embedder answers clipboard requests in one of five ways chosen by `pick`: refusals of
-/// several kinds, or a reply with no content. A size request is recorded in `asks`.
+/// several kinds, or a reply with no content. It refuses a file, gives an empty one, leaves the request
+/// open, or gives the bytes. A size request is recorded in `asks`.
 priv fn answer(mut t: tsvt.Terminal, move ev: tsvt.Event, pick: u64, mut asks: Vec<u64>) {
     match move ev {
         .ResizeRequest { cols, rows } => {
             asks.push(cols)
             asks.push(rows)
+        },
+        .ImageFile(file) => {
+            let data = Vec.filled<u8>(std.num.min(file.size, 4096), 0x7Fu8)
+            if pick != 2 { let _ = t.answer_image_file(if pick == 0 { .None } else if pick == 1 { .Some(b"") } else { .Some(data.view_of()) }) }
         },
         .ClipboardRead(read) => {
             let result = if pick == 0 { tsvt.ClipboardReadResult.Unsupported }
@@ -341,6 +346,10 @@ priv fn answer(mut t: tsvt.Terminal, move ev: tsvt.Event, pick: u64, mut asks: V
         _ => {}
     }
 }
+
+/// An image file is asked for at the ESC of `ESC \`, or at an 8-bit ST. A write that ends there cannot
+/// stop early, and the answer changes the state, so every feed answers before the next step.
+priv fn ends_command(bytes: [u8]) -> bool { bytes.len() > 0 && (bytes[bytes.len() - 1] == 0x1b || bytes[bytes.len() - 1] == 0x9c) }
 
 /// Writes `bytes`. With `split`, each call gets a random piece and the queues are drained after
 /// every call; otherwise the queues are drained only when a call stops early. With `answer_sizes`
@@ -366,11 +375,11 @@ priv fn feed(mut t: tsvt.Terminal, bytes: [u8], mut r: Rng, split: bool, mut out
             if used == 0 && events == 0 && out.len() == before { return failure("write_stalled", "no progress with nothing to drain at byte $at") }
         }
     }
-    if split {
+    if split || ends_command(bytes) {
         let asked = asks.len()
-        let events = drain(mut t, mut out, pick, mut asks)
+        let p = take_queue(mut t, 2, pick, mut out, mut asks)
+        if p != "" { return p }
         if answer_sizes { apply_sizes(mut t, asks.view_of(), asked) }
-        if events > EVENT_QUEUE_CHECK { return failure("event_queue_limit", "$events events waiting") }
     }
     ""
 }
@@ -1299,11 +1308,17 @@ priv fn feed_held(mut t: tsvt.Terminal, bytes: [u8], hold: u64, pick: u64, mut o
             if p2 != "" { return p2 }
             again = t.write(bytes[at..bytes.len()])
         }
+        if again == 0 {
+            // Output after an unanswered request for a file refuses it, and the refusal is a reply to take.
+            let p3 = take_queue(mut t, 0, pick, mut out, mut asks)
+            if p3 != "" { return p3 }
+            again = t.write(bytes[at..bytes.len()])
+        }
         if again > bytes.len() - at { return failure("write_overreports", "write returned $again") }
         if again == 0 { return failure("stopped_stays_stopped", "no progress with the queues empty at byte $at") }
         at += again
     }
-    ""
+    if ends_command(bytes) { take_queue(mut t, 2, pick, mut out, mut asks) } else { "" }
 }
 
 /// Takes queue 0 (replies), 1 (events) or 2 (both) of `t` and checks how much was waiting.
@@ -1440,11 +1455,12 @@ pub fn run_plan(p: Plan, timed: bool) -> (str, u64, u64) {
     (msg, run.timed_ns, run.timed_bytes)
 }
 
-/// Gives the embedder's capabilities to a terminal: clipboard read and write, and the program
-/// status and resume reports. The engine ignores these sequences without them.
+/// Gives the embedder's capabilities to a terminal: clipboard read and write, images in files, and the
+/// program status and resume reports. The engine ignores these sequences without them.
 priv fn host_setup(mut t: tsvt.Terminal, host: Embedder) {
     t.host.clipboard_read = true
     t.host.clipboard_write = true
+    t.host.image_files = true
     t.host.program_status = true
     t.host.program_resume = true
     // The drag protocol is ignored without this; plans that do not use it keep the default.

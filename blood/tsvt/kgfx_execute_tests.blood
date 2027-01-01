@@ -1,5 +1,13 @@
 namespace tsvt
 
+/// Runs the command in `body`, which comes without its leading `G`.
+priv fn kgfx_execute(mut st: KgfxState, body: [u8], ctx: KgfxContext) -> KgfxOutcome {
+    match kgfx_parse_command(body) {
+        .Ok(cmd) => kgfx_run(mut st, move cmd, ctx)
+        .Err(_) => KgfxOutcome { reply: std.bytes.Bytes.new(), cursor: KgfxCursorMove {}, changed: false }
+    }
+}
+
 priv fn kgfx_test_is(got: [u8], want: str) -> bool {
     let w: Vec<u8> = std.bytes.of_str(want)
     if got.len() != w.len() {

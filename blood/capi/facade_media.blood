@@ -133,6 +133,21 @@ pub fn tsvtb_tick_images(handle: u64, now_ms: u64, mut out: [u64]) -> bool {
     }
 }
 
+/// Answers a request for an image in a file with `data`, or refuses it. False when none waits.
+@export("tsvtb_answer_image_file")
+pub fn tsvtb_answer_image_file(handle: u64, data: [u8], refuse: bool) -> bool {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let waited = s[0].t.answer_image_file(if refuse { .None } else { .Some(data) })
+            cterm_give(move lease, move b)
+            waited
+        }
+        .None => false
+    }
+}
+
 /// Answers an OSC 52 query: `clipboard` is the clipboard number, `end` 0 for BEL and 1 for ST. An
 /// empty `text` refuses.
 @export("tsvtb_answer_clipboard")

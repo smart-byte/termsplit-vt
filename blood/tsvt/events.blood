@@ -3,8 +3,9 @@
 /// Both are bounded. Once either is full, `Terminal.write` stops early and says how much input it
 /// used, so a program that floods the terminal waits for the embedder instead of growing the queue.
 /// An embedder that has no use for one of them has to take it all the same. `write` also stops after
-/// an event with a large payload, so that no two of them wait, and after a request for another size,
-/// because what follows is often laid out for that size.
+/// an event with a large payload, so that no two of them wait, after a request for another size,
+/// because what follows is often laid out for that size, and after an image in a file, which needs an
+/// answer.
 namespace tsvt
 
 priv const EVENT_LIMIT: u64 = 1024
@@ -38,9 +39,37 @@ pub enum Event {
     /// The program asks for another size; zero leaves a dimension alone. The terminal keeps its size
     /// until `Terminal.resize`. To follow the request, resize before you write the rest of the output.
     ResizeRequest { cols: u64, rows: u64 }
+    /// An image that the program left in a file. Only with `Host.image_files`. Answer with
+    /// `Terminal.answer_image_file` before you write the rest of the output.
+    ImageFile(ImageFile)
     Prompt(PromptEvent)
     /// RIS. Also ends the progress and the program status that the program reported.
     Reset
+}
+
+/// Where a program put the data of an image, on the machine that it runs on.
+///
+/// The program chooses the name, so a file that only you may read can be meant. Open regular files
+/// only, none below `/proc`, `/sys` or `/dev` except `/dev/shm` (look at the path with links and `..`
+/// resolved), and read no more than `Config.graphics_bytes`.
+pub struct ImageFile {
+    pub source: ImageFileSource
+    /// Path of the file, or name of the shared memory. 1 to 4,096 bytes, none of them zero.
+    pub name: std.bytes.Bytes
+    /// Where the data begins, and how many bytes it has; zero means all that follow.
+    pub offset: u64 = 0
+    pub size: u64 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub enum ImageFileSource {
+    File
+    /// The reader deletes the file. Do so only when its path, with links and `..` resolved, is in a
+    /// directory for temporary files and contains `tty-graphics-protocol`, or a program could have any
+    /// file deleted.
+    TemporaryFile
+    /// A POSIX shared memory object, which the reader unlinks.
+    SharedMemory
 }
 
 /// A shell integration mark (OSC 133), at the cursor row.
@@ -75,12 +104,15 @@ priv fn event_push(mut t: Terminal, move event: Event) {
 }
 
 /// Whether the terminal takes no input before the embedder takes events.
-priv fn events_hold(t: Terminal) -> bool { t.holding != 0 || t.events.len() >= EVENT_LIMIT }
+priv fn events_hold(t: Terminal) -> bool {
+    t.holding != 0 || t.events.len() >= EVENT_LIMIT || (t.extras.len() != 0 && t.extras[0].image_request is .Some(_))
+}
 
 /// Whether the terminal takes no input before the embedder takes `event`.
 priv fn event_holds(event: Event) -> bool {
     match event {
         .ResizeRequest { .. } => true
+        .ImageFile(_) => true
         .ClipboardText { text, .. } => text.len() > EVENT_BYTES
         .ClipboardWrite(write) => {
             let bytes: u64 = 0

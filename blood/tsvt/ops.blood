@@ -203,6 +203,7 @@ priv fn reverse_index(mut t: Terminal) {
 }
 
 /// Scrolls the margins up by one row, keeping the cursor.
+@inline(always)
 @overflow(wrap)
 priv fn scroll_up_one(mut t: Terminal) {
     if has_side_margins(t) {

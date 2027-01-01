@@ -220,12 +220,25 @@ priv fn gen_known_dcs(mut r: Rng, mut b: std.bytes.Bytes) {
     b.push_str("\x1b\\")
 }
 
-/// A graphics command of the animation, composition, delete and query kinds.
+/// A graphics command of the animation, composition, delete and query kinds, or one with its data in a file.
 priv fn gen_anim_apc(mut r: Rng, mut b: std.bytes.Bytes) {
     put_esc(mut b)
     b.push_str("_G")
-    let k = r.below(6)
-    if k == 0 {
+    let k = r.below(7)
+    if k == 6 {
+        b.push_str("a=")
+        b.push_byte("tTTqf".byte(r.below(5)))
+        b.push_str(",t=")
+        b.push_byte("fts".byte(r.below(3)))
+        b.push_str(",s=1,v=1,f=")
+        b.push_str(if r.chance(50) { "24,S=3" } else { "32,S=4" })
+        b.push_str(",q=")
+        put_num(mut b, r.below(3))
+        b.push_str(",i=")
+        put_num(mut b, r.below(5))
+        gen_placement(mut r, mut b)
+        b.push_str(";L2E=")
+    } else if k == 0 {
         b.push_str("a=a,i=1,s=")
         put_num(mut b, 1 + r.below(3))
         b.push_str(",z=")

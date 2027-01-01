@@ -28,8 +28,8 @@ README](../packages/terminal/README.md#what-programs-can-use) has the details.
 
 ## Limits
 
-- Images arrive through the Kitty protocol only: no Sixel, no iTerm2 images. Transfers from files and shared memory
-  are refused, because the engine opens no files.
+- Images arrive through the Kitty protocol only: no Sixel, no iTerm2 images. The engine opens no files: it asks the
+  application for images in files and shared memory. The npm package refuses them.
 - The checksum report of a rectangle (DECRQCRA) is not answered, because it would let a program read the
   screen.
 - Scrollback is bounded by rows (`scrollback_rows`, 10,000 by default) and, when you set it, by bytes

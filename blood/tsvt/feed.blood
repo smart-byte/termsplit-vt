@@ -53,12 +53,14 @@ priv struct Parser {
 /// including inside a sequence or a character.
 ///
 /// The result is less than `input.len()` when events or replies piled up, after a request for another
-/// size, and after sequences that took long: take the events and the replies, and call again with the
-/// rest. Zero means that the terminal takes nothing before the events and the replies are taken.
+/// size or for an image in a file, and after sequences that took long: take the events and the replies, and
+/// call again with the rest. Zero means that the terminal takes nothing before the events and the replies
+/// are taken.
 pub fn Terminal.write(mut t: Terminal, input: [u8]) -> u64 {
     let at: u64 = 0
     // A resize counts work, too.
     work_forget(mut t)
+    if t.blocked && input.len() != 0 { image_file_ignored(mut t) }
     while at < input.len() && !t.blocked {
         at = if t.parser.state == STATE_GROUND {
             if at + SPAN_BYTES <= input.len() { write_ground(mut t, input, 0, at) } else { write_padded(mut t, input[at..input.len()], at) }

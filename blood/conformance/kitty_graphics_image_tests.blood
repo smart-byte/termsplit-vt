@@ -186,7 +186,8 @@ test "kitty/graphics_image: limits: file medium blocked by limits" {
 
 test "kitty/graphics_image: limits: file medium allowed by limits" {
     let t = images2_terminal(320_000_000)
-    assert images2_refused(mut t, "i=31,t=f,f=24,s=20,v=15;aW1hZ2UuZGF0YQ==")
+    t.host.image_files = true
+    assert images2_from_file(mut t, "i=31,t=f,f=24,s=20,v=15;aW1hZ2UuZGF0YQ==")
 }
 
 test "kitty/graphics_image: limits: temporary file medium blocked by limits" {
@@ -196,5 +197,6 @@ test "kitty/graphics_image: limits: temporary file medium blocked by limits" {
 
 test "kitty/graphics_image: limits: temporary file medium allowed by limits" {
     let t = images2_terminal(320_000_000)
-    assert images2_refused(mut t, "i=31,t=t,f=24,s=20,v=15;dHR5LWdyYXBoaWNzLXByb3RvY29sLWltYWdlLmRhdGE=")
+    t.host.image_files = true
+    assert images2_from_file(mut t, "i=31,t=t,f=24,s=20,v=15;dHR5LWdyYXBoaWNzLXByb3RvY29sLWltYWdlLmRhdGE=")
 }

@@ -143,6 +143,8 @@ pub struct Host {
     /// Takes `Event.ClipboardQuery` (OSC 52) also without `clipboard_read`, which offers OSC 5522 too.
     pub clipboard_query: bool = false
     pub clipboard_write: bool = false
+    /// Takes `Event.ImageFile`: images that programs leave in files or shared memory.
+    pub image_files: bool = false
     pub program_status: bool = false
     pub program_resume: bool = false
     /// OSC 72: the embedder passes drags to `Terminal.drag_move`, `drag_leave` and `drag_drop`.
@@ -402,6 +404,8 @@ priv fn clusters_collect(mut s: Screen) {
 pub fn Terminal.reset(mut t: Terminal) {
     t.parser = Parser { capture: std.bytes.Bytes.new() }
     terminal_reset(mut t)
+    t.blocked = events_hold(t)
+    replies_check(mut t)
 }
 
 /// RIS. Replaced default colors stay, the palette does not.
