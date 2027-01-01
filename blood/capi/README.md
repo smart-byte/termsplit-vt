@@ -165,7 +165,9 @@ functions take the real length of their input and keep copies of what they need 
 must not overlap an input; such a call gets the failure value of its function.
 
 **Write size.** `tsvt_write` takes any length and returns how many bytes it used. Pass the input in the
-pieces you read it in; an unused rest is passed again.
+pieces you read it in; an unused rest is passed again. After about 10 ms of sequences that are slow for their
+length, `tsvt_write` uses fewer bytes than it was given, so that you can do other work before you pass the rest.
+Nothing has to wait in the queues then.
 
 **Events.** `tsvt_next_event` takes the oldest event: its kind goes to `*kind` and its payload to the
 buffer. The payload layouts are in the comment of `enum tsvt_event_kind`. A payload that does not fit

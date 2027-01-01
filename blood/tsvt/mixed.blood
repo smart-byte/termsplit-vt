@@ -54,7 +54,7 @@ priv fn print_mixed(mut t: Terminal, input: [u8], from: u64) -> u64 {
             print_wrap(mut t)
         }
         if !clusters_have_room(mut t.screen, CLUSTER_WINDOW) { return at }
-        if !print_mixed_row(mut t, input, mut at) { return at }
+        if !print_mixed_row(mut t, input, mut at) || t.blocked { return at }
     }
     at
 }

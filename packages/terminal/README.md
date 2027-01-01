@@ -349,7 +349,9 @@ beside the scrollbar's 16 pixels. Beyond these limits `open()` throws.
 `write()` accepts input of any length, and it splits large input internally.
 It is synchronous: the call returns after the engine has parsed the input, so a
 large write blocks the page for that time. Feed large output in pieces, for
-example one WebSocket message at a time.
+example one WebSocket message at a time. A few KiB that copy the whole screen or
+a large image again and again can take seconds. If you show output that you do
+not trust, run the engine in a worker.
 
 Cell metrics are measured when a terminal opens. A web font that loads later
 does not change them by itself, so measure the cells again when it has loaded,

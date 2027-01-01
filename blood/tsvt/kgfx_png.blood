@@ -137,8 +137,8 @@ priv fn kgfx_png_paeth(a: u64, b: u64, c: u64) -> u64 {
 /// IDAT run are read only as far as their 8-byte header, but the run must be followed by at least
 /// one more header. Trailing inflated bytes and the zlib Adler-32 are not examined. An image whose
 /// pixels need more than `limit` bytes is refused before anything but its size was looked at, and one whose
-/// rows, which can have twice as many bits, unpack to more before that is done.
-priv fn kgfx_png_decode(src: [u8], limit: u64 = KGFX_IMAGE_MAX_BYTES) -> Result<KgfxPng, KgfxPngError> {
+/// rows, which can have twice as many bits, unpack to more before that is done. `work` counts the pixels.
+priv fn kgfx_png_decode(src: [u8], limit: u64, mut work: u64) -> Result<KgfxPng, KgfxPngError> {
     // The signature, then length and type of the chunk IHDR.
     if src.len() < 24 || src[0..16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR" {
         return .Err(KgfxPngError.Invalid)
@@ -267,6 +267,7 @@ priv fn kgfx_png_decode(src: [u8], limit: u64 = KGFX_IMAGE_MAX_BYTES) -> Result<
         return .Err(KgfxPngError.Invalid)
     }
     let raw: Vec<u8> = inflated
+    work += width * height * 4
     let rgba: Vec<u8> = Vec.with_capacity<u8>(width * height * 4u64)
     for i in 0..width * height * 4u64 {
         rgba.push(0u8)

@@ -24,8 +24,9 @@ drain what it reports, and read the rows that it changed. The first program of t
 ```
 
 `write` takes the bytes of one read and returns how many of them it used. It stops early when the event queue
-or the reply buffer is full, after an event with more than 64 KiB of clipboard data, and after a request for
-another size (`ResizeRequest`). The caller keeps the rest, drains the events and the replies, and writes again.
+or the reply buffer is full, after an event with more than 64 KiB of clipboard data, after a request for
+another size (`ResizeRequest`), and after about 10 ms of slow sequences. The caller keeps the rest, drains the
+events and the replies, and writes again.
 Drain both even when you have no use for one of them: while either is full, `write` uses no more input. After a
 size request, call `Terminal.resize` before you write the rest, because the rest is often laid out for the new
 size. The loop of `examples/streaming.blood` drains and writes again:
@@ -419,15 +420,18 @@ Every input is bounded. The limits are these:
 | Title stack | 10 entries |
 | Extra cursors | 4096 |
 | Characters in one cell | One and up to 64 that combine with it; more are dropped |
+| Styles and links that were chosen to collide in a hash table | 512 for a slot; text beyond that is plain, and a link counts as one without an id |
 | Hyperlinks (OSC 8) | At most as much memory as `scrollback_bytes`, but no more than 4 KiB for each of `scrollback_rows`, and always 1 MiB. Links that no cell uses are dropped to make room; when there is none, new text gets no link |
 
 A string (OSC, DCS or APC) that outgrows its limit is cut off: the rest of it is dropped up to its terminator.
 
-The time that one `write` takes grows with its size and with the size of the screen. The slowest sequence that
-we found is REP (`CSI n b`, repeat a character): up to 10 µs per byte at 80 by 24 and up to 45 µs per byte at
-200 by 60, on a MacBook Pro with an Apple M3 Max. Most others stay below 3 and 25 µs. One `write` of 64 KiB of hostile output
-can therefore take over a second on a large screen. A caller that must stay responsive writes the input in
-small pieces.
+Some sequences are short and change the whole screen or a large image, so a few KiB of them can keep the engine
+busy for seconds. `write` counts that work and stops after the sequence that brings it to about 10 ms on a fast
+processor. A sequence is never cut in two: one that copies a whole screen of the largest size takes longer, and so
+does one that unpacks an image of hundreds of megabytes. [`slow.c`](fuzz/interfaces/c/slow.c) repeats every form of
+a control sequence and many others, each in many states of the terminal, and looks for a `write` that takes longer
+than a given time. All of the input still takes its time: a caller that must stay responsive does its other
+work between two calls instead of writing the rest at once.
 
 ## Sizes and memory
 

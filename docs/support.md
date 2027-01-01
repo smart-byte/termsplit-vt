@@ -35,8 +35,8 @@ requests, notifications or drops; [its README](../packages/terminal/README.md#wh
   (`scrollback_bytes`).
 - Every queue and every allocation that a program can cause has a bound:
   [the table](../blood/README.md#limits-against-hostile-programs).
-- A hostile program can keep one `write` busy for a while on a very large screen. Write in small pieces when
-  the caller has to stay responsive.
+- A `write` stops after about 10 ms of slow sequences. All of the input still takes its time, so a caller that has to
+  stay responsive does its other work between two calls.
 - We ran the checks on macOS arm64 and Linux arm64, and on Linux x86-64 in an emulator. There is no Windows
   build yet.
 

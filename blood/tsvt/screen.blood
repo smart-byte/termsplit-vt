@@ -264,18 +264,20 @@ priv fn row_erase_unprotected(mut s: Screen, y: u64, from: u64, to: u64, blank: 
 
 /// Moves `count` headers from index `from` to index `to` of `Page.lines`, with their revisions.
 @inline(always)
-priv fn lines_move(mut s: Screen, to: u64, from: u64, count: u64) {
-    s.history.page.lines.copy_within(to, from, count)
-    if s.history.revisions.len() != 0 { s.history.revisions.copy_within(to, from, count) }
+priv fn lines_move(mut t: Terminal, to: u64, from: u64, count: u64) {
+    work_add(mut t, count / 4)
+    t.screen.history.page.lines.copy_within(to, from, count)
+    if t.screen.history.revisions.len() != 0 { t.screen.history.revisions.copy_within(to, from, count) }
 }
 
 /// Rotates the headers of rows `top..=bottom` so that the first `count` rows end up last.
 @overflow(wrap)
-priv fn lines_rotate_up(mut s: Screen, top: u64, bottom: u64, count: u64) {
-    let first = s.history.base + top
-    let end = s.history.base + bottom + 1
-    rotate_up(mut s.history.page.lines, first, end, count)
-    if s.history.revisions.len() != 0 { rotate_up(mut s.history.revisions, first, end, count) }
+priv fn lines_rotate_up(mut t: Terminal, top: u64, bottom: u64, count: u64) {
+    let first = t.screen.history.base + top
+    let end = t.screen.history.base + bottom + 1
+    work_add(mut t, end - first)
+    rotate_up(mut t.screen.history.page.lines, first, end, count)
+    if t.screen.history.revisions.len() != 0 { rotate_up(mut t.screen.history.revisions, first, end, count) }
 }
 
 @overflow(wrap)

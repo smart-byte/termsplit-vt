@@ -190,7 +190,7 @@ priv fn lines_scroll_off(mut t: Terminal, lines: [u64]) {
     let first = t.screen.history.base
     let at = first + t.bottom
     let under = t.rows - t.bottom - 1
-    if under != 0 { lines_move(mut t.screen, at + 1 + count, at + 1, under) }
+    if under != 0 { lines_move(mut t, at + 1 + count, at + 1, under) }
     t.screen.history.page.lines.copy_from_slice(at, lines, 0, count)
     t.screen.history.page.lines.set(at + count, ROW_FRESH)
     t.screen.history.base = first + count
@@ -218,7 +218,7 @@ priv fn lines_insert(mut t: Terminal, lines: [u64]) {
     let first = t.screen.history.base + t.top
     let last = t.screen.history.base + t.bottom
     for i in first..first + count { let _ = row_recycle(mut t.screen, t.screen.history.page.lines.get(i), 0) }
-    lines_move(mut t.screen, first, first + count, last - first - count)
+    lines_move(mut t, first, first + count, last - first - count)
     t.screen.history.page.lines.copy_from_slice(last - count, lines, 0, count)
     t.screen.history.page.lines.set(last, ROW_FRESH)
 }

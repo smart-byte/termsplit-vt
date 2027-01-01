@@ -825,8 +825,9 @@ tsvt_terminal tsvt_new(const tsvt_config *config);
 bool tsvt_free(tsvt_terminal terminal);
 
 /* Feeds program output to the terminal and returns how many bytes it used. It stops early when
- * its event queue or its reply buffer is full, and right after a request for another size
- * (TSVT_EVENT_RESIZE_REQUEST), so that you can resize before the text that is laid out for it.
+ * its event queue or its reply buffer is full, after about 10 ms of slow sequences, and right after
+ * a request for another size (TSVT_EVENT_RESIZE_REQUEST), so that you can resize before the text
+ * that is laid out for it.
  * Drain tsvt_next_event and tsvt_take_replies, then pass the rest. Returns SIZE_MAX for an invalid
  * handle and for a null `bytes` with a nonzero length. */
 size_t tsvt_write(tsvt_terminal terminal, const uint8_t *bytes, size_t length);

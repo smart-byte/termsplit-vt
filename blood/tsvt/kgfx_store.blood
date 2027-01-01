@@ -97,6 +97,8 @@ priv struct KgfxState {
     orphaned: Vec<KgfxKey>
     /// Advances on every change to the stored images or placements.
     revision: u64
+    /// What unpacking images and composing frames did since the terminal looked; see `work_add`.
+    work: u64
     pending: Option<KgfxPending>
 }
 
@@ -121,6 +123,7 @@ fn KgfxState.new(max_bytes: u64) -> KgfxState {
             placements: Vec.new<KgfxPlacement>(),
             orphaned: Vec.new<KgfxKey>(),
             revision: 0,
+            work: 0,
             pending: .None,
     }
 }

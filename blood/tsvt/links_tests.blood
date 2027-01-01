@@ -96,6 +96,30 @@ test "a link that is refused does not leave the pen with a style that is gone" {
     assert t.style(cell) == pen_style(t.screen.pen)
 }
 
+test "links that were chosen to share their slots do not make the table slow" {
+    let table = links_new(Config { cols: 10, rows: 2 })
+    let number: u64 = 0
+    let chosen: u64 = 0
+    while chosen < PROBES_MAX + 100 {
+        number += 1
+        let id: [u8; 4] = [33, 33, 33, 33]
+        for i in 0..4u64 { id[i] += ((number >> (i * 6)) & 63).to_u8() }
+        // No table of this test has more slots.
+        if link_hash(id, b"a") & 4095 != 0 { continue }
+        chosen += 1
+        let uri = std.bytes.Bytes.new()
+        uri.push_byte('a')
+        let first = link_intern(mut table, id, move uri)
+        let again = std.bytes.Bytes.new()
+        again.push_byte('a')
+        assert (link_intern(mut table, id, move again) == first) == (chosen <= PROBES_MAX)
+    }
+    links_rehash(mut table)
+    let taken: u64 = 0
+    for slot in std.buf.view_of(table.slots) { taken += if slot == 0 { 0 } else { 1 } }
+    assert taken == PROBES_MAX && table.slots.len() == 4096
+}
+
 test "a number that no link has any more gives none" {
     let t = test_terminal(4, 1, "")
     for _ in 0..1025u64 { test_feed(mut t, "\x1b]8;;u\x1b\\") }

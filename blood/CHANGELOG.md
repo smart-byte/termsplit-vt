@@ -11,6 +11,10 @@ All notable changes to TermSplit VT for Blood are documented in this file. The e
 - The engine is built with Blood 0.0.28.
 - The C library and the browser module are built with `--lto full`. The default splits a program into pieces
   that are optimized apart, which costs speed.
+- `Terminal.write` and `tsvt_write` also stop early after about 10 ms of sequences that are slow for their
+  length, such as copies of the whole screen or of large images. Before, 64 KiB of them could take over 20
+  seconds. Callers that pass the unused rest again, as they had to before, need no change.
+- Colors and links that were chosen to collide in a hash table no longer make every further one slow.
 
 ## [0.1.0] - 2026-12-31
 

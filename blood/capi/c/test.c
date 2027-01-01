@@ -228,6 +228,31 @@ static void test_write_and_rows(void)
 
 /* --- Events and replies --- */
 
+/* A write that stops for its work takes the rest in the next calls, with nothing to drain in between. */
+static void test_write_stops_for_work(void)
+{
+    enum { COUNT = 4000, LENGTH = COUNT * 3 };
+    static uint8_t input[LENGTH];
+    for (size_t i = 0; i < LENGTH; i += 3) memcpy(input + i, "\x1b#8", 3);
+    tsvt_config config;
+    tsvt_config_init(&config);
+    config.cols = 300;
+    config.rows = 100;
+    config.events = false;
+    tsvt_terminal t = tsvt_new(&config);
+    size_t at = 0, calls = 0;
+    while (at < LENGTH && calls < LENGTH) {
+        size_t used = tsvt_write(t, input + at, LENGTH - at);
+        CHECK(used != 0 && used <= LENGTH - at && used % 3 == 0);
+        if (used == 0 || used > LENGTH - at) break;
+        at += used;
+        calls++;
+    }
+    CHECK(at == LENGTH);
+    CHECK(calls > 2 && calls < COUNT / 10);
+    tsvt_free(t);
+}
+
 static void test_events(void)
 {
     tsvt_terminal t = make(20, 4);
@@ -1775,6 +1800,7 @@ int main(void)
     test_version_and_config();
     test_handles();
     test_write_and_rows();
+    test_write_stops_for_work();
     test_events();
     test_replies();
     test_clipboard();

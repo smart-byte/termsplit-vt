@@ -34,6 +34,9 @@ priv fn area_param(t: Terminal, count: u64, first: u64, stream: bool) -> Option<
     })
 }
 
+@overflow(wrap)
+priv fn area_cells(a: Area) -> u64 { (a.bottom - a.top + 1) * (a.right - a.left + 1) }
+
 /// The screen, or the margins in origin mode.
 priv fn area_whole(t: Terminal) -> Area {
     if t.modes & MODE_ORIGIN != 0 { return Area { top: t.top, left: t.left, bottom: t.bottom, right: t.right } }
@@ -49,20 +52,31 @@ priv fn area_command(mut t: Terminal, final: u8, count: u64) {
         'x' => {
             let fill = param_at(t, count, 0)
             if (fill >= 32 && fill <= 126) || (fill >= 160 && fill <= 255) {
-                if area_param(t, count, 1, false) is .Some(area) { area_fill(mut t, area, fill.to_u32()) }
+                if area_param(t, count, 1, false) is .Some(area) {
+                    // Printing stops once the work is counted.
+                    area_fill(mut t, area, fill.to_u32())
+                    work_add(mut t, area_cells(area) * (if fill < 128 && t.print_flags & ~PRINT_PEN == 0 { 1 } else { 16 }))
+                }
             }
         }
-        'z' | '{' => if area_param(t, count, 0, false) is .Some(area) { area_erase(mut t, area, final == '{') }
+        'z' | '{' => if area_param(t, count, 0, false) is .Some(area) {
+            work_add(mut t, area_cells(area))
+            area_erase(mut t, area, final == '{')
+        }
         'v' => {
             if param_at(t, count, 4) > 1 || param_at(t, count, 7) > 1 { return }
             if area_param(t, count, 0, false) is .Some(area) {
+                work_add(mut t, area_cells(area) * 80)
                 let whole = area_whole(t)
                 let row = whole.top + std.num.max(param_at(t, count, 5), 1) - 1
                 let col = whole.left + std.num.max(param_at(t, count, 6), 1) - 1
                 if row <= whole.bottom && col <= whole.right { area_copy(mut t, area, row, col, whole) }
             }
         }
-        'r' | 't' => if area_param(t, count, 0, !t.rectangle_extent) is .Some(area) { area_restyle(mut t, area, count, final == 't') }
+        'r' | 't' => if area_param(t, count, 0, !t.rectangle_extent) is .Some(area) {
+            work_add(mut t, (area.bottom - area.top + 1) * t.cols * 24)
+            area_restyle(mut t, area, count, final == 't')
+        }
         _ => {}
     }
 }
@@ -162,6 +176,7 @@ priv fn area_restyle(mut t: Terminal, area: Area, count: u64, reverse: bool) {
     // Neighbours mostly have the same style: the last one that was changed, and what became of it.
     let old = ~0u64
     let new: u64 = 0
+    let styles: u64 = 0
     for y in area.top..area.bottom + 1 {
         let first = if t.rectangle_extent || y == area.top { area.left } else { 0 }
         let last = if t.rectangle_extent || y == area.bottom { area.right } else { t.cols - 1 }
@@ -172,6 +187,7 @@ priv fn area_restyle(mut t: Terminal, area: Area, count: u64, reverse: bool) {
             if blank && !t.rectangle_extent { continue }
             let word = new
             if cell >> 32 != old || cell & TAG_BG_PALETTE != 0 {
+                styles += 1
                 let style = t.styles.resolve((cell >> 32).to_u32())
                 let attrs = attrs_change(style.attrs, t.parser.params[std.num.min(4, count)..count], reverse)
                 if attrs == style.attrs { continue }
@@ -196,6 +212,7 @@ priv fn area_restyle(mut t: Terminal, area: Area, count: u64, reverse: bool) {
             line_set(mut t.screen, y, row_reach(line, x + 1) | ROW_DIRTY)
         }
     }
+    work_add(mut t, styles * (100 + count * 4))
     t.screen.pending_wrap = false
 }
 

@@ -1551,6 +1551,17 @@
       "transformation": "Tests of behavior that several files implement together."
     },
     {
+      "id": "blood-tsvt-tests-work",
+      "destination_path": "blood/tsvt/work_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/feed.blood",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
       "id": "blood-capi-facade-blood",
       "destination_path": "blood/capi/facade.blood",
       "origin": "original",

@@ -92,6 +92,7 @@ priv fn cursor_left_wrapping(mut t: Terminal, count: u64) {
         }
         t.screen.x = t.right
         rest -= 1
+        work_add(mut t, 2)
     }
 }
 
@@ -211,6 +212,7 @@ priv fn scroll_up_one(mut t: Terminal) {
     let blank = pen_blank(t)
     if t.top != 0 {
         if has_graphics(t) { graphics_scroll(mut t, -1, 0) }
+        if blank != 0 { work_fill(mut t, 1) }
         lines_scroll(mut t, t.top, t.bottom, blank)
         scroll_ends_lines(mut t, 1)
         return
@@ -248,12 +250,13 @@ priv fn screen_advance(mut t: Terminal, bottom: u64, blank: u64) {
     if t.screen.history.base + t.rows == t.screen.history.page.lines.len() { screen_make_room(mut t, 1) }
     let first = t.screen.history.base
     let at = first + bottom + 1
-    if at != first + t.rows { lines_move(mut t.screen, at + 1, at, first + t.rows - at) }
+    if at != first + t.rows { lines_move(mut t, at + 1, at, first + t.rows - at) }
     t.screen.history.page.lines.set(at, ROW_FRESH)
     t.screen.history.base = first + 1
     t.screen.scrolled += 1
     if t.screen.history.page.lines.get(first) & ROW_TEXT == 0 { row_leave(mut t, first) }
     if blank != 0 {
+        work_fill(mut t, 1)
         let line = row_blank(mut t.screen, blank)
         t.screen.history.page.lines.set(at, line)
     }
@@ -284,7 +287,7 @@ priv fn lines_scroll(mut t: Terminal, top: u64, bottom: u64, blank: u64) {
     let first = t.screen.history.base + top
     let last = t.screen.history.base + bottom
     let line = t.screen.history.page.lines.get(first)
-    lines_move(mut t.screen, first, first + 1, last - first)
+    lines_move(mut t, first, first + 1, last - first)
     let fresh = row_recycle(mut t.screen, line, blank)
     t.screen.history.page.lines.set(last, fresh)
 }
@@ -301,6 +304,7 @@ priv fn scroll_up(mut t: Terminal, count: u64) {
         let rows = std.num.min(count, height)
         if t.bottom + 1 != t.rows && has_graphics(t) { graphics_scroll(mut t, -(rows.to_i64()), rows) }
         let blank = pen_blank(t)
+        work_rows(mut t, rows)
         for _ in 0..rows { screen_advance(mut t, t.bottom, blank) }
         if t.bottom + 1 != t.rows { scroll_ends_lines(mut t, rows) }
         return
@@ -342,6 +346,7 @@ priv fn insert_lines(mut t: Terminal, count: u64) {
     t.screen.x = t.left
     t.screen.pending_wrap = false
     if has_side_margins(t) {
+        work_add(mut t, height * (64 + (t.right - t.left) / 2))
         for i in y..t.bottom + 1 { row_prepare_partial_move(mut t, i) }
         let row = t.bottom
         for _ in 0..height - n {
@@ -351,7 +356,8 @@ priv fn insert_lines(mut t: Terminal, count: u64) {
         for i in y..y + n { row_erase(mut t.screen, i, t.left, t.right + 1, blank) }
         return
     }
-    lines_rotate_up(mut t.screen, y, t.bottom, height - n)
+    if blank != 0 { work_fill(mut t, n) }
+    lines_rotate_up(mut t, y, t.bottom, height - n)
     for i in y..y + n { row_clear(mut t, i, blank) }
     wrap_end_above(mut t, y)
     if n < height { line_unmark(mut t.screen, y + n, ROW_CONTINUED) }
@@ -369,18 +375,33 @@ priv fn delete_lines(mut t: Terminal, count: u64) {
     t.screen.x = t.left
     t.screen.pending_wrap = false
     if has_side_margins(t) {
+        work_add(mut t, height * (64 + (t.right - t.left) / 2))
         for i in y..t.bottom + 1 { row_prepare_partial_move(mut t, i) }
         for i in y..t.bottom + 1 - n { row_move_partial(mut t, i + n, i) }
         for i in t.bottom + 1 - n..t.bottom + 1 { row_erase(mut t.screen, i, t.left, t.right + 1, blank) }
         return
     }
-    lines_rotate_up(mut t.screen, y, t.bottom, n)
+    if blank != 0 { work_fill(mut t, n) }
+    lines_rotate_up(mut t, y, t.bottom, n)
     for i in t.bottom + 1 - n..t.bottom + 1 { row_clear(mut t, i, blank) }
     wrap_end_above(mut t, y)
     line_unmark(mut t.screen, y, ROW_CONTINUED)
     if n < height { row_wrap_clear(mut t.screen, t.cols, t.bottom - n) }
     if t.bottom + 1 < t.rows { line_unmark(mut t.screen, t.bottom + 1, ROW_CONTINUED) }
 }
+
+/// Counts the work of scrolling the whole screen by `rows` rows, one after the other. When a page is full, the
+/// headers of all rows move to the next one.
+@overflow(wrap)
+priv fn work_rows(mut t: Terminal, rows: u64) { work_add(mut t, rows * (8 + t.rows / 256)) }
+
+/// Counts the work of filling `rows` rows with a cell. Rows that become empty take next to none.
+@overflow(wrap)
+priv fn work_fill(mut t: Terminal, rows: u64) { work_add(mut t, rows * (32 + t.cols / 2)) }
+
+/// Like `work_fill`, for a part of a row.
+@overflow(wrap)
+priv fn work_cells(mut t: Terminal, count: u64) { work_add(mut t, count / 2) }
 
 /// Empties row `y` and resets its flags.
 @inline
@@ -458,6 +479,7 @@ priv fn insert_blanks(mut t: Terminal, count: u64) {
     let room = t.right - x + 1
     let n = std.num.min(count, room)
     let keep = room - n
+    work_add(mut t, room / 8)
     if line_at(t.screen, y) & ROW_WIDE != 0 {
         if cell_at(t.screen, x, y) & CELL_WIDTH == WIDTH_TAIL && x > 0 { row_erase(mut t.screen, y, x - 1, x + 1, blank) }
         if cell_at(t.screen, t.right, y) & CELL_WIDTH == WIDTH_WIDE {
@@ -486,6 +508,7 @@ priv fn delete_chars(mut t: Terminal, count: u64) {
     let blank = pen_blank(t)
     let room = t.right - x + 1
     let n = std.num.min(count, room)
+    work_add(mut t, room / 8)
     row_split_at(mut t, y, x, blank)
     row_split_at(mut t, y, x + n, blank)
     row_split_at(mut t, y, t.right + 1, blank)
@@ -515,8 +538,12 @@ priv fn cursor_wrap_clear(mut t: Terminal, blank: u64) {
     }
 }
 
+@overflow(wrap)
+priv fn work_columns(mut t: Terminal) { work_add(mut t, (t.bottom - t.top + 1) * (t.right - t.left + 16) * 2) }
+
 priv fn insert_columns(mut t: Terminal, count: u64) {
     if !cursor_in_scroll_area(t) { return }
+    work_columns(mut t)
     let y = t.screen.y
     for row in t.top..t.bottom + 1 {
         t.screen.y = row
@@ -527,6 +554,7 @@ priv fn insert_columns(mut t: Terminal, count: u64) {
 
 priv fn delete_columns(mut t: Terminal, count: u64) {
     if !cursor_in_scroll_area(t) { return }
+    work_columns(mut t)
     let y = t.screen.y
     for row in t.top..t.bottom + 1 {
         t.screen.y = row
@@ -572,8 +600,10 @@ priv fn erase_chars(mut t: Terminal, count: u64, protected: bool) {
     if !protected || x + n >= t.cols || cell_at(t.screen, x + n, y) & CELL_PROTECTED == 0 { row_split_at(mut t, y, x + n, blank) }
     cursor_wrap_clear(mut t, blank)
     if protected {
+        work_add(mut t, n * 4)
         row_erase_unprotected(mut t.screen, y, x, x + n, blank)
     } else {
+        if blank != 0 { work_cells(mut t, n) }
         row_erase(mut t.screen, y, x, x + n, blank)
     }
 }
@@ -587,6 +617,7 @@ priv fn erase_line(mut t: Terminal, mode: u64, selective: bool) {
     let to = t.cols
     if mode == 0 && line_at(t.screen, y) & (ROW_WIDE | ROW_WRAP) == 0 && !selective && t.screen.protection != PROTECT_ISO {
         t.screen.pending_wrap = false
+        if blank != 0 { work_cells(mut t, to - t.screen.x) }
         row_erase(mut t.screen, y, t.screen.x, to, blank)
         return
     }
@@ -607,8 +638,10 @@ priv fn erase_line(mut t: Terminal, mode: u64, selective: bool) {
         if first & CELL_WIDTH == WIDTH_WIDE && !(protected && first & CELL_PROTECTED != 0) { head_erase_above(mut t, y, blank) }
     }
     if protected {
+        work_add(mut t, t.cols * 4)
         row_erase_unprotected(mut t.screen, y, from, to, blank)
     } else {
+        if blank != 0 { work_cells(mut t, to - from) }
         row_erase(mut t.screen, y, from, to, blank)
     }
 }
@@ -616,11 +649,13 @@ priv fn erase_line(mut t: Terminal, mode: u64, selective: bool) {
 /// Erases whole rows `from..to`. Protected cells, when they count, also keep the row flags.
 priv fn erase_rows(mut t: Terminal, from: u64, to: u64, blank: u64, protected: bool) {
     if from == 0 && to != 0 && !protected { wrap_end_above(mut t, 0) }
+    if blank != 0 { work_fill(mut t, to - from) } else { work_add(mut t, to - from) }
     for y in from..to {
         let line = line_at(t.screen, y)
         // Most rows below the cursor of a shell are empty already.
         if line & ~(ROW_OFFSET | ROW_DIRTY) == ROW_TEXT && blank == 0 { continue }
         if protected {
+            work_add(mut t, t.cols * 4)
             row_erase_unprotected(mut t.screen, y, 0, t.cols, blank)
         } else {
             row_clear(mut t, y, blank)
@@ -642,8 +677,9 @@ priv fn erase_above(mut t: Terminal, selective: bool) {
 
 /// ED 2. At a shell prompt the screen moves to history first, so clearing keeps the output.
 priv fn erase_screen(mut t: Terminal, selective: bool) {
-    if !t.alternate && t.screen.prompt_seen && t.screen.marks & CELL_SEMANTIC != 0 && last_text_is_prompt(t) {
-        scroll_clear(mut t)
+    if !t.alternate && t.screen.prompt_seen && t.screen.marks & CELL_SEMANTIC != 0 {
+        work_add(mut t, t.rows * t.cols * 2)
+        if last_text_is_prompt(t) { scroll_clear(mut t) }
     }
     screen_clear(mut t, selective || t.screen.protection == PROTECT_ISO)
 }
@@ -675,7 +711,13 @@ priv fn last_text_is_prompt(t: Terminal) -> bool {
 @overflow(wrap)
 priv fn scroll_clear(mut t: Terminal) {
     let count = t.rows
-    while count > 0 && row_is_empty(t.screen, count - 1) { count -= 1 }
+    let work: u64 = 0
+    while count > 0 && row_is_empty(t.screen, count - 1) {
+        count -= 1
+        work += 1 + row_used(line_at(t.screen, count)) * 2
+    }
+    work_add(mut t, work)
+    work_rows(mut t, count)
     for _ in 0..count { screen_advance(mut t, t.rows - 1, 0) }
     if t.screen.y < count {
         t.screen.x = 0
@@ -708,6 +750,7 @@ priv fn screen_alignment(mut t: Terminal) {
     t.modes &= ~MODE_ORIGIN
     let style = style_intern(mut t, pen_style(Pen { colors: t.screen.pen.colors }))
     let cell: u64 = (style.to_u64() << 32) | 'E'
+    work_add(mut t, t.rows * t.cols)
     wrap_end_above(mut t, 0)
     for y in 0..t.rows { row_clear(mut t, y, cell) }
     cursor_goto(mut t, 1, 1)

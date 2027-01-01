@@ -119,7 +119,8 @@ pub fn Terminal.restore(mut t: Terminal, data: [u8]) -> Result<(), SnapshotError
     std.mem.swap(mut next.events, mut t.events)
     std.mem.swap(mut next.replies, mut t.replies)
     next.holding = t.holding
-    next.blocked = t.blocked
+    next.blocked = events_hold(next)
+    replies_check(mut next)
     next.glyph_revision = t.glyph_revision + 1
     if t.extras.len() != 0 {
         extras_need(mut next)

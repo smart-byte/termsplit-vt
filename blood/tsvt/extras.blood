@@ -79,8 +79,10 @@ priv fn graphics_grid(t: Terminal) -> KgfxGrid {
     }
 }
 
-/// Drops the placements whose rows are not stored any more.
+/// Drops the placements whose rows are not stored any more. Runs before whatever looks at every image and
+/// placement, and counts the work of both, also for the placements that it drops.
 priv fn graphics_prune(mut t: Terminal) {
+    work_add(mut t, (t.extras[0].graphics.images.len() + t.extras[0].graphics.placements.len()) * 24)
     kgfx_prune_before(mut t.extras[0].graphics, t.first_row(), graphics_grid(t))
 }
 
@@ -101,10 +103,13 @@ priv fn graphics_run(mut t: Terminal, body: [u8]) {
         alternate_screen: t.alternate
     }
     let outcome = kgfx_execute(mut t.extras[0].graphics, body, context)
+    work_add(mut t, std.mem.replace(mut t.extras[0].graphics.work, 0))
     // The height comes from the program. Once the margins scrolled by a whole screen, more rows
     // change nothing.
     let limit = t.rows + (if cursor_in_scroll_area(t) { t.bottom - t.screen.y } else { 0 })
-    for _ in 0..std.num.min(outcome.cursor.down.to_u64(), limit) { line_feed(mut t) }
+    let down = std.num.min(outcome.cursor.down.to_u64(), limit)
+    work_rows(mut t, down)
+    for _ in 0..down { line_feed(mut t) }
     if outcome.cursor.set_column {
         t.screen.x = outcome.cursor.column.to_u64()
         t.screen.pending_wrap = false
@@ -112,11 +117,16 @@ priv fn graphics_run(mut t: Terminal, body: [u8]) {
     t.replies.push_bytes(outcome.reply.view_of())
 }
 
+/// Whether scrolling inside the margins looks at every placement.
+@overflow(wrap)
+priv fn scroll_moves_graphics(t: Terminal) -> bool { has_graphics(t) && (t.top != 0 || t.bottom + 1 != t.rows || has_side_margins(t)) }
+
 /// The margins scroll by `delta` rows (up is negative) and the screen moves by `shift` rows.
 @cold
 priv fn graphics_scroll(mut t: Terminal, delta: i64, shift: u64) {
     let grid = graphics_grid(t)
     let region_ = KgfxGridRegion { top: t.top, bottom: t.bottom, left: t.left.to_u32(), right: t.right.to_u32() }
+    work_add(mut t, t.extras[0].graphics.placements.len() * 12)
     kgfx_scroll_margins(mut t.extras[0].graphics, grid, region_, delta, shift, keeps_history(t))
 }
 
@@ -178,6 +188,7 @@ priv fn cursors_fit(mut cursors: Vec<ExtraCursor>, cols: u64, rows: u64) {
 priv fn cursors_set(mut t: Terminal, shape: Option<ExtraCursorShape>, areas: [[u64; 4]]) {
     let old = std.mem.replace(mut t.extras[0].cursors, [])
     let taken = std.buf.filled<u64>((t.cols * t.rows + 63) >> 6, 0)
+    work_add(mut t, t.cols * t.rows / 64 + CURSORS_LIMIT * 8)
     for cursor in old {
         let x = cursor.x.to_u64()
         let y = cursor.y.to_u64()
@@ -374,6 +385,8 @@ priv fn apc_apply(mut t: Terminal, payload: [u8]) {
         .Kitty => graphics_run(mut t, payload[start..payload.len()])
         .Glyph => {
             extras_need(mut t)
+            // Two bytes of an outline can stand for 256 points.
+            if payload.len() > start && payload[start] == 'r' { work_add(mut t, (payload.len() - start) * 512) }
             if glyph_execute(mut t.extras[0].glyphs, payload[start..payload.len()], mut t.replies) { t.glyph_revision += 1 }
         }
         .Unknown => {}

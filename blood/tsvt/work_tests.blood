@@ -1,0 +1,272 @@
+namespace tsvt
+
+priv fn work_terminal(rows: u64, cols: u64 = 300) -> Terminal {
+    let t = Terminal.new(Config { cols, rows, graphics_bytes: 50_000_000 })
+    t.host.cell_width = 8
+    t.host.cell_height = 16
+    for y in 0..rows {
+        t.screen.y = y
+        t.screen.x = 0
+        test_feed(mut t, "the text of a row that is long enough to fill a part of it")
+    }
+    t
+}
+
+/// Writes `input` and returns how many calls of `write` it took, or zero when one of them took nothing. The
+/// queues are left alone.
+priv fn work_calls(mut t: Terminal, input: str) -> u64 {
+    let bytes = std.bytes.of_str(input)
+    let calls: u64 = 0
+    let at: u64 = 0
+    while at < bytes.len() {
+        let used = t.write(bytes[at..bytes.len()])
+        if used == 0 { return 0 }
+        at += used
+        calls += 1
+    }
+    calls
+}
+
+priv fn state_of(mut t: Terminal) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    t.snapshot(mut out)
+    out
+}
+
+test "write stops after a lot of work, and goes on where it stopped" {
+    let cases: Vec<(str, str, u64)> = [
+        ("", "\x1b[1;1;50;250;1;2;2;1\x24v", 20)
+        ("", "\x1b[228;1;1;100;300;\x24x", 60)
+        ("\x1b[2*x", "\x1b[1;1;100;300;1\x24r\x1b[1;1;100;300;1\x24t", 16)
+        ("", "\x1b[1;1;100;300\x24{", 100)
+        ("\x1b[1\"q${test_repeat("protected\r\n", 120)}", "\x1b[?2J", 180)
+        ("\x1b[1;1H", "\x1b6", 300)
+        ("", "\x1b['}\x1b['~", 200)
+        ("", "\x1b#8", 400)
+        ("\x1b[4h", "x\x1b[65535b", 20)
+        ("", "x\x1b[65535b", 120)
+        ("\x1b[?69h\x1b[2;299s\x1b[1;2H", "\x1b[L\x1b[M", 500)
+        ("\x1b[?69h\x1b[2;299s\x1b[100;2H", "\n", 900)
+        ("", "\x1b[>29;4:1:1:60:60 q", 600)
+        ("\x1b[2*x\x1b[H${test_repeat("\x1b[31ma\x1b[32mb", 15_000)}", "\x1b[1;1;100;300;1;4;5;7\x24t", 8)
+        ("\x1b[?69h\x1b[2;299s\x1b[100;2H", test_repeat("text ", 1000), 60)
+        ("\x1b[?69h\x1b[2;299s\x1b[100;2H", test_repeat("漢字", 1000), 60)
+        ("\x1b[?69h\x1b[2;299s\x1b[100;2H", test_repeat("e\u{301}x\u{301}", 1000), 99)
+        ("\x1b[41m\x1b[1;1H", "\x1b[J", 1200)
+        ("\x1b[41m", "\x1b[100S", 1200)
+        ("\x1b[41m\x1b[2;100r", "\x1b[100S\x1b[100T", 600)
+        ("\x1b[41m\x1b[1;1H", "\x1b[100L\x1b[100M", 600)
+        ("\x1bVa", "\x1b[1;1H\x1b[300X", 20_000)
+        ("\x1b[4h\x1b[?7l", "\x1b[65;1;1;100;300;\x24x\x1b[66;1;1;100;299;\x24x", 21)
+        ("\x1b[?69h\x1b[2;3s\x1b[?45;1045h\x1b[3G", "\x1b[65535D", 200)
+    ]
+    let wrong: Vec<str> = []
+    let case: u64 = 0
+    for (before, slow, count) in cases {
+        case += 1
+        let t = work_terminal(100)
+        let same = work_terminal(100)
+        test_feed(mut t, before)
+        test_feed(mut same, before)
+        let calls = work_calls(mut t, "${test_repeat(slow, count)}end")
+        if calls < 2 || calls > 99 { wrong.push("case $case: $calls calls") }
+        for _ in 0..count { test_feed(mut same, slow) }
+        test_feed(mut same, "end")
+        if state_of(mut t).view_of() != state_of(mut same).view_of() { wrong.push("case $case: another state") }
+    }
+    assert "$wrong" == "[]"
+}
+
+test "short sequences on wide rows stop a write" {
+    for (before, slow) in [("\x1b[41m\x1b[2;10r\x1b[10;1H", "\n"), ("\x1b[4h\x1b[1;1H", "\x1b[@\x1b[P"), ("\x1b[4h\x1b[1;1H", "ab\r"), ("\x1b[41m\x1b[1;1H", "\x1b[K"), ("\x1b[41m\x1b[1;1H", "\x1b[9999X")] {
+        let t = work_terminal(10, 9000)
+        test_feed(mut t, before)
+        let calls = work_calls(mut t, test_repeat(slow, 6000))
+        assert calls > 1 && calls < 99
+    }
+}
+
+test "short sequences on a wide or tall screen stop a write" {
+    let cases: Vec<(u64, u64, str, str, u64)> = [
+        // Erasing the last column leaves rows of empty cells.
+        (300, 100, "\x1b[65;1;300;100;300\x24x\x1b[1;300;100;300\x24z", "\x1b[22J", 180)
+        (9000, 4, "\x1b[3g", "\t\r", 3000)
+        (9000, 4, "\x1b[3g", "\x1b[I\r", 3000)
+        (9000, 4, "\x1b[3g", "\x1b[9999G\x1b[Z", 3000)
+        (2, 10_000, "", "\x1b[9999S", 50)
+        (2, 10_000, "", "\x1b[9999;1Ha\x1b[22J", 50)
+        (2, 10_000, "\x1b[2;9999r", "\x1b[S", 2000)
+        (2, 10_000, "\x1b[2;9999r\x1b[2H", "\x1bM", 2000)
+        (2, 10_000, "\x1b[2;9999r\x1b[9999H", "\n", 6000)
+        (2, 10_000, "\x1b[2;9999r\x1b[9999H", "a\r\n\x1b[m", 6000)
+        (2, 10_000, "\x1b[1;2r\x1b[2H", "\n", 6000)
+        (2, 10_000, "\x1b[1;2r\x1b[2H", "a\r\n\x1b[m", 6000)
+        (2, 10_000, "", "\x1b[L", 1500)
+        (2, 10_000, "", "\x1b[2M", 1500)
+        (2, 10_000, "", "\x1b[J", 1500)
+        (2, 10_000, "", "\x1b[?1049h\x1b[?1049l", 1500)
+        (2, 10_000, "", "\x1bc", 6000)
+        (2, 10_000, "", "\x1b_Ga=T,i=1,p=1,r=9999,f=24,s=1,v=1,q=2;AAAA\x1b\\", 50)
+    ]
+    let wrong: Vec<str> = []
+    let case: u64 = 0
+    for (cols, rows, before, slow, count) in cases {
+        case += 1
+        let t = Terminal.new(Config { cols, rows, graphics_bytes: 1000, events: false })
+        t.host.cell_width = 8
+        t.host.cell_height = 16
+        test_feed(mut t, before)
+        let calls = work_calls(mut t, test_repeat(slow, count))
+        if calls < 2 || calls > 99 { wrong.push("case $case: $calls calls") }
+    }
+    assert "$wrong" == "[]"
+}
+
+test "text and plain scrolling never stop a write" {
+    let t = work_terminal(100)
+    assert work_calls(mut t, test_repeat("a line of text\r\n\x1b[31mred\x1b[m\x1b[K\x1b[5;5H\x1b[2J\x1b[L\x1b[P", 10_000)) == 1
+}
+
+test "a write that stopped for its work still waits for the events" {
+    let t = Terminal.new(Config { cols: 300, rows: 100, events: true })
+    let input = std.bytes.of_str("${test_repeat("\x1b#8", 1000)}\x1b[8;50;100trest")
+    let at: u64 = 0
+    while t.events.len() == 0 { at += t.write(input[at..input.len()]) }
+    assert input.len() - at == 4
+    assert t.write(input[at..input.len()]) == 0
+    assert t.next_event() is .Some(.ResizeRequest { .. })
+    assert t.write(input[at..input.len()]) == 4
+}
+
+/// 600 by 600 transparent pixels, packed.
+priv const PIXELS: str = "eNrtwTEBAAAAwqD1T20LL6AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB4GPo7AAE="
+
+/// A PNG of 2000 by 2000 black pixels, with one bit for each.
+priv const PNG: str = "iVBORw0KGgoAAAANSUhEUgAAB9AAAAfQAQAAAACyQ/nUAAAB/UlEQVR42u3BAQ0AAADCoPdPbQ43oAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHg2qVkAAdbjW0oAAAAASUVORK5CYII="
+
+/// An outline of 65,536 points in 524 bytes.
+priv fn glyph_command(code: str) -> str {
+    "\x1b_25a1;r;cp=$code;fmt=glyf;reply=0;AAEAAAAAAGQAZP//AAA5${test_repeat("/zn/Of85", 85)}/w==\x1b\\"
+}
+
+test "unpacking pictures and glyphs stops a write" {
+    let cases: Vec<(str, u64)> = [
+        ("\x1b_Ga=q,i=1,f=32,s=600,v=600,o=z,q=2;$PIXELS\x1b\\", 24)
+        ("\x1b_Ga=t,i=1,f=32,s=600,v=600,o=z,q=2;$PIXELS\x1b\\", 24)
+        ("\x1b_Ga=T,i=1,C=1,f=32,s=600,v=600,o=z,q=2;$PIXELS\x1b\\", 24)
+        ("\x1b_Ga=q,i=1,f=32,s=601,v=600,o=z,q=2;$PIXELS\x1b\\", 24)
+        ("\x1b_Ga=q,i=1,f=100,o=z,q=2;$PIXELS\x1b\\", 24)
+        ("\x1b_Ga=q,i=1,f=32,s=1,v=1,o=z,q=2;$PIXELS\x1b\\", 24)
+        ("\x1b_Ga=q,i=1,f=100,q=2;$PNG\x1b\\", 10)
+        (glyph_command("E000"), 100)
+    ]
+    let wrong: Vec<str> = []
+    for (slow, count) in cases {
+        let t = work_terminal(10)
+        let calls = work_calls(mut t, test_repeat(slow, count))
+        if calls < 3 || calls > count + 1 { wrong.push("${slow[0..40]}: $calls calls") }
+    }
+    assert "$wrong" == "[]"
+}
+
+test "a glyph with the most points is kept" {
+    let t = work_terminal(10)
+    test_feed(mut t, glyph_command("E000"))
+    assert t.extras[0].glyphs.slots[0].entry.outline.points.len() == 65_536
+}
+
+test "a write after work still waits until the replies are taken" {
+    let t = Terminal.new(Config { cols: 300, rows: 100 })
+    let input = std.bytes.of_str("\x1b#8${test_repeat("\x1b[6n", REPLY_LIMIT / 6 + 1)}\x1b[3;4Hrest")
+    let at = t.write(input)
+    assert at < input.len() && t.replies.len() >= REPLY_LIMIT
+    assert t.write(input[at..input.len()]) == 0
+    let replies: std.bytes.Bytes = std.bytes.Bytes.new()
+    t.take_replies(mut replies)
+    assert t.write(input[at..input.len()]) == input.len() - at
+}
+
+test "work between two writes does not stop the next one" {
+    let t = Terminal.new(Config { cols: 20, rows: 4 })
+    work_add(mut t, WORK_LIMIT)
+    assert t.write(b"text") == 4
+}
+
+test "a write takes something even when the character before it costs all the work" {
+    let t = Terminal.new(Config { cols: 65535, rows: 400, scrollback_rows: 0 })
+    // The next character scrolls a region with margins at its sides.
+    test_feed(mut t, "\x1b[?69h\x1b[2;65535s\x1b[400;65535Hx")
+    assert t.write(b"\xe7\x9d") == 2
+    assert t.write(b"ab") != 0
+}
+
+test "composing large pictures stops a write" {
+    let t = work_terminal(10)
+    test_feed(mut t, "\x1b_Ga=t,i=1,f=32,s=600,v=600,o=z,q=2;$PIXELS\x1b\\")
+    test_feed(mut t, "\x1b_Ga=f,i=1,f=32,s=600,v=600,o=z,q=2;$PIXELS\x1b\\")
+    let calls = work_calls(mut t, test_repeat("\x1b_Ga=c,i=1,r=1,c=2,q=2\x1b\\", 50))
+    assert calls > 1 && calls < 50
+    calls = work_calls(mut t, test_repeat("\x1b_Ga=f,i=1,c=1,f=32,s=1,v=1,q=2;AAAAAA==\x1b\\\x1b_Ga=d,d=f,i=1,r=3,q=2\x1b\\", 400))
+    assert calls > 1 && calls < 400
+}
+
+test "scrolling many pictures inside margins stops a write" {
+    let t = work_terminal(30)
+    test_feed(mut t, "\x1b_Ga=t,i=1,f=24,s=1,v=1,q=2;YWJj\x1b\\")
+    for p in 1..3001 { test_feed(mut t, "\x1b_Ga=p,i=1,p=$p,c=1,r=1,C=1,q=2\x1b\\") }
+    test_feed(mut t, "\x1b[2;30r\x1b[30H")
+    let calls = work_calls(mut t, test_repeat("\n\x1b[T", 500))
+    assert calls > 1 && calls < 500
+}
+
+test "clearing a screen with many pictures in the scrollback stops a write" {
+    let t = work_terminal(30)
+    for i in 1..3001 { test_feed(mut t, "\x1b_Ga=T,i=$i,f=24,s=1,v=1,c=1,r=1,C=1,q=2;YWJj\x1b\\") }
+    test_feed(mut t, "\x1b[30S")
+    let same = t.extras[0].graphics.placements.len()
+    assert same == 3000
+    let calls = work_calls(mut t, test_repeat("\x1b[2J", 1000))
+    assert calls > 3 && calls < 1000
+    assert t.extras[0].graphics.placements.len() == same
+}
+
+test "stopping leaves the same extra cursors and pictures" {
+    let t = work_terminal(100)
+    let same = work_terminal(100)
+    let input = "\x1b[>29;4:2:3:60:60 q\x1b[>29;4:70:70:90:200 q\x1b_Ga=T,i=1,C=1,f=32,s=600,v=600,o=z,q=2;$PIXELS\x1b\\\x1b[2;99r\x1b[98H\n\n\x1b[3S"
+    assert work_calls(mut t, test_repeat(input, 30)) > 3
+    for _ in 0..30 { test_feed(mut same, input) }
+    let count: u64 = 0
+    while t.extra_cursor(count) is .Some(cursor) {
+        assert same.extra_cursor(count) == .Some(cursor)
+        count += 1
+    }
+    assert count > 2000 && same.extra_cursor(count) is .None
+    let (a, b): (Vec<ImagePlacement>, Vec<ImagePlacement>) = ([], [])
+    t.images(mut a)
+    same.images(mut b)
+    assert a.len() == 1 && a[0].row == b[0].row && a[0].column == b[0].column
+}
+
+test "no more of a text is applied once a write has done enough" {
+    let wide = Terminal.new(Config { cols: 10_000, rows: 1000, scrollback_rows: 0 })
+    test_feed(mut wide, "\x1b[?69h\x1b[2;9999s\x1b[1000;2H")
+    assert wide.write(std.bytes.of_str(test_repeat("\n", 128))) < 5
+    let tall = Terminal.new(Config { cols: 4, rows: 60_000, scrollback_rows: 0 })
+    test_feed(mut tall, "\x1b[?69h\x1b[2;3s\x1b[60000;2H")
+    assert tall.write(std.bytes.of_str("${test_repeat("a", 60)}\n${test_repeat("a", 67)}")) < 10
+    // Each character fills a row, and scrolling looks at the pictures above the margins.
+    let narrow = work_terminal(30, 2)
+    test_feed(mut narrow, "\x1b[H\x1b_Ga=t,i=1,f=24,s=1,v=1,q=2;YWJj\x1b\\")
+    for p in 1..4001 { test_feed(mut narrow, "\x1b_Ga=p,i=1,p=$p,c=1,r=1,C=1,q=2\x1b\\") }
+    test_feed(mut narrow, "\x1b[2;30r\x1b[30;1H")
+    assert narrow.write(std.bytes.of_str(test_repeat("漢", 1000))) < 1500
+}
+
+test "a terminal restored after much work takes output" {
+    let t = Terminal.new(Config { cols: 20, rows: 4 })
+    let saved = state_of(mut t)
+    work_add(mut t, WORK_LIMIT)
+    assert t.restore(saved.view_of()) is .Ok(_)
+    assert t.write(b"text") == 4
+}

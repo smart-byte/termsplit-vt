@@ -52,10 +52,13 @@ priv struct Parser {
 /// Applies terminal output and returns how much of it was used. Input may be cut anywhere,
 /// including inside a sequence or a character.
 ///
-/// The result is less than `input.len()` when events or replies piled up, and after a request for
-/// another size: take the events and the replies, and call again with the rest.
+/// The result is less than `input.len()` when events or replies piled up, after a request for another
+/// size, and after sequences that took long: take the events and the replies, and call again with the
+/// rest. Zero means that the terminal takes nothing before the events and the replies are taken.
 pub fn Terminal.write(mut t: Terminal, input: [u8]) -> u64 {
     let at: u64 = 0
+    // A resize counts work, too.
+    work_forget(mut t)
     while at < input.len() && !t.blocked {
         at = if t.parser.state == STATE_GROUND {
             if at + SPAN_BYTES <= input.len() { write_ground(mut t, input, 0, at) } else { write_padded(mut t, input[at..input.len()], at) }
@@ -65,7 +68,31 @@ pub fn Terminal.write(mut t: Terminal, input: [u8]) -> u64 {
             parse_pending(mut t, input, at)
         }
     }
+    work_forget(mut t)
+    // All the work was for what an earlier write left unfinished. Zero must only mean that a queue is full.
+    if at == 0 && input.len() != 0 && !t.blocked { return t.write(input) }
     at
+}
+
+/// Begins to count the work anew. Full queues still hold the terminal.
+@inline
+priv fn work_forget(mut t: Terminal) {
+    if t.work == 0 { return }
+    t.work = 0
+    t.blocked = events_hold(t)
+    replies_check(mut t)
+}
+
+/// The work after which `write` stops, about 10 ms on a fast processor.
+priv const WORK_LIMIT: u64 = 10_000_000
+
+/// Counts the work of a sequence that is slow for its length, in units of about a nanosecond. `write` stops
+/// after the sequence that reaches `WORK_LIMIT`, so that hostile output can't hold up its caller.
+@inline
+@overflow(wrap)
+priv fn work_add(mut t: Terminal, units: u64) {
+    t.work += units
+    if t.work >= WORK_LIMIT { t.blocked = true }
 }
 
 /// Bytes that `write_ground` classifies together, and how many it needs so that as many can be read at
@@ -182,8 +209,7 @@ priv fn write_ground(mut t: Terminal, input: [u8], padding: u64, from: u64) -> u
                 if run == 0 {
                     // Text that goes on after the span starts the next one.
                     if i == 0 {
-                        i = printable_end(text, at + SPAN) - at
-                        print_ascii(mut t, text[at..at + i])
+                        i = print_ascii(mut t, text[at..printable_end(text, at + SPAN)])
                     }
                     break
                 }
@@ -194,6 +220,7 @@ priv fn write_ground(mut t: Terminal, input: [u8], padding: u64, from: u64) -> u
                     if i >= SPAN - 2 { break }
                 } else {
                     i += print_to_edge(mut t, bytes[i..i + SPAN], count)
+                    if t.blocked { return at + i }
                     if i >= SPAN - 2 { break }
                     continue
                 }
@@ -227,6 +254,7 @@ priv fn write_ground(mut t: Terminal, input: [u8], padding: u64, from: u64) -> u
                 line_feed(mut t)
                 if t.modes & MODE_LINEFEED != 0 { carriage_return(mut t) }
                 i += 1
+                if t.blocked { return at + i }
                 // Another line may end in this span with something else.
                 let stop = (i + (span.controls >> i).trailing_zeros()) & 63
                 if t.screen.y == t.bottom && (span.controls >> i == 0 || bytes[stop] < 0x20) { i = print_lines(mut t, text, at + i) - at }
@@ -248,9 +276,7 @@ priv fn write_token(mut t: Terminal, input: [u8], at: u64) -> u64 {
     let b = input[at]
     if b >= 0x80 { return print_utf8(mut t, input, input.len(), at) }
     if b >= 0x20 {
-        let stop = printable_end(input, at + 1)
-        print_ascii(mut t, input[at..stop])
-        return stop
+        return at + print_ascii(mut t, input[at..printable_end(input, at + 1)])
     }
     if b == 0x1B { return escape_direct(mut t, input, at) }
     control(mut t, b)
@@ -475,6 +501,7 @@ priv fn print_utf8(mut t: Terminal, input: [u8], end: u64, from: u64) -> u64 {
         let next = print_mixed(mut t, input, at)
         if next != at {
             at = next
+            if t.blocked { break }
             continue
         }
         utf8_begin(mut t.parser, input[at])
@@ -491,6 +518,7 @@ priv fn print_utf8(mut t: Terminal, input: [u8], end: u64, from: u64) -> u64 {
         let c = if valid { t.parser.scalar } else { 0xFFFD }
         // C1 controls encoded as UTF-8 do nothing.
         if c >= 0xA0 { print_scalar(mut t, c) }
+        if t.blocked { break }
     }
     at
 }

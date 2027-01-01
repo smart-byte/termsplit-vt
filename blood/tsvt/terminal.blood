@@ -191,6 +191,8 @@ pub struct Terminal {
     /// How many events the embedder has to take before the input goes on.
     holding: u32 = 0
     blocked: bool = false
+    /// What the slow sequences of this `write` did; see `work_add`.
+    work: u64 = 0
     title: std.bytes.Bytes
     pwd: std.bytes.Bytes
     title_stack: Vec<std.bytes.Bytes>
@@ -306,6 +308,7 @@ priv fn cursor_tab(mut t: Terminal) {
         x += 1
         if tab_stop_at(t, x) { break }
     }
+    work_cells(mut t, x - t.screen.x)
     t.screen.x = x
 }
 
@@ -401,6 +404,7 @@ pub fn Terminal.reset(mut t: Terminal) {
 
 /// RIS. Replaced default colors stay, the palette does not.
 priv fn terminal_reset(mut t: Terminal) {
+    work_add(mut t, t.rows / 4)
     if t.alternate { let _ = screen_switch(mut t, false) }
     // The rows of both screens keep their absolute numbers.
     let hidden = t.other.scrolled

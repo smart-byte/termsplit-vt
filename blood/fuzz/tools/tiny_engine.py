@@ -52,6 +52,9 @@ EDITS = [
     ("events.blood",
      "priv const REPLY_LIMIT: u64 = 0x10_0000",
      "priv const REPLY_LIMIT: u64 = 1"),
+    ("feed.blood",
+     "priv const WORK_LIMIT: u64 = 10_000_000",
+     "priv const WORK_LIMIT: u64 = 1"),
 ]
 
 

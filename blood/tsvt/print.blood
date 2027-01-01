@@ -13,13 +13,17 @@ priv const PLACEHOLDER: u32 = 0x10_EEEE
 @overflow(wrap)
 priv fn print_limit(t: Terminal) -> u64 { if t.screen.x > t.right { t.cols } else { t.right + 1 } }
 
-/// Prints a run of bytes in 0x20-0x7F.
+/// Prints a run of bytes in 0x20-0x7F. Returns how many: fewer, but at least one, when the rows that
+/// scrolled for it were too much work.
 @overflow(wrap)
-priv fn print_ascii(mut t: Terminal, text: [u8]) {
+priv fn print_ascii(mut t: Terminal, text: [u8]) -> u64 {
     if t.print_flags != 0 {
         if t.print_flags != PRINT_PEN {
-            for b in text { print_scalar(mut t, b.to_u32()) }
-            return
+            for i in 0..text.len() {
+                print_scalar(mut t, text[i].to_u32())
+                if t.blocked { return i + 1 }
+            }
+            return text.len()
         }
         pen_refresh(mut t)
     }
@@ -37,8 +41,10 @@ priv fn print_ascii(mut t: Terminal, text: [u8]) {
         } else {
             t.screen.x = x + n
         }
+        if t.blocked { break }
     }
-    t.previous = text[count - 1].to_u32()
+    t.previous = text[done - 1].to_u32()
+    done
 }
 
 @inline(always)
@@ -62,8 +68,8 @@ priv fn row_write_ascii(mut t: Terminal, x: u64, text: [u8]) {
     line_set(mut t.screen, y, row_reach(line, x + count) | ROW_DIRTY)
 }
 
-/// Prints the first `count` of 64 plain characters or as many as the row has columns left. Returns how
-/// many.
+/// Prints the first `count` of 64 plain characters, or only as many as the row has columns left. Returns
+/// how many.
 @inline(never)
 @overflow(wrap)
 priv fn print_to_edge(mut t: Terminal, text: [u8], count: u64) -> u64 {
@@ -74,7 +80,6 @@ priv fn print_to_edge(mut t: Terminal, text: [u8], count: u64) -> u64 {
         if row_put(mut t, text, fitting, fitting == room) { return fitting }
     }
     print_ascii(mut t, text[0..count])
-    count
 }
 
 /// Prints the first `count` of 64 plain characters, for which the row has enough columns left, and
@@ -506,13 +511,21 @@ priv fn cluster_extend(mut clusters: buf<u32>, cell: u64, c: u32) -> u64 {
 
 /// REP: prints the last printed scalar again.
 ///
-/// Where that is slow, a short sequence must not ask for much work. After a whole screen of it, only
-/// as many follow as lead to the same column.
+/// A short sequence must not ask for much work. Where printing or scrolling is slow, it prints at most a
+/// screen full of the character, and what leads to the same column from there.
 @overflow(wrap)
 priv fn print_repeat(mut t: Terminal, count: u64) {
     let c = t.previous
     if c == 0 { return }
     let rest = std.num.max(count, 1)
+    let direct = t.print_flags & ~PRINT_PEN == 0
+    if !direct || scroll_moves_graphics(t) || (c >= 0x80 && !is_plain(unicode_kind(c))) {
+        let width = t.right - t.left + 1
+        let screen = t.cols + width * t.rows
+        let in_row = std.num.max(width / std.num.max(printed_width(c), 1), 1)
+        if rest > screen { rest = screen + (rest - screen) % in_row }
+        work_add(mut t, rest * 12)
+    }
     // The character 128 times.
     let text: [u8; 512] = [c.to_u8(); 512]
     let length: u64 = 1
@@ -521,23 +534,14 @@ priv fn print_repeat(mut t: Terminal, count: u64) {
         length = one.push_scalar(c)
         for i in 0..128 * length { text[i] = one.byte(i % length) }
     }
-    let width = print_limit(t) - t.left
-    let slow = t.cols + width * t.rows
+    work_add(mut t, rest * length * 3)
     while rest > 0 {
         let some = text[0..std.num.min(rest, 128) * length]
         let done: u64 = 0
-        if t.print_flags & ~PRINT_PEN == 0 {
-            if c < 0x80 { print_ascii(mut t, some) }
-            done = if c < 0x80 { some.len() } else { print_mixed(mut t, some, 0) / length }
-        }
+        if direct { done = if c < 0x80 { print_ascii(mut t, some) } else { print_mixed(mut t, some, 0) / length } }
         if done == 0 {
             print_scalar(mut t, c)
             done = 1
-            slow -= 1
-            if slow == 0 {
-                let in_row = std.num.max(width / std.num.max(printed_width(c), 1), 1)
-                rest = (rest - 1) % in_row + 1
-            }
         }
         rest -= done
     }

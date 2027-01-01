@@ -172,6 +172,7 @@ priv fn csi_short(mut t: Terminal, final: u8, count: u64, first: u64, second: u6
             for _ in 0..one {
                 let x = t.screen.x
                 t.screen.x = tab_before(t, t.screen.x)
+                work_cells(mut t, x - t.screen.x)
                 if t.screen.x == x { break }
             }
         }

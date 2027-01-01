@@ -41,6 +41,8 @@ Bad arguments, a file that cannot be read or is not a plan, and a count or step 
 - `interfaces/c/plan_runner.c` with `interfaces/build_c.sh LIBRARY_DIR OUT`: runs the plan steps that the C API
   has (write, resize, update, take, search, select, format, tick, snapshot with a round trip, damage, clipboard
   answers) and checks the cursor, rows and wide pairs after each step. `--state` prints the snapshot in hex.
+- `interfaces/c/slow.c`: looks for short output that keeps one `tsvt_write` busy for long. Its first comment says how
+  to build and run it. It measures processor time, which only means something on a computer that does nothing else.
 - `interfaces/wasm/plan_runner.mjs --module DIR [--state] PLAN...`: the same for the browser module built in
   `packages/terminal/lib/generated`. Steps the module lacks (reset, clear, search, events) are skipped;
   `--state` prints "unsupported" for them.

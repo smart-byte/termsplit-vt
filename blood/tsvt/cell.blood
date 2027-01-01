@@ -179,6 +179,10 @@ struct StyleTable {
     free: u32 = 0
 }
 
+/// Most slots that are looked at for a style or a link. Half of them are free, so only output that was made for
+/// it gets there: with two million styles, the worst set of plain colors needs about 150.
+priv const PROBES_MAX: u64 = 512
+
 /// An empty table.
 fn StyleTable.new() -> StyleTable {
     StyleTable { items: std.buf.new<Style>(), slots: std.buf.new<u32>() }
@@ -210,7 +214,8 @@ priv fn style_table_find(t: StyleTable, colors: u64, rest: u64, link: u32) -> u3
     if other == 0 && id != 0 { (id << 2) | WORD_TABLE } else { 0 }
 }
 
-/// The style word for `s`. Equal styles always get equal words from the same table.
+/// The style word for `s`, or zero, the plain style, when too many others took its slots. Otherwise equal styles
+/// get equal words from the same table.
 fn StyleTable.intern(mut t: StyleTable, s: Style) -> u32 {
     let word = style_inline(s)
     if word != WORD_TABLE { return word }
@@ -220,11 +225,14 @@ fn StyleTable.intern(mut t: StyleTable, s: Style) -> u32 {
     }
     let mask = t.slots.len() - 1
     let at = style_place(s) & mask
+    let looked: u64 = 0
     loop {
         let id = t.slots.get(at)
         if id == 0 { break }
         if t.items.get(id.to_u64()) == s { return (id << 2) | WORD_TABLE }
         at = (at + 1) & mask
+        looked += 1
+        if looked == PROBES_MAX { return 0 }
     }
     let id = t.free
     if id == 0 {

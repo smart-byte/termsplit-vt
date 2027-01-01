@@ -328,6 +328,23 @@ test "a style used on the screen keeps its color while unused styles are collect
     assert t.style(t.cell(0, 1)).fg == COLOR_PALETTE | 1
 }
 
+test "styles that were chosen to share their slots do not make the table slow" {
+    let table = StyleTable.new()
+    let rgb: u32 = 0
+    let chosen: u64 = 0
+    while chosen < PROBES_MAX + 100 {
+        rgb += 1
+        let style = Style { fg: COLOR_RGB | rgb }
+        // The table of this test has no more slots.
+        if style_place(style) & 4095 != 0 { continue }
+        chosen += 1
+        let word = table.intern(style)
+        assert table.intern(style) == word && (word != 0) == (chosen <= PROBES_MAX)
+        assert word == 0 || table.resolve(word) == style
+    }
+    assert table.live == PROBES_MAX && table.slots.len() <= 4096
+}
+
 test "styles of a screen that is filled again and again are freed" {
     let t = test_terminal(10, 4, "")
     for i in 0..5000 { test_feed(mut t, "\x1b[38;2;${i / 256};${i % 256};7m\x1b#8") }

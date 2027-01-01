@@ -140,30 +140,46 @@ priv fn kgfx_expected_len(width: u32, height: u32, bpp: u64, limit: u64) -> Resu
 }
 
 /// Unpacks a zlib stream of at most `limit` bytes. `expected` is their number if it is known, or zero.
-priv fn kgfx_inflate(data: [u8], limit: u64, expected: u64) -> Result<Vec<u8>, KgfxImageError> {
+/// `work` counts what came out, and for a broken stream what could have.
+priv fn kgfx_inflate(data: [u8], limit: u64, expected: u64, mut work: u64) -> Result<Vec<u8>, KgfxImageError> {
     // The program chooses the size: reserve no more than this much data can unpack to.
-    let out: Vec<u8> = Vec.with_capacity_u8(std.num.min(expected, data.len() * 1032))
+    let out: Vec<u8> = Vec.with_capacity_u8(kgfx_unpacked(data.len(), expected))
     match try std.compress.deflate.inflate_zlib_consumed_into(data, std.compress.deflate.Options { max_out: limit }, mut out) {
-        .Ok(_) => .Ok(out)
-        .Err(.OutputTooLarge) => .Err(KgfxImageError.StorageFull)
-        .Err(_) => .Err(KgfxImageError.DecompressionFailed)
+        .Ok(_) => {
+            work += out.len()
+            .Ok(out)
+        }
+        .Err(e) => {
+            work += kgfx_unpacked(data.len(), limit)
+            .Err(if e is .OutputTooLarge { KgfxImageError.StorageFull } else { KgfxImageError.DecompressionFailed })
+        }
     }
 }
 
+/// The most bytes that `length` packed ones turn into, of which at most `limit` are kept.
+@overflow(wrap)
+priv fn kgfx_unpacked(length: u64, limit: u64) -> u64 { std.num.min(length * 1032, limit) }
+
 /// Turns a transmitted payload into pixels: raw or PNG, each possibly zlib-compressed (`o=z`). A transmission
 /// keeps exactly the pixels its geometry names. An animation frame may carry complete excess
-/// pixels, which are dropped, but never fewer.
-priv fn kgfx_complete_pixels(format: ImageFormat, compressed: bool, width: u32, height: u32, data: [u8], animation: bool, limit: u64) -> Result<KgfxPixels, KgfxImageError> {
+/// pixels, which are dropped, but never fewer. `work` counts what unpacking took.
+priv fn kgfx_complete_pixels(format: ImageFormat, compressed: bool, width: u32, height: u32, data: [u8], animation: bool, limit: u64, mut work: u64) -> Result<KgfxPixels, KgfxImageError> {
     if format == ImageFormat.Png {
         if compressed {
-            let file: Vec<u8> = kgfx_inflate(data, limit, 0)?
-            return kgfx_complete_pixels(format, false, width, height, file, animation, limit)
+            let file: Vec<u8> = kgfx_inflate(data, limit, 0, mut work)?
+            return kgfx_complete_pixels(format, false, width, height, file, animation, limit, mut work)
         }
-        let png: KgfxPng = kgfx_png_decode(data, limit).map_err(|move e| match e {
-            .TooLarge => KgfxImageError.StorageFull
-            .Dimensions => KgfxImageError.DimensionsTooLarge
-            .Invalid => KgfxImageError.InvalidData
-        })?
+        let png: KgfxPng = match kgfx_png_decode(data, limit, mut work) {
+            .Ok(png) => png
+            .Err(e) => {
+                work += kgfx_unpacked(data.len(), limit)
+                return .Err(match e {
+                    .TooLarge => KgfxImageError.StorageFull
+                    .Dimensions => KgfxImageError.DimensionsTooLarge
+                    .Invalid => KgfxImageError.InvalidData
+                })
+            }
+        }
         if png.width == 0u32 || png.height == 0u32 {
             return .Err(KgfxImageError.DimensionsRequired)
         }
@@ -172,7 +188,7 @@ priv fn kgfx_complete_pixels(format: ImageFormat, compressed: bool, width: u32, 
     let bpp: u64 = if format == ImageFormat.Rgb { 3u64 } else { 4u64 }
     let expected: u64 = kgfx_expected_len(width, height, bpp, limit)?
     if compressed {
-        let inflated: Vec<u8> = kgfx_inflate(data, limit, expected)?
+        let inflated: Vec<u8> = kgfx_inflate(data, limit, expected, mut work)?
         if inflated.len() < expected || (!animation && inflated.len() != expected) {
             return .Err(KgfxImageError.InvalidData)
         }
@@ -210,7 +226,7 @@ priv fn kgfx_frame_error_message(error: KgfxFrameError) -> str {
 /// Returns the reply, and the stored image id (0 when nothing was stored).
 priv fn kgfx_finish_transmission(mut st: KgfxState, pend: KgfxPending) -> (KgfxReply, u32, bool) {
     let t: KgfxTransmission = pend.transmission
-    let pixels: KgfxPixels = match kgfx_complete_pixels(t.format, t.compressed, t.width, t.height, pend.data.view_of(), false, kgfx_image_limit(st)) {
+    let pixels: KgfxPixels = match kgfx_complete_pixels(t.format, t.compressed, t.width, t.height, pend.data.view_of(), false, kgfx_image_limit(st), mut st.work) {
         .Ok(p) => p
         .Err(e) => return (kgfx_reply_error(pend.image_id, pend.image_number, pend.placement_id, kgfx_image_error_message(e)), 0u32, false)
     }
@@ -334,7 +350,7 @@ priv fn kgfx_transmission_of(control: KgfxControl) -> KgfxTransmission {
 }
 
 /// `a=q`: validates a transmission without storing it.
-priv fn kgfx_query(cmd: KgfxCommand, t: KgfxTransmission, limit: u64) -> KgfxReply {
+priv fn kgfx_query(cmd: KgfxCommand, t: KgfxTransmission, limit: u64, mut work: u64) -> KgfxReply {
     // The answer names the image, so there is none without an id. A number does not stand for one here.
     if cmd.image_id == 0u32 { return kgfx_silent_reply() }
     if t.medium != KgfxMedium.Direct {
@@ -346,7 +362,7 @@ priv fn kgfx_query(cmd: KgfxCommand, t: KgfxTransmission, limit: u64) -> KgfxRep
     if cmd.data.len() > limit {
         return kgfx_reply_error(cmd.image_id, cmd.image_number, cmd.placement_id, kgfx_image_error_message(.StorageFull))
     }
-    match kgfx_complete_pixels(t.format, t.compressed, t.width, t.height, cmd.data.view_of(), false, limit) {
+    match kgfx_complete_pixels(t.format, t.compressed, t.width, t.height, cmd.data.view_of(), false, limit, mut work) {
         .Ok(_) => kgfx_ok_reply(cmd.image_id, cmd.image_number, cmd.placement_id)
         .Err(e) => kgfx_reply_error(cmd.image_id, cmd.image_number, cmd.placement_id, kgfx_image_error_message(e))
     }
@@ -574,7 +590,7 @@ priv fn kgfx_frame_finish(mut st: KgfxState, move pend: KgfxPending) -> KgfxStep
     let load: KgfxFrameLoad = pend.frame ?? return kgfx_no_reply_step()
     let keys: KgfxFrameTransmit = load.keys
     let t: KgfxTransmission = keys.transmission
-    let pixels: KgfxPixels = match kgfx_complete_pixels(t.format, t.compressed, t.width, t.height, pend.data.view_of(), true, kgfx_image_limit(st)) {
+    let pixels: KgfxPixels = match kgfx_complete_pixels(t.format, t.compressed, t.width, t.height, pend.data.view_of(), true, kgfx_image_limit(st), mut st.work) {
         .Ok(p) => p
         .Err(e) => return kgfx_frame_failure(pend.image_id, pend.image_number, pend.placement_id, keys.edit_frame, kgfx_animation_image_error_message(e))
     }
@@ -674,7 +690,7 @@ priv fn kgfx_execute(mut st: KgfxState, body: [u8], ctx: KgfxContext) -> KgfxOut
         }
     }
     let step: KgfxStep = match cmd.control {
-        .Query(t) => KgfxStep { reply: kgfx_query(cmd, t, kgfx_image_limit(st)), cursor: none, changed: false }
+        .Query(t) => KgfxStep { reply: kgfx_query(cmd, t, kgfx_image_limit(st), mut st.work), cursor: none, changed: false }
         .Transmit(_) => kgfx_transmit_step(mut st, move cmd, .None, ctx, grid)
         .TransmitAndDisplay(_, d) => kgfx_transmit_step(mut st, move cmd, .Some(d), ctx, grid)
         .TransmitFrame(keys) => kgfx_frame_step(mut st, move cmd, keys, ctx, grid)

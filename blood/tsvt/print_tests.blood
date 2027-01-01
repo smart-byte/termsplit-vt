@@ -157,10 +157,10 @@ test "REP with a large count fills the scrollback and ends in the right column" 
 }
 
 test "REP inside side margins and without wraparound ends as if it had printed everything" {
-    for setup in ["\x1b[?69h\x1b[3;4s\x1b[H", "\x1b[?69h\x1b[2;4s\x1b[2;3r\x1b[2;2H", "\x1b[?7l", "\x1b[?7l\x1b[4h", "\x1b[?1049h\x1b[4h", "\x1b[?69h\x1b[2;6s\x1b[H"] {
-        for c in ["x", "漢"] {
-            let t = test_terminal(6, 3, "abcdef\r\nghijkl\r\nmno$setup$c\x1b[1000b")
-            let same = test_terminal(6, 3, "abcdef\r\nghijkl\r\nmno$setup${test_repeat(c, 1001)}")
+    for setup in ["\x1b[?69h\x1b[3;4s\x1b[H", "\x1b[?69h\x1b[2;4s\x1b[2;3r\x1b[2;2H", "\x1b[?7l", "\x1b[?7l\x1b[4h", "\x1b[?1049h\x1b[4h", "\x1b[?69h\x1b[2;6s\x1b[H", "\x1b[?69h\x1b[2;4s\x1b[1;6H"] {
+        for (c, count) in [("x", 1000u64), ("x", 1001), ("漢", 1000)] {
+            let t = test_terminal(6, 3, "abcdef\r\nghijkl\r\nmno$setup$c\x1b[${count}b")
+            let same = test_terminal(6, 3, "abcdef\r\nghijkl\r\nmno$setup${test_repeat(c, count + 1)}")
             assert test_screen(t) == test_screen(same)
             assert t.cursor() == same.cursor()
         }

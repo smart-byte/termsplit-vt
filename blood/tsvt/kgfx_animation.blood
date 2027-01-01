@@ -196,6 +196,7 @@ priv fn kgfx_expand_root(mut st: KgfxState, at: u64) -> Option<u64> {
     let prospective: u64 = st.total_bytes + more
     if prospective > st.max_bytes && !kgfx_evict_bytes(mut st, prospective - st.max_bytes, id) { return .None }
     let now: u64 = kgfx_image_index(st, id)?
+    st.work += more * 4
     st.images[now].data = kgfx_expand_rgb(st.images[now].data.view_of())
     st.images[now].format = ImageFormat.Rgba
     st.total_bytes = st.total_bytes + more
@@ -225,6 +226,7 @@ priv fn kgfx_frame_number(st: KgfxState, image_id: u32, edit: u32) -> Option<u32
 priv fn kgfx_compose_onto(mut st: KgfxState, at: u64, number: u64, src: [u8], src_w: u32, src_h: u32, x: u32, y: u32, blend: KgfxBlend) {
     let width: u32 = st.images[at].width
     let height: u32 = st.images[at].height
+    st.work += src_w.to_u64() * src_h.to_u64() * 4
     if number == 1u64 {
         kgfx_compose_rect(mut st.images[at].data, width, height, src, src_w, src_h, x, y, blend)
     } else {
@@ -274,6 +276,7 @@ priv fn kgfx_append_frame(mut st: KgfxState, image_id: u32, frame_width: u32, fr
         return .Err(KgfxFrameError.StorageLimitExceeded)
     }
     let now: u64 = kgfx_image_index(st, image_id) ?? return .Err(KgfxFrameError.ImageNotFound)
+    st.work += frame_len / 2 + frame_width.to_u64() * frame_height.to_u64() * 4
     let canvas: Vec<u8> = match kgfx_base_pixels(st, now, std.num.max(keys.base_frame, 1u32)) {
         .Some(base) if keys.base_frame > 0u32 => std.slice.to_vec(base)
         _ => {

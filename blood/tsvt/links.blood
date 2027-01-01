@@ -25,7 +25,7 @@ priv struct LinkTable {
     free: Vec<u32>
     /// Explicit links by hash, open addressing; zero marks a free slot.
     slots: buf<u32>
-    /// Occupied slots.
+    /// At least as many as there are occupied slots.
     explicit: u64 = 0
     live: u64 = 0
     limit: u64 = LINK_LIMIT_MIN
@@ -70,31 +70,36 @@ priv fn link_close(mut t: Terminal) {
     pen_changed(mut t)
 }
 
-/// Where an explicit link is in `slots`, or the free slot it would get. There has to be one.
-priv fn link_slot(table: LinkTable, id: [u8], uri: [u8]) -> u64 {
+/// Where an explicit link is in `slots`, or the free slot it would get. `None` when too many others took its
+/// slots.
+priv fn link_slot(table: LinkTable, id: [u8], uri: [u8]) -> Option<u64> {
     let mask = table.slots.len() - 1
     let at = link_hash(id, uri) & mask
-    loop {
+    for _ in 0..PROBES_MAX {
         let n = table.slots.get(at)
-        if n == 0 { return at }
+        if n == 0 { return .Some(at) }
         let i = (n - 1).to_u64()
-        if table.items[i].id.view_of().eq(id) && table.items[i].uri.view_of().eq(uri) { return at }
+        if table.items[i].id.view_of().eq(id) && table.items[i].uri.view_of().eq(uri) { return .Some(at) }
         at = (at + 1) & mask
     }
+    .None
 }
 
 priv fn link_known(table: LinkTable, id: [u8], uri: [u8]) -> bool {
-    id.len() != 0 && table.slots.len() != 0 && table.slots.get(link_slot(table, id, uri)) != 0
+    if id.len() == 0 || table.slots.len() == 0 { return false }
+    let .Some(at) = link_slot(table, id, uri) else { return false }
+    table.slots.get(at) != 0
 }
 
 priv fn link_intern(mut table: LinkTable, id: [u8], move uri: std.bytes.Bytes) -> u32 {
     if id.len() != 0 {
         if (table.explicit + 1) * 2 > table.slots.len() { links_rehash(mut table) }
-        let at = link_slot(table, id, uri.view_of())
-        let n = table.slots.get(at)
-        if n != 0 { return n }
-        table.slots.set(at, link_next_number(table))
-        table.explicit += 1
+        if link_slot(table, id, uri.view_of()) is .Some(at) {
+            let n = table.slots.get(at)
+            if n != 0 { return n }
+            table.slots.set(at, link_next_number(table))
+            table.explicit += 1
+        }
     }
     table.bytes += link_bytes(id, uri.view_of())
     let own: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -127,8 +132,13 @@ priv fn links_rehash(mut table: LinkTable) {
     for i in 0..table.items.len() {
         if table.items[i].id.len() == 0 { continue }
         let at = link_hash(table.items[i].id.view_of(), table.items[i].uri.view_of()) & (size - 1)
-        while slots.get(at) != 0 { at = (at + 1) & (size - 1) }
-        slots.set(at, (i + 1).to_u32())
+        for _ in 0..PROBES_MAX {
+            if slots.get(at) == 0 {
+                slots.set(at, (i + 1).to_u32())
+                break
+            }
+            at = (at + 1) & (size - 1)
+        }
     }
     table.slots = move slots
     table.explicit = explicit

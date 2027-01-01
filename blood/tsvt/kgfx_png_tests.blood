@@ -1,14 +1,19 @@
 namespace tsvt
 
+priv fn png_decode(src: [u8], limit: u64 = KGFX_IMAGE_MAX_BYTES) -> Result<KgfxPng, KgfxPngError> {
+    let work: u64 = 0
+    kgfx_png_decode(src, limit, mut work)
+}
+
 test "png sample decodes to two gray pixels" {
     let src: [u8] = b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x02\x08\x00\x00\x00\x00\xbc\xea\xe9\xfb\x00\x00\x00\x0f\x49\x44\x41\x54\x78\x01\x01\x04\x00\xfb\xff\x00\x8b\x00\x14\x01\xb9\x00\xa0\xae\xd3\xd5\x72\x00\x00\x00\x30\x49\x45\x4e\x44\xae\x42\x60\x82"
     assert src.len() == 72
-    let r: Result<KgfxPng, KgfxPngError> = kgfx_png_decode(src)
+    let r: Result<KgfxPng, KgfxPngError> = png_decode(src)
     assert r.is_ok()
 }
 
 priv fn kgfx_png_test_rgba(src: [u8], want: [u8]) -> bool {
-    match kgfx_png_decode(src) {
+    match png_decode(src) {
         .Ok(p) => {
             if p.rgba.len() != want.len() {
                 return false
@@ -25,7 +30,7 @@ priv fn kgfx_png_test_rgba(src: [u8], want: [u8]) -> bool {
 }
 
 priv fn kgfx_png_test_rejects(src: [u8]) -> bool {
-    match kgfx_png_decode(src) {
+    match png_decode(src) {
         .Ok(_) => false
         .Err(_) => true
     }
@@ -120,13 +125,13 @@ test "a PNG with a side over the limit is refused by its header" {
         let head = std.bytes.Bytes.new()
         head.push_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR")
         head.push_bytes(side)
-        assert kgfx_png_decode(head.view_of()) is .Err(.Dimensions)
+        assert png_decode(head.view_of()) is .Err(.Dimensions)
     }
 }
 
 test "a PNG whose unpacked rows are larger than the limit is refused" {
     // One pixel of 16-bit RGBA: eight bytes to unpack for four that are kept.
     let src: [u8] = b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x10\x06\x00\x00\x00\x4f\x85\x18\xca\x00\x00\x00\x0b\x49\x44\x41\x54\x78\x9c\x63\x60\x80\x02\x00\x00\x09\x00\x01\xfb\x52\xb8\xa9\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82"
-    assert kgfx_png_decode(src, 16) is .Ok(_)
-    assert kgfx_png_decode(src, 4) is .Err(.TooLarge)
+    assert png_decode(src, 16) is .Ok(_)
+    assert png_decode(src, 4) is .Err(.TooLarge)
 }

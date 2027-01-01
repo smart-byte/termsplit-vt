@@ -150,9 +150,10 @@ encoder decides. Three cases remain:
 ## Bounds
 
 - The limit of the scrollback in rows is exact. Ghostty drops whole pages of rows.
-- `CSI n b` (REP) prints at most one screenful where characters have to be printed one by one: insert mode,
-  margins, no autowrap, mapped character sets. The screen and the cursor end the same. Fewer copies of that one
-  character reach the scrollback: `4 2 100 '\x1b(0q\x1b[100b'`.
+- `CSI n b` (REP) prints at most one screenful where characters have to be printed one by one (insert mode,
+  margins, no autowrap, mapped character sets) and where scrolling moves images inside margins. The screen and
+  the cursor end the same. Fewer copies of that one character reach the scrollback:
+  `4 2 100 '\x1b(0q\x1b[100b'`.
 - A title longer than 1,024 bytes is cut between two characters. Ghostty cuts it at byte 1,024.
 - Images: at most 4,096 images and 4,096 placements per screen. The data of an image is unpacked only up to
   `graphics_bytes`; the program then gets `ENOSPC`.
