@@ -62,7 +62,7 @@ if [ -n "${TSVT_PREBUILT_BLOOD:-}" ]; then
     cp "$TSVT_PREBUILT_BLOOD" "$OUT_DIR/libtsvt_blood.a"
     cp "$(dirname "$TSVT_PREBUILT_BLOOD")/blood_gen.h" "$OUT_DIR/blood_gen.h"
 else
-    (cd "$PACKAGE_DIR" && blood build --emit staticlib \
+    (cd "$PACKAGE_DIR" && blood build --emit staticlib --lto full \
         --emit-header "$OUT_DIR/blood_gen.h" -o "$OUT_DIR/libtsvt_blood.a")
 fi
 cp "$HEADER" "$OUT_DIR/tsvt.h"

@@ -50,7 +50,7 @@ MUSL_PACKAGES="apk add --no-cache bash binutils libgcc make clang compiler-rt ll
 compile_linux() { # TARGET
     local dir="$WORK/$1"
     mkdir -p "$dir"
-    (cd "$PACKAGE_DIR" && blood build --target "${1/-linux-/-unknown-linux-}" --emit staticlib \
+    (cd "$PACKAGE_DIR" && blood build --target "${1/-linux-/-unknown-linux-}" --emit staticlib --lto full \
         --emit-header "$dir/blood_gen.h" -o "$dir/libtsvt_blood.a") > "$dir/blood.log" 2>&1 \
         || { tail -n 20 "$dir/blood.log" >&2; return 1; }
 }
@@ -74,7 +74,7 @@ build_macos() {
     export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.4}"
     local dir="$WORK/aarch64-macos"
     mkdir -p "$dir"
-    (cd "$PACKAGE_DIR" && blood build --emit staticlib --emit-header "$dir/blood_gen.h" \
+    (cd "$PACKAGE_DIR" && blood build --emit staticlib --lto full --emit-header "$dir/blood_gen.h" \
         -o "$dir/libtsvt_blood.a") > "$dir/blood.log" 2>&1 || { tail -n 20 "$dir/blood.log" >&2; return 1; }
     TSVT_PREBUILT_BLOOD="$dir/libtsvt_blood.a" bash "$SCRIPT_DIR/build.sh" "$dir/out" > "$dir/build.log" 2>&1 \
         || { tail -n 20 "$dir/build.log" >&2; return 1; }

@@ -9,6 +9,8 @@ All notable changes to TermSplit VT for Blood are documented in this file. The e
 ### Changed
 
 - The engine is built with Blood 0.0.28.
+- The C library and the browser module are built with `--lto full`. The default splits a program into pieces
+  that are optimized apart, which costs speed.
 
 ## [0.1.0] - 2026-12-31
 

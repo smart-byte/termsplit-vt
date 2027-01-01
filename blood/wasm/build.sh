@@ -43,7 +43,7 @@ grep -q 'version 132 ' <<< "$wasm_opt_version" || fail "Binaryen 132 required, f
 RAW="$(mktemp -d)"
 trap 'rm -rf -- "$RAW"' EXIT
 
-(cd "$SCRIPT_DIR" && blood build --target wasm32-unknown-unknown --emit cdylib -o "$RAW/raw.wasm")
+(cd "$SCRIPT_DIR" && blood build --target wasm32-unknown-unknown --emit cdylib --lto full -o "$RAW/raw.wasm")
 "$WASM_OPT" "$RAW/raw.wasm" -O3 --const-hoisting --vacuum --optimize-stack-ir \
   --enable-bulk-memory --enable-nontrapping-float-to-int --enable-simd --enable-sign-ext \
   --enable-mutable-globals --enable-multivalue --enable-reference-types \

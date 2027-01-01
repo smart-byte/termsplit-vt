@@ -6,7 +6,7 @@ All notable changes to `@termsplit/terminal` are documented in this file.
 
 ### Changed
 
-- The engine is built with Blood 0.0.28.
+- The engine is built with Blood 0.0.28 and optimized as a whole.
 
 ## [0.1.0] - 2026-12-31
 

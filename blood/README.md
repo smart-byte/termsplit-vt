@@ -531,6 +531,9 @@ blood run consumer.main
 from that lock file, and needs `git` on the `PATH`. `blood pkg fetch` alone fails in a new folder, because the
 lock file does not exist yet.
 
+Build a program that you ship with `blood build --lto full consumer.main`. Without `--lto full`, Blood optimizes
+parts of the program apart, and the engine needs about 4 % more instructions.
+
 ## Running the examples and tests
 
 ```sh
