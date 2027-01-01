@@ -381,7 +381,8 @@ static tsvt_terminal tsvt_open(const Plan *p)
     c.rows = p->rows;
     c.scrollback_rows = p->scrollback ? TSVT_MAX_SCROLLBACK : 0;
     c.events = false;
-    c.graphics_bytes = 1 << 20;
+    /* Images are not compared. Without them there is no Sixel, and so no trace of it in the replies, either. */
+    c.graphics_bytes = p->whole ? 1 << 20 : 0;
     tsvt_terminal t = tsvt_new(&c);
     if (!t) { fprintf(stderr, "tsvt_new failed\n"); exit(2); }
     tsvt_set_cell_size(t, CELL_WIDTH, CELL_HEIGHT);
@@ -457,7 +458,7 @@ static GhosttyGridRef grid_ref(GhosttyTerminal t, size_t row, unsigned column)
 }
 
 static bool cell_differs(tsvt_terminal t, size_t row, unsigned x, const tsvt_cell *ours, const GhosttyGridRef *ref,
-                         const GhosttyColorRgb *palette, Difference *d)
+                         const GhosttyColorRgb *palette, bool look, Difference *d)
 {
     GhosttyCell cell;
     GhosttyCellContentTag tag = GHOSTTY_CELL_CONTENT_CODEPOINT;
@@ -499,6 +500,7 @@ static bool cell_differs(tsvt_terminal t, size_t row, unsigned x, const tsvt_cel
     if (m > 256) m = 256;
     if (m != n || memcmp(mine, theirs, n * sizeof *mine))
         return differs(d, "text", "cell %u of row %zu: U+%04X (%zu scalars) here, U+%04X (%zu) there", x, row, mine[0], m, theirs[0], n);
+    if (!look) return false;
     if (ours->width != (uint32_t)wide)
         return differs(d, ours->width == 3 || wide == GHOSTTY_CELL_WIDE_SPACER_HEAD ? "placeholder" : "width", "cell %u of row %zu: width %u here, %d there", x, row, ours->width, (int)wide);
 
@@ -527,7 +529,7 @@ static bool cell_differs(tsvt_terminal t, size_t row, unsigned x, const tsvt_cel
 }
 
 static bool row_differs(tsvt_terminal t, GhosttyTerminal g, size_t row, unsigned cols, const GhosttyColorRgb *palette,
-                        tsvt_cell *cells, Difference *d)
+                        tsvt_cell *cells, bool look, Difference *d)
 {
     GhosttyGridRef first = grid_ref(g, row, 0);
     GhosttyRow r;
@@ -543,10 +545,10 @@ static bool row_differs(tsvt_terminal t, GhosttyTerminal g, size_t row, unsigned
     for (unsigned x = 0; x < cols; x++) {
         GhosttyGridRef ref = first;
         ref.x = (uint16_t)x;
-        if (cell_differs(t, row, x, &cells[x], &ref, palette, d)) return true;
+        if (cell_differs(t, row, x, &cells[x], &ref, palette, look, d)) return true;
     }
     uint32_t theirs = (wrap ? TSVT_ROW_WRAP : 0u) | (continued ? TSVT_ROW_CONTINUED : 0u) | (uint32_t)prompt << 2;
-    if (flags != theirs) return differs(d, "row marks", "row %zu: %x here, %x there", row, flags, theirs);
+    if (look && flags != theirs) return differs(d, "row marks", "row %zu: %x here, %x there", row, flags, theirs);
     return false;
 }
 
@@ -643,7 +645,10 @@ static bool state_differs(tsvt_terminal t, const Bytes *replies, Ghostty *g, Dif
         return differs(d, "scrollback", "%zu rows here, %zu there", tsvt_scrollback_rows(t), history);
     tsvt_cell *cells = need(calloc(cols, sizeof *cells));
     bool found = false;
-    for (size_t row = 0; row < history + rows && !found; row++) found = row_differs(t, g->terminal, row, cols, palette, cells, d);
+    /* All of the text first: where cells moved, it says more than how one of them looks. */
+    for (int look = 0; look < 2; look++)
+        for (size_t row = 0; row < history + rows && !found; row++)
+            found = row_differs(t, g->terminal, row, cols, palette, cells, look, d);
     free(cells);
     return found || text_differs("replies", replies->bytes, replies->length, g->replies.bytes, g->replies.length, d);
 }
@@ -784,9 +789,11 @@ static unsigned traits(const Item *item)
     if (is_csi(s, n, "?", "", "h", params))
         return (has_parameter(params, 2027) ? CLUSTERS : 0u) | (has_parameter(params, 69) ? MARGINS : 0u) | (has_parameter(params, 3) ? COLUMNS : 0u);
     if (is_csi(s, n, "?", "", "l", params)) return (has_parameter(params, 7) ? NO_WRAP : 0u) | (has_parameter(params, 3) ? COLUMNS : 0u);
+    /* Restoring DECCOLM clears the screen, too, even if it was never saved. */
+    if (is_csi(s, n, "?", "", "r", params)) return has_parameter(params, 3) ? COLUMNS : 0u;
     if (is_csi(s, n, "", "", "rs", params)) return MARGINS;
-    if (is_csi(s, n, "", "", "J", params)) return ERASED | CLEARED;
-    if (is_csi(s, n, "", "", "XPK@", params) || is_csi(s, n, "?", "", "JK", params) || is_csi(s, n, "", "'", "}~", params)) return ERASED;
+    if (is_csi(s, n, "", "", "J", params) || is_csi(s, n, "?", "", "J", params)) return ERASED | CLEARED;
+    if (is_csi(s, n, "", "", "XPK@", params) || is_csi(s, n, "?", "", "K", params) || is_csi(s, n, "", "'", "}~", params)) return ERASED;
     if (is_csi(s, n, "", "", "b", params)) return REPEAT;
     if (is_string(s, n, ']', "133;")) return PROMPT;
     if (n == 3 && !memcmp(s, "\x1b#8", 3)) return CLEARED;

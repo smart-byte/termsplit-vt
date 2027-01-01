@@ -208,6 +208,8 @@ for no longer than about a second, then draw the new one. The embedder does that
 **Images.** A terminal shows images only when `graphics_bytes` in the configuration is not zero. Give it
 the size of a cell with `tsvt_set_cell_size`: the size of an image on the screen follows from it.
 `tsvt_images` lists what to draw, each with its place, its size and the part of the image to show.
+Programs can send Sixel images, too, once the size of a cell is set. Such an image belongs to the cells under it, so ask
+for the list again whenever rows changed.
 Images that a program shows through Unicode placeholder cells come from `tsvt_placeholder_images`, row by
 row, in the same form. Animations move on when the embedder calls `tsvt_images_tick` at the time it asks
 for in `next_ms`. A program on the same machine can also leave an image in a file or in shared memory. With

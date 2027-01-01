@@ -1060,6 +1060,12 @@ static void test_images(void)
     CHECK(tsvt_image_info(t, 99, &info) == false);
     CHECK(tsvt_images_revision(t) != 0);
     CHECK(tsvt_images(t, placed, 0) == 1);
+    /* A Sixel image, of which a character covers the first of two cells. */
+    feed(t, "\x1b[3;2H\x1bPq#1;2;100;0;0#1!18~\x1b\\x");
+    CHECK(tsvt_images(t, placed, 2) == 2);
+    CHECK(placed[0].z < 0 && placed[0].column == 2 && placed[0].row == 2 && placed[0].columns == 1);
+    CHECK(placed[0].source_x == 9 && placed[0].source_width == 9 && placed[0].source_height == 6);
+    CHECK(tsvt_image_info(t, placed[0].image_id, &info) && info.channels == 4);
     CHECK(tsvt_free(t));
 }
 

@@ -187,7 +187,7 @@ export class WasmTerminal {
   /**
    * Sets the size of a cell in pixels, at most 65,535 each. Programs that ask get it, and one that
    * turned mode 2048 on hears of the change. Until the first call questions for sizes in pixels stay
-   * unanswered.
+   * unanswered, and there are no Sixel images.
    */
   setCellSize(width: number, height: number): void;
   /**

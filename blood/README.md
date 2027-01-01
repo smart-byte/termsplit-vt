@@ -314,19 +314,21 @@ under the second one:
 
 ## Images
 
-Kitty graphics placements are read with `images` and `image`, and their pixels with `image_pixels`, which
-gives the pixels in the format that `ImageInfo.format` names, eight bits per channel. `tick_images(now_ms)`
-advances the animations: it returns `ImageTick { changed, next_delay_ms }`, where `next_delay_ms` is the time
-until the next frame of an animation, or `None` when nothing animates. `images_revision` changes when the
-images or their placements do.
+Images come from the Kitty graphics protocol and as Sixel. Their placements are read with `images` and
+`image`, and their pixels with `image_pixels`, which gives the pixels in the format that `ImageInfo.format`
+names, eight bits per channel. `tick_images(now_ms)` advances the animations: it returns
+`ImageTick { changed, next_delay_ms }`, where `next_delay_ms` is the time until the next frame of an
+animation, or `None` when nothing animates. `images_revision` changes when the images or their placements do.
 
 An `ImagePlacement` names the cell where the image starts and the offset inside of that cell, the part of the
 image to show, and the size to draw it at in pixels, which need not fill the cells. Set `Host.cell_width` and
-`Host.cell_height` first: all of this depends on them. Images that a program shows through Unicode placeholder
-cells come from `placeholder_images`, row by row, in the same form. `images_above` also lists what is in the
-scrollback, for a renderer that scrolls back. Image data is stored only up to
-`Config.graphics_bytes`; an image that does not fit gets `ENOSPC: image storage full` in the reply to the
-program.
+`Host.cell_height` first: all of this depends on them, and without them a program is told that there is no
+Sixel. A Sixel image belongs to the cells under it, so it has one placement for each rectangle of them that is
+left, always with `z` -1, and its list changes with the cells and not only with `images_revision`. Images that
+a program shows through Unicode placeholder cells come from `placeholder_images`, row by row, in the same
+form. `images_above` also lists what is in the scrollback, for a renderer that scrolls back. Image data is
+stored only up to `Config.graphics_bytes`; an image that does not fit gets `ENOSPC: image storage full` in the
+reply to the program.
 
 ```blood
 pub fn images_report() -> str {
@@ -352,7 +354,7 @@ pub fn images_report() -> str {
 ## Snapshots
 
 `snapshot` writes both screens, the scrollback, the modes, the styles and hyperlinks, and a sequence that is
-still incomplete, and with `images` the Kitty graphics as plain pixels; `images_bytes` tells how much they
+still incomplete, and with `images` the images as plain pixels; `images_bytes` tells how much they
 add. Left out are extra cursors, registered glyphs, a clipboard write and a notification that are still
 arriving (OSC 5522 and OSC 99), the permissions that the user gave for such writes and reads, the registration
 of a program for drops (OSC 72) and an image in a file that waits for its answer. `restore` takes the size and
@@ -375,7 +377,8 @@ pub fn snapshot_report() -> str {
 }
 ```
 
-Only this engine reads snapshots. Version 0.1 reads those of later versions as long as they have no images.
+Only this engine reads snapshots. Version 0.1 reads those of later versions as long as they have no images
+and neither of the modes 80 and 8452 is set.
 For any other terminal, such as the one of a user who attaches to a session, write the screen as VT sequences
 and send them to a new terminal of the same size:
 
@@ -415,7 +418,7 @@ Every input is bounded. The limits are these:
 | Queued events | 1024, or one with more than 64 KiB of data; `write` stops after the sequence that reaches the limit, and one sequence adds at most about 1,000 |
 | Waiting replies | 1 MiB; `write` stops after the sequence that reaches the limit |
 | Scrollback | `Config.scrollback_rows`, default 10,000 rows; `scrollback_bytes`, by default without a limit, caps what the contents of all but the newest rows need, at most 1,024; their buffers can be larger by half |
-| Kitty graphics memory per screen | `Config.graphics_bytes`, default 320,000,000 bytes (0 in the C library), and as much again for an image that is still arriving; zero turns the protocol off |
+| Kitty graphics memory per screen | `Config.graphics_bytes`, default 320,000,000 bytes (0 in the C library), and as much again for an image that is still arriving; zero turns images off |
 | Kitty image placements per screen | 4096 |
 | Kitty images per screen | 4096; a new image past that removes older ones |
 | Kitty command payload | 65 MiB after encoding |
@@ -424,6 +427,7 @@ Every input is bounded. The limits are these:
 | Kitty animation frames per screen | 65,536, summed over all images of the screen |
 | Glyph protocol request | 1 MiB; 65,536 bytes of decoded payload |
 | Registered glyphs | 1024, and 16 MiB together; a new glyph removes the oldest ones |
+| Sixel image | 32 MiB of data; 4,096 pixels per side, and no wider than the rest of the row; 67,108,864 pixels drawn, counted as often as the data sets them, or the image is dropped. Its memory counts as Kitty graphics memory |
 | DCS query (XTGETTCAP) request | 8 KiB, the capture limit of a DCS string; a longer query gets no answer |
 | Clipboard | 8 MiB per OSC 52 command; 64 MiB per OSC 5522 write, with the copies for its aliases |
 | Arrow keys for a click in a prompt | 16,384; a click that needs more sends none |

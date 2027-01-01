@@ -397,7 +397,7 @@ priv fn kgfx_display(mut st: KgfxState, d: KgfxDisplay, ctx: KgfxContext, grid: 
     if d.virtual_placement && d.parent_id > 0u32 {
         return KgfxStep { reply: kgfx_reply_error(d.image_id, d.image_number, d.placement_id, "EINVAL: virtual placement cannot refer to a parent"), cursor: none, changed: false }
     }
-    let index: Option<u64> = if d.image_id != 0u32 { kgfx_image_index(st, d.image_id) } else { kgfx_image_index_by_number(st, d.image_number) }
+    let index: Option<u64> = kgfx_image_at(st, d.image_id, d.image_number)
     let at: u64 = match index {
         .Some(i) => i
         .None => return KgfxStep { reply: kgfx_reply_error(d.image_id, d.image_number, d.placement_id, "ENOENT: image not found"), cursor: none, changed: false }

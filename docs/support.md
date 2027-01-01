@@ -12,7 +12,7 @@ README](../packages/terminal/README.md#what-programs-can-use) has the details.
 | Characters | Unicode 18 widths and grapheme clusters (mode 2027), DEC special graphics, the British set |
 | Keyboard | Legacy encoding, modifyOtherKeys, and the Kitty keyboard protocol with all its flags |
 | Mouse | X10, normal, button and any-event tracking; UTF-8, SGR, URXVT and SGR-pixel formats; pointer shapes |
-| Images | Kitty graphics: direct and chunked transfer, PNG, placements, animation, Unicode placeholders |
+| Images | Kitty graphics: direct and chunked transfer, PNG, placements, animation, Unicode placeholders; Sixel |
 | Clipboard | OSC 52 and the Kitty clipboard protocol (OSC 5522), as events that you allow or refuse |
 | Drag and drop | Drops into the terminal with the Kitty protocol (OSC 72), not drags out of it |
 | Hyperlinks | OSC 8 |
@@ -30,8 +30,8 @@ README](../packages/terminal/README.md#what-programs-can-use) has the details.
 
 ## Limits
 
-- Images arrive through the Kitty protocol only: no Sixel, no iTerm2 images. The engine opens no files: it asks the
-  application for images in files and shared memory. The npm package refuses them.
+- No iTerm2 images. The engine opens no files: it asks the application for images in files and shared memory. The
+  npm package refuses them.
 - The checksum report of a rectangle (DECRQCRA) is not answered, because it would let a program read the
   screen.
 - Scrollback is bounded by rows (`scrollback_rows`, 10,000 by default) and, when you set it, by bytes

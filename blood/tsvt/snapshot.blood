@@ -68,6 +68,13 @@ priv fn graphics_prune_both(mut t: Terminal) {
     graphics_prune(mut t)
     let grid = graphics_grid(t)
     kgfx_prune_before(mut t.extras[0].graphics_other, t.other.scrolled - history_count(t.other.history), grid)
+    sixel_sweep(mut t)
+    if t.other.rows == 0 { return }
+    std.mem.swap(mut t.screen, mut t.other)
+    extras_switch_screen(mut t)
+    sixel_sweep(mut t)
+    std.mem.swap(mut t.screen, mut t.other)
+    extras_switch_screen(mut t)
 }
 
 /// Bytes that the images of both screens take, also in a snapshot with images. One that is still arriving counts.
@@ -144,6 +151,8 @@ pub fn Terminal.restore(mut t: Terminal, data: [u8]) -> Result<(), SnapshotError
     print_flags_restore(mut next)
     // All of a string that waited is taken. The next byte of it is held against the limit of this terminal.
     next.host.unknown_bytes = std.u64.MAX
+    next.host.cell_width = 1
+    next.host.cell_height = 1
     let _ = next.write(unfinished.view_of())
     if next.parser.state != STATE_DCS_STRING { next.parser.capture_limit = 0 }
     if unfinished.len() != 0 && unfinished.byte(0) == INPUT_CUT_OFF { next.parser.overflow = true }
@@ -279,8 +288,8 @@ priv fn code_terminal(mut c: Coder, mut t: Terminal) {
     code(mut c, mut t.left, cols - 1)
     code(mut c, mut t.right, cols - 1)
     if t.top > t.bottom || (t.top == t.bottom && rows != 1) || t.left > t.right || (t.left == t.right && cols != 1) { c.failed = true }
-    code(mut c, mut t.modes, MODE_PASTE_EVENTS * 2 - 1)
-    code(mut c, mut t.saved_modes, MODE_PASTE_EVENTS * 2 - 1)
+    code(mut c, mut t.modes, MODE_SIXEL_RIGHT * 2 - 1)
+    code(mut c, mut t.saved_modes, MODE_SIXEL_RIGHT * 2 - 1)
     code_u32(mut c, mut t.previous, 0x10_FFFF)
     if !scalar_is_text(t.previous.to_u64()) { c.failed = true }
     code_bool(mut c, mut t.alternate)
@@ -388,6 +397,7 @@ priv fn code_pen(mut c: Coder, mut pen: Pen, mut links: LinkTable) {
     if c.reading {
         let id = decode_style(mut c, mut links)
         pen = if id == 0 { Pen {} } else { pen_of(c.styles.items.get(id)) }
+        if id != 0 && c.styles.items.get(id).attrs & ATTR_SIXEL != 0 { c.failed = true }
     } else {
         encode_style(mut c, pen_style(pen), links)
     }
@@ -398,6 +408,7 @@ priv const STYLE_SEEN: u32 = 0x8000_0000
 
 @overflow(wrap)
 priv fn encode_style(mut c: Coder, style: Style, links: LinkTable) {
+    let style = if c.images { style } else { style_shown(style) }
     let plain = Style {}
     if style == plain {
         encode_number(mut c.bytes, 0)
@@ -407,10 +418,15 @@ priv fn encode_style(mut c: Coder, style: Style, links: LinkTable) {
     let id = (c.styles.intern(Style { underline: style.underline | STYLE_SEEN, ..style }) >> 2).to_u64()
     encode_number(mut c.bytes, id)
     if id < known { return }
-    encode_number(mut c.bytes, style.fg.to_u64())
+    let sixel = style.attrs & ATTR_SIXEL != 0
+    encode_number(mut c.bytes, if sixel { 0 } else { style.fg.to_u64() })
     encode_number(mut c.bytes, style.bg.to_u64())
-    encode_number(mut c.bytes, style.underline.to_u64())
+    encode_number(mut c.bytes, if sixel { 0 } else { style.underline.to_u64() })
     encode_number(mut c.bytes, style.attrs.to_u64())
+    if sixel {
+        encode_number(mut c.bytes, style.fg.to_u64())
+        encode_number(mut c.bytes, style.underline.wrapping_add(SIXEL_SIDE.to_u32()).to_u64())
+    }
     let link = style.link.to_u64()
     if link == 0 || c.words.get(link) != 0 {
         encode_number(mut c.bytes, if link == 0 { 0 } else { c.words.get(link).to_u64() })
@@ -437,8 +453,16 @@ priv fn decode_style(mut c: Coder, mut links: LinkTable) -> u64 {
     code_color(mut c, mut style.fg)
     code_color(mut c, mut style.bg)
     code_color(mut c, mut style.underline)
-    code_u32(mut c, mut style.attrs, 0x5FF)
-    code_u32(mut c, mut style.link, links.items.len().to_u32() + 1)
+    code_u32(mut c, mut style.attrs, if c.images { ATTR_SIXEL | (((SIXEL_SIDE - 1).to_u32()) << SIXEL_ROW_SHIFT) | 0x5FF } else { 0x5FF })
+    if style.attrs < ATTR_SIXEL && style.attrs > 0x5FF { c.failed = true }
+    if style.attrs >= ATTR_SIXEL {
+        if style.attrs & 0xFFF != ATTR_SIXEL || style.fg | style.underline != 0 { c.failed = true }
+        code_word(mut c, mut style.fg)
+        // The left edge of the image can be as many columns to the left of the screen as the image has.
+        code_u32(mut c, mut style.underline, 0xFFFF + SIXEL_SIDE.to_u32())
+        style.underline -= SIXEL_SIDE.to_u32()
+    }
+    code_u32(mut c, mut style.link, if style.attrs < ATTR_SIXEL { links.items.len().to_u32() + 1 } else { 0 })
     if style.link.to_u64() > links.items.len() {
         let link = Link { id: std.bytes.Bytes.new(), uri: std.bytes.Bytes.new() }
         code_bytes(mut c, mut link.id)
@@ -523,10 +547,9 @@ priv fn encode_row(mut c: Coder, line: u64, row: [u64], styles: buf<Style>, clus
         let step: u64 = if shape == RUN_PAIRS { 2 } else { 1 }
         let blank = cell & TAG_BG_PALETTE != 0
         let end = x + step
-        while end < cells.len() && looks_same(cells[end], cell, styles) && cell_shape(cells, end) == shape && (!blank || cells[end] & CELL_PAYLOAD == cell & CELL_PAYLOAD) { end += step }
+        while end < cells.len() && looks_same(cells[end], cell, styles, c.images) && cell_shape(cells, end) == shape && (!blank || cells[end] & CELL_PAYLOAD == cell & CELL_PAYLOAD) { end += step }
         encode_number(mut c.bytes, (((end - x) / step) << RUN_COUNT_SHIFT) | ((cell & (CELL_PROTECTED | CELL_SEMANTIC)) >> RUN_MARKS_SHIFT) | shape | ((cell & CELL_TAG) >> 24))
-        let word = (cell >> 32).to_u32()
-        encode_style(mut c, if word & WORD_TABLE == 0 { style_from_inline(word) } else { styles.get((word >> 2).to_u64()) }, links)
+        encode_style(mut c, style_of(cell, styles), links)
         if blank {
             encode_number(mut c.bytes, cell & CELL_PAYLOAD)
             x = end
@@ -546,11 +569,15 @@ priv fn encode_row(mut c: Coder, line: u64, row: [u64], styles: buf<Style>, clus
     }
 }
 
-/// Whether two cells differ in nothing but their characters. A page can have a style twice.
+/// Whether two cells differ in nothing but their characters. A page can have a style twice, and without `images`
+/// a part of a Sixel image is a blank.
 @inline
-priv fn looks_same(a: u64, b: u64, styles: buf<Style>) -> bool {
+priv fn looks_same(a: u64, b: u64, styles: buf<Style>, images: bool) -> bool {
     let differs = (a ^ b) & ~CELL_PAYLOAD
-    differs == 0 || (differs & CELL_CONTENT == 0 && a & b & CELL_TABLE != 0 && styles.get(a >> 34) == styles.get(b >> 34))
+    if differs == 0 { return true }
+    if differs & CELL_CONTENT != 0 || (a | b) & CELL_TABLE == 0 { return false }
+    let (one, other) = (style_of(a, styles), style_of(b, styles))
+    if images { one == other } else { style_shown(one) == style_shown(other) }
 }
 
 @inline
@@ -611,6 +638,14 @@ priv fn decode_row(mut c: Coder, mut cells: buf<u64>, mut styles: StyleTable, mu
             _ => WIDTH_WIDE
         })
         if shape != RUN_NARROW { line |= ROW_WIDE }
+        let style = c.styles.items.get(id)
+        let sixel = style.attrs & ATTR_SIXEL != 0
+        if sixel {
+            line |= ROW_PLACEHOLDER
+            // A space each, and the image reaches over all of them.
+            let edge = style.underline.to_i32().to_i64()
+            if shape != RUN_NARROW || tag != 0 || x.to_i64() < edge || (x + count).to_i64() - edge > SIXEL_SIDE.to_i64() { c.failed = true }
+        }
         let fixed: u64 = 0
         if tag & TAG_BG_PALETTE != 0 { code(mut c, mut fixed, if tag == TAG_BG_RGB { 0xFF_FFFF } else { 0xFF }) }
         for i in 0..count {
@@ -620,7 +655,7 @@ priv fn decode_row(mut c: Coder, mut cells: buf<u64>, mut styles: StyleTable, mu
                 line |= decode_cluster(mut c, mut clusters)
             } else if tag == 0 {
                 payload = decode_number(mut c)
-                if !scalar_is_text(payload) || (shape > RUN_WIDE && payload != 0) { c.failed = true }
+                if !scalar_is_text(payload) || (shape > RUN_WIDE && payload != 0) || (sixel && payload != ' ') { c.failed = true }
                 if payload == PLACEHOLDER.to_u64() { line |= ROW_PLACEHOLDER }
             }
             if c.failed { return 0 }
@@ -700,7 +735,7 @@ priv fn parser_input(p: Parser) -> std.bytes.Bytes {
             if p.state == STATE_DCS_STRING {
                 out.push_str("\x1bP")
                 if !p.overflow { parser_input_header(p, mut out) }
-                out.push_byte('q')
+                out.push_byte(if p.overflow { 'p' } else { 'q' })
             } else {
                 let dropped = p.overflow && p.capture.len() == 0
                 out.push_str(if p.state == STATE_OSC_STRING { "\x1b]" } else if dropped { "\x1bX" } else { "\x1b_" })

@@ -43,7 +43,7 @@ priv fn esc_dispatch(mut t: Terminal, final: u8, marks: u32) {
         'V' => protection_set(mut t, PROTECT_ISO)
         'W' => protection_set(mut t, PROTECT_OFF)
         'Z' => {
-            device_primary(t.host.conformance_level, t.host.features, mut t.replies)
+            device_primary(t.host.conformance_level, sixel_on(t), t.host.features, mut t.replies)
             replies_check(mut t)
         }
         '=' => t.modes |= MODE_KEYPAD
@@ -121,7 +121,7 @@ priv fn csi_short(mut t: Terminal, final: u8, count: u64, first: u64, second: u6
             return
         }
         'c' => {
-            device_primary(t.host.conformance_level, t.host.features, mut t.replies)
+            device_primary(t.host.conformance_level, sixel_on(t), t.host.features, mut t.replies)
             replies_check(mut t)
             return
         }
@@ -294,6 +294,7 @@ priv fn csi_private(mut t: Terminal, final: u8, count: u64, first: u64) {
             t.replies.push_u64(keyboard_flags(t))
             t.replies.push_byte('u')
         }
+        'S' => if count >= 2 { sixel_report(mut t, first, t.parser.params[1].to_u64()) }
         'W' => if count == 1 && first == 5 { t.tabs = std.buf.new<u64>() }
         'm' => if count == 1 && first == 4 {
             t.replies.push_str("\x1b[")

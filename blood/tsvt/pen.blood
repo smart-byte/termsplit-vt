@@ -75,11 +75,17 @@ priv fn pen_refresh(mut t: Terminal) {
 /// The word for `style` in cells of the screen. Frees unused styles first if there may be many.
 @inline(never)
 priv fn style_intern(mut t: Terminal, style: Style) -> u32 {
+    styles_tidy(mut t)
+    t.styles.intern(style)
+}
+
+/// Frees unused styles if there may be many. Cells that are not on the screen lose theirs.
+@inline
+priv fn styles_tidy(mut t: Terminal) {
     if t.styles.free == 0 && t.styles.items.len() > t.style_limit {
         styles_collect(mut t)
         pen_changed(mut t)
     }
-    t.styles.intern(style)
 }
 
 /// Applies SGR parameters if they are colors and plain numbers of one to three digits. They start at

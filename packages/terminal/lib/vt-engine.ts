@@ -912,7 +912,7 @@ export class VtTerminal {
 
   /**
    * Serialized terminal state, including the size. `restoreSnapshot()` loads it. With `images` it has
-   * the Kitty graphics, too, as plain pixels; versions before 0.2.0 refuse one that has some. Throws
+   * the images, too, as plain pixels; versions before 0.2.0 refuse one that has some. Throws
    * when it would be larger than 128 MiB.
    */
   snapshot(options: { images?: boolean } = {}): Uint8Array {

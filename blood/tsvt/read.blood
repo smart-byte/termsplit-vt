@@ -158,6 +158,9 @@ pub struct RowRun {
 pub fn Row.new() -> Row { Row { cells: std.buf.new<u64>(), runs: std.buf.new<RowRun>() } }
 
 /// Copies row `index`. Returns false when there is no such row.
+///
+/// It is always built into the loop of a renderer, whoever else reads rows; the engine itself uses `row_read`.
+@inline(always)
 @overflow(wrap)
 pub fn Terminal.read_row(t: Terminal, index: u64, mut row: Row) -> bool {
     let kept = t.scrollback_rows()
@@ -182,7 +185,12 @@ pub fn Terminal.read_row(t: Terminal, index: u64, mut row: Row) -> bool {
     true
 }
 
+/// `Terminal.read_row` for readers that are not worth a copy of its code.
+@inline(never)
+priv fn row_read(t: Terminal, index: u64, mut row: Row) -> bool { t.read_row(index, mut row) }
+
 /// Finds the runs of `cells`. Returns whether there is a cluster.
+@inline(always)
 @overflow(wrap)
 priv fn cells_runs(cells: [u64], mut runs: buf<RowRun>) -> bool {
     if cells.len() == 0 { return false }
@@ -276,6 +284,13 @@ priv fn cell_background(cell: u64) -> u32 {
 @inline
 priv fn row_word_style(t: Terminal, row: Row, word: u32) -> Style {
     if word & WORD_TABLE == 0 { return style_from_inline(word) }
+    style_shown(row_word_look(t, row, word))
+}
+
+/// The style of a word, also with the part of a Sixel image that it stands for.
+@inline
+priv fn row_word_look(t: Terminal, row: Row, word: u32) -> Style {
+    if word & WORD_TABLE == 0 { return style_from_inline(word) }
     if row.source == 0 { t.styles.items.get((word >> 2).to_u64()) } else { row_page(t, row).styles.get((word >> 2).to_u64()) }
 }
 
@@ -303,7 +318,7 @@ pub fn Terminal.cell(t: Terminal, x: u64, y: u64) -> u64 { if y < t.rows { cell_
 pub fn Terminal.row_flags(t: Terminal, y: u64) -> u64 { if y < t.rows { line_at(t.screen, y) & ROW_META } else { 0 } }
 
 /// Style of a cell of the screen. The terminal must not have changed since the cell was read.
-pub fn Terminal.style(t: Terminal, cell: u64) -> Style { t.styles.resolve((cell >> 32).to_u32()) }
+pub fn Terminal.style(t: Terminal, cell: u64) -> Style { style_shown(t.styles.resolve((cell >> 32).to_u32())) }
 
 /// Scalars of a screen cell whose tag is `TAG_CLUSTER`. The terminal must not have changed since the
 /// cell was read.

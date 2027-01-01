@@ -48,6 +48,8 @@ priv fn dcs_begin(mut t: Terminal, final: u8) {
         t.parser.capture_limit = CAPABILITY_LIMIT
     } else if final == 'q' && t.parser.intermediates == '$' {
         t.parser.capture_limit = STRING_SLACK
+    } else if final == 'q' && t.parser.intermediates == 0 && sixel_on(t) {
+        t.parser.capture_limit = SIXEL_BYTES
     } else {
         t.parser.overflow = true
     }
@@ -66,8 +68,10 @@ priv fn string_end(mut t: Terminal, state: u8, end: StringEnd) {
         STATE_DCS_STRING => {
             if t.parser.intermediates == '+' {
                 dcs_xtgettcap_replies(payload.view_of(), true, t.host.terminal_name.view_of(), mut t.replies)
-            } else {
+            } else if t.parser.intermediates == '$' {
                 report_setting(mut t, payload.view_of())
+            } else {
+                sixel_run(mut t, payload.view_of(), t.parser.param_count > 1 && t.parser.params[1] == 1)
             }
         }
         _ => apc_apply(mut t, payload.view_of())

@@ -31,7 +31,8 @@ typedef struct {
     const char *name, *text;
 } State;
 
-/* What follows the fill. `I` stands for 4,096 images with a placement each in the scrollback. */
+/* What follows the fill. `I` stands for 4,096 images with a placement each in the scrollback, `S` for a part of a
+ * Sixel image in each row of the scrollback and for an image of its own in each cell of the first row. */
 static const State states[] = {
     {"plain", ""},
     {"background", "\x1b[41m"},
@@ -58,6 +59,7 @@ static const State states[] = {
     {"images", "I"},
     {"images, rows 2 to the last but one", "I\x1b[2;199r\x1b[199;1H"},
     {"images, two columns", "I\x1b[?69h\x1b[2;3s\x1b[9999;2H"},
+    {"Sixel images", "S"},
 };
 
 static const char *const others[] = {
@@ -73,6 +75,8 @@ static const char *const others[] = {
     "\x1b_Ga=d,d=q,x=1,y=1,z=1\x1b\\", "\x1b_Ga=d,d=r,x=1,y=9999\x1b\\", "\x1b_Ga=d,d=x,x=1\x1b\\", "\x1b_Ga=d,d=y,y=1\x1b\\", "\x1b_Ga=d,d=z,z=0\x1b\\", "\x1b_Ga=d,d=i,i=1\x1b\\", "\x1b_Ga=d,d=I,i=1\x1b\\",
     "\x1b_Ga=d,d=n,I=1\x1b\\", "\x1b_Ga=t,f=24,s=1,v=1,q=2;AAAA\x1b\\", "\x1b_Ga=T,f=24,s=1,v=1,q=2;AAAA\x1b\\", "\x1b_Ga=q,i=1,f=24,s=1,v=1;AAAA\x1b\\", "\x1b_Ga=t,I=1,f=24,s=1,v=1,q=2;AAAA\x1b\\",
     "\x1b_Ga=p,i=1,p=2,P=1,Q=1,q=2\x1b\\", "\x1b_Ga=p,i=1,p=1,r=9999,q=2\x1b\\",
+    "\x1bPq~\x1b\\", "\x1bPq~\x1b\\\n", "\x1b[H\x1bPq~\x1b\\", "\x1bP0;1q@!50?@\x1b\\", "\x1bPq!9999~\x1b\\", "\x1bPq\"1;1;9999;9999\x1b\\", "\x1b[H\x1bPq\"1;1;9999;9999\x1b\\",
+    "\x1bP0;1q\"1;1;9999;9999~\x1b\\", "\x1b[?1;1;0S", "\x1b[1;1;9999;9999;2;2$v",
 };
 
 static void *need(void *p)
@@ -159,6 +163,14 @@ static void put_glyph(Bytes *out, const char *keys)
     free(outline.bytes);
 }
 
+/* A Sixel image that sets every pixel of its first rows, over and over. */
+static void put_sixel(Bytes *out)
+{
+    put_text(out, "\x1bPq");
+    for (int i = 0; i < 2600; i++) put_text(out, "!4096~$");
+    put_text(out, "\x1b\\");
+}
+
 /* Every sequence that is repeated, each on its own. */
 static size_t sequences(Bytes **out)
 {
@@ -166,7 +178,7 @@ static size_t sequences(Bytes **out)
     static const char *const kinds[][2] = {{"", ""}, {"?", ""}, {">", ""}, {"=", ""}, {"<", ""}, {"", " "}, {"", "$"}, {"", "*"}, {"", "'"}, {"", "!"}, {"", "\""}, {"", "#"}, {"?", "$"}, {">", " "}};
     enum { KINDS = sizeof kinds / sizeof *kinds };
     static const char *const numbers[] = {"", "2", "3", "22", "9999", "1;1;9999;9999", "1;1;9999;9999;1", "1;1;9999;9999;1;2;2;1", "65;1;1;9999;9999", "233;1;1;9999;9999"};
-    size_t count = 0, room = KINDS * 10 * 63 + sizeof others / sizeof *others + 16;
+    size_t count = 0, room = KINDS * 10 * 63 + sizeof others / sizeof *others + 17;
     Bytes *list = need(calloc(room, sizeof *list));
     char text[80];
     for (size_t i = 0; i < KINDS; i++)
@@ -188,6 +200,7 @@ static size_t sequences(Bytes **out)
     put_glyph(&list[count++], "cp=E000");
     put_glyph(&list[count], "cp=E001");
     put_glyph(&list[count++], "cp=E002");
+    put_sixel(&list[count++]);
     *out = list;
     return count;
 }
@@ -236,6 +249,14 @@ static double measure(unsigned cols, unsigned rows, const State *state, const By
             put_text(&fill, command);
         }
         put_text(&fill, "\x1b[9999S\x1b[9999S");
+    }
+    if (*text == 'S') {
+        text++;
+        for (int i = 0; i < 10000 / 256 + 2; i++) put_text(&fill, "\x1b[9999;1H\x1bPq\"1;1;8;4096\x1b\\");
+        /* And one in each cell of the first row, so that no two neighbours have the same style. */
+        put_text(&fill, "\x1b[H\x1b[?8452h");
+        for (int i = 0; i < 10000; i++) put_text(&fill, "\x1bPq@\x1b\\");
+        put_text(&fill, "\x1b[?8452l");
     }
     put_text(&fill, text);
     feed(t, fill.bytes, fill.length, NULL);

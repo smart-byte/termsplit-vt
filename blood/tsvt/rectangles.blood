@@ -140,20 +140,22 @@ priv fn area_copy(mut t: Terminal, from: Area, top: u64, left: u64, whole: Area)
             let cut = cell & CELL_WIDTH == WIDTH_WIDE && col + 1 == width
             if spacer || cut { continue }
             t.screen.x = left + col
-            cell_print_copy(mut t, cell)
+            cell_print_copy(mut t, cell, left.to_u32().wrapping_sub(from.left.to_u32()))
         }
     }
     // Appending to the newest cluster changes it in place, which must not reach a copy.
     if clusters_have_room(mut t.screen, 1) { t.screen.history.page.clusters.push(0) }
     pen_changed(mut t)
+    styles_tidy(mut t)
     t.screen.x = x
     t.screen.y = y
     t.screen.pending_wrap = false
 }
 
-/// Prints `cell`, which is no spacer, under the cursor with its own style and marks.
+/// Prints `cell`, which is no spacer and comes from `by` columns further left, under the cursor with its own
+/// style and marks.
 @overflow(wrap)
-priv fn cell_print_copy(mut t: Terminal, cell: u64) {
+priv fn cell_print_copy(mut t: Terminal, cell: u64, by: u32) {
     let background = cell_background(cell)
     let blank = cell & (CELL_TAG | CELL_PAYLOAD) == 0 || background != COLOR_NONE
     t.template = cell & (CELL_STYLE | CELL_PROTECTED | CELL_SEMANTIC)
@@ -162,6 +164,10 @@ priv fn cell_print_copy(mut t: Terminal, cell: u64) {
     cell_write(mut t, if blank { ' ' } else { cell & (CELL_PAYLOAD | CELL_TAG | CELL_WIDTH) })
     if cell & CELL_TAG == TAG_CLUSTER && cell_codepoint(cell, t.screen.history.page.clusters) == PLACEHOLDER {
         line_mark(mut t.screen, t.screen.y, ROW_PLACEHOLDER)
+    }
+    if cell_is_sixel(cell, t.styles.items) {
+        line_mark(mut t.screen, t.screen.y, ROW_PLACEHOLDER)
+        sixel_moved(mut t, t.screen.y, t.screen.x, t.screen.x + 1, by)
     }
     if cell & CELL_WIDTH == WIDTH_WIDE {
         t.screen.x += 1
@@ -184,7 +190,7 @@ priv fn area_restyle(mut t: Terminal, area: Area, count: u64, reverse: bool) {
             let cell = cell_at(t.screen, x, y)
             if cell & WIDTH_TAIL != 0 { continue }
             let blank = cell & (CELL_TAG | CELL_PAYLOAD) == 0
-            if blank && !t.rectangle_extent { continue }
+            if (blank && !t.rectangle_extent) || cell_is_sixel(cell, t.styles.items) { continue }
             let word = new
             if cell >> 32 != old || cell & TAG_BG_PALETTE != 0 {
                 styles += 1

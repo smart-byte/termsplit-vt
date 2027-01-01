@@ -68,6 +68,8 @@ priv fn code_graphics(mut c: Coder, mut st: KgfxState, mut scrolled: u64, kept: 
     }
     code_pending(mut c, mut pending, mut age, images)
     if c.reading && age != 0 && !c.failed && pending.frame is .Some(load) {
+        // No program can name a Sixel image.
+        for image in st.images { if image.stored == ages[age - 1] && image.sixel is .Some(_) { c.failed = true } }
         pending.frame = .Some(KgfxFrameLoad { keys: load.keys, image_stored: ages[age - 1] })
     }
     if !c.reading || (st.max_bytes != 0 && pending.data.len() <= kgfx_image_limit(st)) { st.pending = .Some(pending) }
@@ -88,11 +90,20 @@ priv fn code_image(mut c: Coder, mut image: KgfxImage) {
     code_bool(mut c, mut image.transient)
     code_bool(mut c, mut image.implicit_id)
     if image.id == 0 || image.width == 0 || image.height == 0 { c.failed = true }
+    let sixel = image.sixel is .Some(_)
+    code_bool(mut c, mut sixel)
+    if sixel {
+        let place = image.sixel ?? SixelPlace { cell_width: 0, cell_height: 0 }
+        code_u32(mut c, mut place.cell_width, 0xFFFF)
+        code_u32(mut c, mut place.cell_height, 0xFFFF)
+        if image.format == .Rgb || image.number != 0 || place.cell_width == 0 || place.cell_height == 0 { c.failed = true }
+        image.sixel = .Some(place)
+    }
     let pixels = image.width.to_u64() * image.height.to_u64()
     code_pixels(mut c, mut image.data, pixels * if image.format == .Rgb { 3 } else { 4 })
     let frames = image.animation.frames.len()
     code(mut c, mut frames, KGFX_ANIMATION_MAX_FRAMES)
-    if frames != 0 && image.format == .Rgb { c.failed = true }
+    if frames != 0 && (image.format == .Rgb || sixel) { c.failed = true }
     code_word(mut c, mut image.animation.root_gap_ms)
     for i in 0..frames {
         if c.failed { return }
@@ -165,6 +176,10 @@ priv fn code_placements(mut c: Coder, mut st: KgfxState, mut scrolled: u64, kept
     for i in 0..count {
         let (p, row) = read[i]
         let at = images.lookup(p.image_id) ?? continue
+        if st.images[at].sixel is .Some(_) {
+            c.failed = true
+            return
+        }
         if !whole.get(i) { continue }
         if row & 1 != 0 { above = std.num.max(above, row >> 1) }
         stays.push((i, at))

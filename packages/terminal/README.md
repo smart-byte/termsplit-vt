@@ -289,8 +289,9 @@ one, and a click in the command line moves the cursor there if the shell asks fo
 or after a second. A new size or font size paints at once, also while a program
 is between `CSI ? 2026 h` and `l`, so that picture can be unfinished.
 
-Images (Kitty graphics) in PNG or as plain pixels appear under or over the text, also
-in the scrollback, and through placeholder cells on the screen. Animations run by themselves.
+Images (Kitty graphics) in PNG or as plain pixels appear under or over the text, and Sixel
+images under it, also in the scrollback, and through placeholder cells on the screen.
+Animations run by themselves.
 Each of the two screens keeps `imageStorageLimit` bytes of them, 64 MiB unless you set
 the option, at most 160,000,000; images that are placed nowhere go first, then the oldest, and `0` turns
 images off. An image is measured in CSS pixels, so a display with a higher density draws it larger than its

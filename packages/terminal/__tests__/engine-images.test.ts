@@ -1,4 +1,4 @@
-/** Images (Kitty graphics) that the engine keeps, from the program's output to the canvas. */
+/** Images (Kitty graphics and Sixel) that the engine keeps, from the program's output to the canvas. */
 
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { CanvasRenderer } from "../lib/renderer";
@@ -101,6 +101,23 @@ describe("images of an engine terminal", () => {
     const image = terminal.getImagePixels(3_000_000_000)!;
     expect([image.width, image.height]).toEqual([2, 1]);
     expect([...image.data]).toEqual([1, 2, 3, 255, 4, 5, 6, 255]);
+    terminal.free();
+  });
+
+  test("come as Sixel, too, and change with the cells under them", () => {
+    const terminal = open(10_000);
+    // Three cells of red pixels in one row.
+    terminal.write('\x1bPq"1;1;24;16#1;2;100;0;0#1!24~-!24~-!24N\x1b\\');
+    const [placement] = terminal.getGraphicsPlacements();
+    expect(placement).toMatchObject({ col: 0, row: 0, cols: 3, rows: 1, z: -1 });
+    expect([...terminal.getImagePixels(placement!.image_id)!.data.slice(0, 4)]).toEqual([
+      255, 0, 0, 255,
+    ]);
+    terminal.write("\x1b[2Gx");
+    expect(terminal.getGraphicsPlacements()).toMatchObject([
+      { col: 0, cols: 1, src: [0, 0, 8, 16] },
+      { col: 2, cols: 1, src: [16, 0, 8, 16] },
+    ]);
     terminal.free();
   });
 

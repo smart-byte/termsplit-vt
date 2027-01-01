@@ -604,7 +604,7 @@ priv fn reflow_line(mut r: Reflow, old: History, i: u64, kept: u64, cols: u64, m
         if r.first + end == r.next_pin { stop = pins_next(pins, r.next_pin, false) }
         if end == kept || r.first + end == stop { return 0 }
         let line = history_line(old, end)
-        if line & (ROW_TEXT | ROW_RUNS) == 0 || line & ROW_PROMPT_MASK != 0 { return 0 }
+        if line & (ROW_TEXT | ROW_RUNS) == 0 || line & (ROW_PROMPT_MASK | ROW_PLACEHOLDER) != 0 { return 0 }
         forms |= line
         let used = row_used(line)
         end += 1
@@ -755,6 +755,12 @@ priv fn reflow_row(mut r: Reflow, line: u64, row: u64, cells: [u64], cols: u64, 
     let x: u64 = 0
     while x < len {
         if r.pending_wrap {
+            // A picture is cut off at the edge. Its rows do not wrap.
+            if line & ROW_PLACEHOLDER != 0 && x != 0 && x < cells.len() && cell_is_sixel(cells[x], styles) && cell_is_sixel(cells[x - 1], styles) {
+                if pinned { pins_move(mut pins, r.here, row, x, 1, r.first + r.done, r.x) }
+                x += 1
+                continue
+            }
             r.flags |= ROW_WRAP
             reflow_next_row(mut r)
             r.flags = ROW_CONTINUED | (if line & ROW_PROMPT != 0 { ROW_PROMPT_CONT } else { line & ROW_PROMPT_MASK })
@@ -794,6 +800,10 @@ priv fn reflow_row(mut r: Reflow, line: u64, row: u64, cells: [u64], cols: u64, 
             }
             if line & ROW_PLACEHOLDER != 0 && cell_codepoint(cell, clusters) == PLACEHOLDER { r.flags |= ROW_PLACEHOLDER }
             let copy = history_adopt(mut r.history, cluster_move(cell, clusters, mut r.history.page.clusters), styles)
+            if cell_is_sixel(cell, styles) {
+                r.flags |= ROW_PLACEHOLDER
+                if r.x != x { copy = sixel_moved_style(mut r.history.page.styles, copy, r.x.to_u32().wrapping_sub(x.to_u32())) }
+            }
             r.cells.set(r.x, copy)
             if cell != 0 { r.used = r.x + 1 }
             if width != 0 { r.flags |= ROW_WIDE }

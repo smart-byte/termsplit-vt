@@ -101,7 +101,7 @@ priv fn sel_clamp(x: u64, cols: u64) -> u64 { std.num.min(x, std.num.max(cols, 1
 priv fn sel_load(t: Terminal, at: u64, mut row: Row) -> bool {
     let first = t.first_row()
     if at < first { return false }
-    t.read_row(at - first, mut row)
+    row_read(t, at - first, mut row)
 }
 
 /// Whether absolute row `at` is on the terminal, its scrollback included.

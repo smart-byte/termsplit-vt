@@ -97,7 +97,7 @@ pub const ROW_PROMPT: u64 = 0x4_0000_0000_0000
 pub const ROW_PROMPT_CONT: u64 = 0x8_0000_0000_0000
 /// `ROW_PROMPT` and `ROW_PROMPT_CONT`.
 pub const ROW_PROMPT_MASK: u64 = 0xC_0000_0000_0000
-/// May hold a Kitty graphics placeholder (U+10EEEE). Never missing on a row that does.
+/// May hold a Kitty graphics placeholder (U+10EEEE) or a part of a Sixel image. Never missing on a row that does.
 pub const ROW_PLACEHOLDER: u64 = 0x10_0000_0000_0000
 /// May hold wide cells or spacers. Never missing on a row that does.
 priv const ROW_WIDE: u64 = 0x20_0000_0000_0000
@@ -136,10 +136,10 @@ priv fn color_inline(c: u32) -> u32 {
 @inline
 @overflow(wrap)
 priv fn style_inline(s: Style) -> u32 {
-    if ((s.fg | s.bg) & COLOR_RGB) != 0 || (s.underline | s.link) != 0 { WORD_TABLE } else { style_inline_word(s) }
+    if ((s.fg | s.bg) & COLOR_RGB) != 0 || (s.underline | s.link | (s.attrs & ATTR_SIXEL)) != 0 { WORD_TABLE } else { style_inline_word(s) }
 }
 
-/// The word for a style without RGB colors, underline color and link.
+/// The word for a style without RGB colors, underline color, link and Sixel image.
 @inline
 @overflow(wrap)
 priv fn style_inline_word(s: Style) -> u32 {
@@ -169,7 +169,7 @@ priv fn style_from_inline(word: u32) -> Style {
 priv const STYLE_USED: u32 = 0x4000_0000
 priv const STYLE_FREE: u32 = 0x8000_0000
 
-/// Styles an inline word cannot hold: RGB colors, underline colors and hyperlinks.
+/// Styles an inline word cannot hold: RGB colors, underline colors, hyperlinks and parts of Sixel images.
 ///
 /// Nothing counts the cells of a style. When the table gets long, its owner marks the styles still in
 /// use and `style_table_sweep` frees the others.
@@ -304,6 +304,13 @@ priv fn style_table_sweep(mut t: StyleTable) {
 @inline
 fn StyleTable.resolve(t: StyleTable, word: u32) -> Style {
     if word & WORD_TABLE == 0 { style_from_inline(word) } else { t.items.get((word >> 2).to_u64()) }
+}
+
+/// The style of a cell whose table styles are in `styles`.
+@inline
+priv fn style_of(cell: u64, styles: buf<Style>) -> Style {
+    let word = (cell >> 32).to_u32()
+    if word & WORD_TABLE == 0 { style_from_inline(word) } else { styles.get((word >> 2).to_u64()) }
 }
 
 /// The erased cell that keeps background color `bg`.

@@ -372,11 +372,11 @@ priv fn format_vt_palette(t: Terminal, mut out: std.bytes.Bytes) {
 
 /// The modes that `FORMAT_MODES` writes, in this order: first the ANSI modes, then the DEC private ones.
 /// Mode 3 is left out, because the reader would ask for another size.
-priv const FORMAT_MODE_NUMBERS: [u16; 42] = [
+priv const FORMAT_MODE_NUMBERS: [u16; 44] = [
     2, 4, 12, 20,
-    1, 4, 5, 6, 7, 8, 9, 12, 25, 40, 45, 47, 66, 67, 69,
+    1, 4, 5, 6, 7, 8, 9, 12, 25, 40, 45, 47, 66, 67, 69, 80,
     1000, 1002, 1003, 1004, 1005, 1006, 1007, 1015, 1016, 1035, 1036, 1039, 1045, 1047, 1048, 1049,
-    2004, 2026, 2027, 2031, 2033, 2048, 5522,
+    2004, 2026, 2027, 2031, 2033, 2048, 5522, 8452,
 ]
 
 /// `CSI Pm h` or `CSI ? Pm l` for each mode that differs from its value after a reset.
@@ -384,7 +384,7 @@ priv fn format_vt_modes(t: Terminal, mut out: std.bytes.Bytes) {
     let reset = t.config.modes | if t.config.cursor_blink { MODE_CURSOR_BLINK } else { 0 }
     // A screen mode can stay set when another one led back to the primary screen.
     let left_over = if t.alternate { 0 } else { MODE_ALT_SCREEN | MODE_ALT_CLEAR | MODE_ALT_SAVE }
-    for i in 0..42 {
+    for i in 0..FORMAT_MODE_NUMBERS.len() {
         let ansi = i < 4
         let mode = mode_from_number(FORMAT_MODE_NUMBERS[i], ansi)
         if (t.modes ^ reset) & ~left_over & mode == 0 { continue }
@@ -471,8 +471,8 @@ priv fn format_html_property(mut out: std.bytes.Bytes, prefix: str, c: Rgb) {
 /// scrollback that cell keeps its width when the character is overwritten, so the next row decides.
 priv fn row_spacer_head(t: Terminal, y: u64, x: u64) -> bool {
     let row = Row.new()
-    if !t.read_row(y, mut row) || format_cell(row, x) & CELL_WIDTH != WIDTH_HEAD { return false }
-    t.read_row(y + 1, mut row) && format_cell(row, 0) & CELL_WIDTH == WIDTH_WIDE
+    if !row_read(t, y, mut row) || format_cell(row, x) & CELL_WIDTH != WIDTH_HEAD { return false }
+    row_read(t, y + 1, mut row) && format_cell(row, 0) & CELL_WIDTH == WIDTH_WIDE
 }
 
 /// Cell `x` of a copied row. Cells past `row.used` are empty.
@@ -542,7 +542,7 @@ priv fn format_goes_on(t: Terminal, y: u64, mut st: FormatState, mut row: Row) -
     let at = y
     st.goes_on = false
     while !st.goes_on && history_line(t.screen.history, at) & ROW_WRAP != 0 {
-        if !t.read_row(at + 1, mut row) || row.flags & ROW_CONTINUED == 0 { break }
+        if !row_read(t, at + 1, mut row) || row.flags & ROW_CONTINUED == 0 { break }
         at += 1
         st.goes_on = format_row_shows(t, row, 0, row.used, true)
     }
@@ -552,7 +552,7 @@ priv fn format_goes_on(t: Terminal, y: u64, mut st: FormatState, mut row: Row) -
 
 /// Writes the cells `from..=last` of a row that is not plain text.
 priv fn format_cell_row(t: Terminal, y: u64, flags: u64, from: u64, last: u64, mut st: FormatState, mut row: Row, mut scalars: buf<u32>, mut out: std.bytes.Bytes) {
-    t.read_row(y, mut row)
+    row_read(t, y, mut row)
     let x = from
     if x > 0 {
         match format_cell(row, x) & CELL_WIDTH {

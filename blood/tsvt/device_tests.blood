@@ -2,22 +2,22 @@ namespace tsvt
 
 test "primary attributes default and feature lists" {
     let out = std.bytes.Bytes.new()
-    device_primary(62, [22], mut out)
+    device_primary(62, false, [22], mut out)
     assert out.to_str()? == "\x1b[?62;22c"
     let features = std.bytes.Bytes.new()
-    device_primary(64, [1, 6, 22], mut features)
+    device_primary(64, false, [1, 6, 22], mut features)
     assert features.to_str()? == "\x1b[?64;1;6;22c"
     let none = std.bytes.Bytes.new()
-    device_primary(1, [], mut none)
+    device_primary(1, false, [], mut none)
     assert none.to_str()? == "\x1b[?1c"
     let clipboard = std.bytes.Bytes.new()
-    device_primary(62, [22, 52], mut clipboard)
+    device_primary(62, false, [22, 52], mut clipboard)
     assert clipboard.to_str()? == "\x1b[?62;22;52c"
 }
 
 test "primary attributes keep feature order and numeric boundaries" {
     let out = std.bytes.Bytes.new()
-    device_primary(0, [65535, 0, 65535], mut out)
+    device_primary(0, false, [65535, 0, 65535], mut out)
     assert out.to_str()? == "\x1b[?0;65535;0;65535c"
 }
 

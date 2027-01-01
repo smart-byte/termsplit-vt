@@ -19,6 +19,7 @@ The library either does not know them or leaves them to the application around i
 | `1 1 0 '\x1b[1;2;221mx'` | SGR 221 ends bold and SGR 222 ends faint; SGR 22 ends both. |
 | `1 1 0 '\x1b[?s\x1b[?7l\x1b[?r'` | XTSAVE and XTRESTORE without parameters save and restore all modes, as in Kitty. That includes the blinking of the cursor, which is mode 12. |
 | `80 24 0 '\x1b[36t'` | A program asks for 36 rows: DECSLPP (`CSI n t` from 24 on) and DECSNLS (`CSI n * \|`). The application gets `Event.ResizeRequest`. |
+| `10 5 0 '\x1bPq#1~~~\x1b\\'` | Sixel images, with the modes 80 and 8452 and XTSMGRAPHICS, when the application takes images and has set the size of a cell. See [Sixel images](#sixel-images). |
 
 ## Sequences that Ghostty runs
 
@@ -108,6 +109,21 @@ order is not defined. For placeholder cells, the edges of the parts of an image 
 neighboring rows meet; Ghostty rounds their sizes. An image to which the program gave no number, and whose last
 placement scrolled off a screen without scrollback, is freed with the next graphics command or resize instead of
 at once.
+
+### Sixel images
+
+Terminals differ here. This engine does it so:
+
+- The image belongs to the cells under it. Text that is written there, erasing and scrolling cut or move it, and a
+  new image covers an older one, also where the new one has no pixel. Text below the image is not drawn through it.
+- Where a picture has no pixel, the background color of the cell shows. With a second parameter of 1, cells of which
+  the picture sets no pixel stay as they are.
+- The cursor ends in the column where the image began, in the row where its last band of six pixels begins, as on the
+  VT340. A line feed then leads below the image, or into its last row when a band crosses two rows.
+- A pixel is square unless the raster attributes ask for another shape, and then it is a whole number of times as high
+  as wide. The first parameter, which did that on old terminals, is ignored.
+- A narrower screen cuts the image off at the edge; it does not wrap.
+- When the size of a cell changes, the image is scaled with its cells.
 
 A placement that is shown by placeholder cells is always drawn below the text, as in Kitty and Ghostty. When
 a program writes or erases such cells, `Terminal.update` reports their rows, and `images_revision` stays: it

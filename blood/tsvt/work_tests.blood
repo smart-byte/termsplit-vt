@@ -230,6 +230,27 @@ test "clearing a screen with many pictures in the scrollback stops a write" {
     assert t.extras[0].graphics.placements.len() == same
 }
 
+test "Sixel images stop a write" {
+    for input in ["\x1bPq\"1;1;2400;1600\x1b\\", "\x1bP0;1q\"1;1;2400;1600@\x1b\\", "\x1bPq${test_repeat("!2400~$", 300)}\x1b\\"] {
+        let t = work_terminal(10)
+        let calls = work_calls(mut t, test_repeat(input, 20))
+        assert calls > 3 && calls <= 20
+    }
+    // Small ones, each of which takes the place of one of 4,096 others.
+    let t = work_terminal(30)
+    for i in 1..4097 { test_feed(mut t, "\x1b_Ga=T,i=$i,f=24,s=1,v=1,c=1,r=1,C=1,q=2;YWJj\x1b\\") }
+    assert work_calls(mut t, test_repeat("\x1bPq~\x1b\\", 1000)) > 10
+    // Strings without a picture, and pictures that are high but have few pixels.
+    let high = work_terminal(300)
+    test_feed(mut high, "\x1b[?80h")
+    assert work_calls(mut high, test_repeat("\x1bPq\x1b\\", 10_000)) > 1
+    assert work_calls(mut high, test_repeat("\x1bPq\"1;1;1;4096\x1b\\", 500)) > 1
+    // When there are as many as fit, each new one reads all rows with images for some that no cell shows.
+    let full = work_terminal(20)
+    test_feed(mut full, test_repeat("\x1bPq~\x1b\\\r\n", 4096))
+    assert work_calls(mut full, test_repeat("\x1bPq~\x1b\\", 20)) > 2
+}
+
 test "stopping leaves the same extra cursors and pictures" {
     let t = work_terminal(100)
     let same = work_terminal(100)

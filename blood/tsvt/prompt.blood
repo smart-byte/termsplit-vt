@@ -158,11 +158,11 @@ priv fn prompt_click_keys(t: Terminal, at_cell: Point) -> (u8, u64) {
     let first = t.first_row()
     // While a wrap is pending, the cursor is behind the character that it is on.
     let (on_input, behind) = (false, if t.screen.pending_wrap { 1u64 } else { 0 })
-    if t.read_row(cursor.row - first, mut row) { on_input = sel_semantic(row, cursor.x) == SEMANTIC_INPUT }
+    if row_read(t, cursor.row - first, mut row) { on_input = sel_semantic(row, cursor.x) == SEMANTIC_INPUT }
     if !on_input && t.screen.marks & CELL_SEMANTIC != SEMANTIC_INPUT { return ('C', 0) }
     // A click on the second half of a wide character, or on the placeholder before one that wrapped, means
     // that character.
-    if t.read_row(click.row - first, mut row) && click.x < row.used {
+    if row_read(t, click.row - first, mut row) && click.x < row.used {
         match row.cells.get(click.x) & CELL_WIDTH {
             WIDTH_TAIL => click.x -= 1
             WIDTH_HEAD => if click.row + 1 < t.screen.scrolled + t.rows { click = Point { row: click.row + 1, x: 0 } }
@@ -173,7 +173,7 @@ priv fn prompt_click_keys(t: Terminal, at_cell: Point) -> (u8, u64) {
     let right = click.row > cursor.row || (click.row == cursor.row && click.x > cursor.x)
     let at = cursor.row
     while count <= PROMPT_KEYS_LIMIT {
-        let _ = t.read_row(at - first, mut row)
+        let _ = row_read(t, at - first, mut row)
         let from = if right && at == cursor.row { cursor.x + 1 } else if !right && at == click.row { click.x } else { 0 }
         let to = if right && at == click.row { click.x + 1 } else if !right && at == cursor.row { cursor.x + behind } else { row.used }
         for x in from..std.num.min(to, row.used) {

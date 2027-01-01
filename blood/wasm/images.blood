@@ -1,4 +1,4 @@
-/// Kitty graphics for the page: where images are, their pixels, and when an animation goes on.
+/// Images for the page: where images are, their pixels, and when an animation goes on.
 namespace tsvt_wasm
 
 /// Words that `tsvt_images` writes for each placement: image id, column, row, columns, rows, offset in the

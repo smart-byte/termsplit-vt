@@ -1271,7 +1271,7 @@ bool tsvt_search_match(tsvt_terminal terminal, size_t index, tsvt_selection *mat
 bool tsvt_search_next(tsvt_terminal terminal, tsvt_selection *match);
 bool tsvt_search_previous(tsvt_terminal terminal, tsvt_selection *match);
 
-/* --- Images (Kitty graphics protocol) --- */
+/* --- Images (Kitty graphics protocol and Sixel) --- */
 
 /* Changes whenever the images, their places or their pixels do. While it stays the same and the
  * screen did not change, there is nothing to draw anew. Returns zero for an invalid handle. */
@@ -1280,6 +1280,7 @@ uint64_t tsvt_images_revision(tsvt_terminal terminal);
 /* Writes the placements that can be seen, lowest z first, and returns how many there are; writes
  * nothing when `placements` holds fewer. Set the size of a cell first (tsvt_set_cell_size): without it
  * only images whose size the program gave in cells are listed, and `width` and `height` are zero.
+ * A Sixel image has one placement for each rectangle of cells that still shows a part of it.
  * Returns SIZE_MAX for an invalid handle and when memory ran out. */
 size_t tsvt_images(tsvt_terminal terminal, tsvt_image_placement *placements, size_t capacity);
 

@@ -1,8 +1,9 @@
-/// What a renderer draws from the shown screen: Kitty image placements, the pixels of stored
+/// What a renderer draws from the shown screen: placements of Kitty and Sixel images, the pixels of stored
 /// images, and the placeholder cells that position virtual placements.
 ///
 /// A renderer asks `Terminal.images_revision` every frame. When it changed, it asks `Terminal.images`
 /// again and uploads `Terminal.image_pixels` only for images whose `ImageInfo.revision` it has not seen.
+/// It also asks again when cells changed: Sixel images and placeholder cells move and go with them.
 namespace tsvt
 
 /// One placement of the shown screen, lowest `z` first. Positions are relative to the top left of
@@ -10,7 +11,8 @@ namespace tsvt
 @derive(Copy)
 pub struct ImagePlacement {
     pub image_id: u32
-    /// Client placement id; zero for an engine-assigned one.
+    /// Client placement id; zero for an engine-assigned one and for a part of a Sixel image, which has one
+    /// placement for each rectangle of it that is left.
     pub placement_id: u32
     /// Positioned by placeholder cells, which `Terminal.placeholder_images` turns into placements to
     /// draw. Its own `row` and `column` are zero. Cells without a placement id show the first listed
@@ -94,8 +96,13 @@ priv fn images_collect(t: Terminal, st: KgfxState, grid: KgfxGrid, above: i64, m
         shown.push(info)
     }
     std.Vec.sort(mut order)
+    let sixels = false
     for item in order {
         let info = shown[item.index]
+        if info.z >= 0 && !sixels {
+            sixel_placements(t, above.to_u64(), mut out)
+            sixels = true
+        }
         out.push(ImagePlacement {
             image_id: info.image_id,
             placement_id: info.placement_id,
@@ -112,6 +119,7 @@ priv fn images_collect(t: Terminal, st: KgfxState, grid: KgfxGrid, above: i64, m
             z: info.z,
         })
     }
+    if !sixels { sixel_placements(t, above.to_u64(), mut out) }
 }
 
 priv fn images_listed(info: KgfxPlacementInfo, grid: KgfxGrid, above: i64) -> bool {
@@ -149,8 +157,8 @@ pub fn Terminal.image_pixels(t: Terminal, id: u32) -> Option<[u8]> {
 
 /// A number that changes whenever the stored images or placements change, whenever a displayed
 /// animation frame changes, and whenever the shown screen changes to the other one. It does not
-/// change when the screen scrolls or resizes, or when placeholder cells change: the renderer asks
-/// `Terminal.images` again after those, as it does for cells. Cheap to read.
+/// change when the screen scrolls or resizes, or when cells change, some of which hold a placeholder or a part of
+/// a Sixel image: the renderer asks `Terminal.images` again after those, as it does for cells. Cheap to read.
 pub fn Terminal.images_revision(t: Terminal) -> u64 {
     if t.extras.len() == 0 { return 0 }
     t.extras[0].graphics.revision * 2u64 + alt_bit(t.alternate)

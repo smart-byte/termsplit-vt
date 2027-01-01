@@ -119,6 +119,7 @@ priv fn history_page(h: History, index: u64) -> view Page from { h } {
 }
 
 /// The header of row `index`.
+@inline(always)
 @overflow(wrap)
 priv fn history_line(h: History, index: u64) -> u64 {
     let place = history_place(h, index)
@@ -792,6 +793,7 @@ priv fn rows_gather(mut p: Page, first: u64, count: u64) {
 }
 
 /// Writes a row that is not open to the front of `cells`, which grows if needed.
+@inline(always)
 @overflow(wrap)
 priv fn row_unpack(p: Page, line: u64, mut cells: buf<u64>) {
     let at = line & ROW_OFFSET

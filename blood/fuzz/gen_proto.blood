@@ -243,6 +243,45 @@ priv fn gen_known_dcs(mut r: Rng, mut b: std.bytes.Bytes) {
     b.push_str("\x1b\\")
 }
 
+/// A Sixel image, often larger than the screen, and sometimes without its end.
+priv fn gen_sixel(mut r: Rng, mut b: std.bytes.Bytes) {
+    put_esc(mut b)
+    b.push_str(["P", "Pq", "P0;1q", "P7;2;0q", "P0;0;0q"][r.below(5)])
+    if r.chance(50) {
+        b.push_str("\"")
+        for i in 0..1 + r.below(5) {
+            if i != 0 { b.push_byte(';') }
+            put_num(mut b, if r.chance(95) { r.below(60) } else { num_pick(mut r) })
+        }
+    }
+    for _ in 0..r.below(60) {
+        let k = r.below(10)
+        if k < 4 {
+            b.push_byte('?' + r.below(64).to_u8())
+        } else if k < 6 {
+            b.push_byte('!')
+            put_num(mut b, if r.chance(95) { r.below(200) } else { num_pick(mut r) })
+            b.push_byte('?' + r.below(64).to_u8())
+        } else if k == 6 {
+            b.push_byte('$')
+        } else if k == 7 {
+            b.push_byte('-')
+        } else if k == 8 {
+            b.push_byte('#')
+            put_num(mut b, r.below(300))
+            if r.chance(50) {
+                for part in [1 + r.below(2), r.below(400), r.below(110), r.below(110)] {
+                    b.push_byte(';')
+                    put_num(mut b, part)
+                }
+            }
+        } else if r.chance(20) {
+            b.push_byte(r.byte())
+        }
+    }
+    if r.chance(95) { b.push_str("\x1b\\") }
+}
+
 /// A graphics command of the animation, composition, delete and query kinds, or one with its data in a file.
 priv fn gen_anim_apc(mut r: Rng, mut b: std.bytes.Bytes) {
     put_esc(mut b)
@@ -566,7 +605,7 @@ priv fn gen_placeholder(mut r: Rng, mut b: std.bytes.Bytes) {
 
 /// One well-formed protocol sequence of any of the kinds above.
 pub fn gen_proto(mut r: Rng, mut b: std.bytes.Bytes) {
-    let k = r.below(10)
+    let k = r.below(12)
     if k == 0 { gen_known_osc(mut r, mut b) }
     else if k == 1 { gen_known_csi(mut r, mut b) }
     else if k == 2 { gen_known_dcs(mut r, mut b) }
@@ -575,5 +614,6 @@ pub fn gen_proto(mut r: Rng, mut b: std.bytes.Bytes) {
     else if k == 5 { gen_status_report(mut r, mut b) }
     else if k == 6 { gen_resume(mut r, mut b) }
     else if k == 7 { gen_placeholder(mut r, mut b) }
-    else { gen_png_apc(mut r, mut b) }
+    else if k < 10 { gen_png_apc(mut r, mut b) }
+    else { gen_sixel(mut r, mut b) }
 }

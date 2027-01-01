@@ -29,6 +29,7 @@ pub fn mode_from_number(number: u16, ansi: bool) -> u64 {
         66 => MODE_KEYPAD
         67 => MODE_BACKARROW
         69 => MODE_SIDE_MARGINS
+        80 => MODE_SIXEL_DISPLAY
         1000 => MODE_MOUSE_NORMAL
         1002 => MODE_MOUSE_BUTTON
         1003 => MODE_MOUSE_ANY
@@ -52,6 +53,7 @@ pub fn mode_from_number(number: u16, ansi: bool) -> u64 {
         2033 => MODE_REPORT_VISIBILITY
         2048 => MODE_REPORT_SIZE
         5522 => MODE_PASTE_EVENTS
+        8452 => MODE_SIXEL_RIGHT
         _ => 0
     }
 }
@@ -80,9 +82,11 @@ priv const MODE_PLAIN: u64 = MODE_KEYBOARD_LOCK
     | MODE_CLUSTERS
     | MODE_REPORT_COLOR_SCHEME
     | MODE_PASTE_EVENTS
+    | MODE_SIXEL_DISPLAY
+    | MODE_SIXEL_RIGHT
 
 /// Modes `CSI ? s` and `CSI ? r` cover when they name none.
-priv const MODE_SAVED_BY_DEFAULT: u64 = 0x7FF_FFFF_FFFF
+priv const MODE_SAVED_BY_DEFAULT: u64 = 0x1FFF_FFFF_FFFF
     & ~(MODE_KEYBOARD_LOCK
         | MODE_INSERT
         | MODE_SEND_RECEIVE

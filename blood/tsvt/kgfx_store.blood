@@ -27,6 +27,8 @@ priv struct KgfxImage {
     pub stored: u64
     pub implicit_id: bool
     pub animation: KgfxAnimation
+    /// Set for a Sixel image while cells may show it, which count as one placement.
+    pub sixel: Option<SixelPlace> = .None
 }
 
 /// Placement identity inside one screen: the image, the placement id and whether the id was assigned by the engine.
@@ -99,6 +101,8 @@ priv struct KgfxState {
     revision: u64
     /// What unpacking images and composing frames did since the terminal looked; see `work_add`.
     work: u64
+    /// What came of Sixel images since `sixel_sweep`.
+    sixel_fresh: u64 = 0
     pending: Option<KgfxPending>
 }
 
@@ -137,6 +141,13 @@ priv fn kgfx_image_index(st: KgfxState, image_id: u32) -> Option<u64> {
         i = i + 1
     }
     .None
+}
+
+/// Index of the image that a program means by `image_id`. It cannot know of its Sixel images, which go when no cell
+/// shows them any more.
+priv fn kgfx_image_named(st: KgfxState, image_id: u32) -> Option<u64> {
+    let at = kgfx_image_index(st, image_id)?
+    if st.images[at].sixel is .None { .Some(at) } else { .None }
 }
 
 /// Newest image with the given client number, if any. Zero is the number of the images that have none.
@@ -301,7 +312,7 @@ priv fn kgfx_store_image(mut st: KgfxState, move image: KgfxImage) -> Result<(),
         kgfx_reap_orphans(mut st, false)
     }
     let stored: KgfxImage = image
-    stored.placement_count = 0
+    stored.placement_count = if stored.sixel is .Some(_) { 1 } else { 0 }
     stored.generation = kgfx_bump_generation(mut st)
     stored.stored = stored.generation
     kgfx_touch(mut st)
@@ -341,7 +352,7 @@ priv fn kgfx_preferred(a: KgfxPlacement, b: KgfxPlacement) -> bool {
 /// picks the preferred placement of the parent image. The
 /// child is `child_placement` of `child_image` when that id is nonzero. Errors are the protocol replies.
 priv fn kgfx_resolve_parent(st: KgfxState, child_image: u32, child_placement: u32, parent_image: u32, parent_placement: u32) -> Result<KgfxKey, str> {
-    if kgfx_image_index(st, parent_image) is .None {
+    if kgfx_image_named(st, parent_image) is .None {
         return .Err("ENOPARENT: parent image not found")
     }
     let parent: KgfxKey = KgfxKey { image_id: parent_image, placement_id: parent_placement, internal: false }

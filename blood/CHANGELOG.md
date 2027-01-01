@@ -37,6 +37,9 @@ All notable changes to TermSplit VT for Blood are documented in this file. The e
   `notificationActivated` and `notificationClosed`. Without it they are ignored as before.
 - `Host.unknown_bytes` turns on `Event.UnknownSequence` for OSC and APC sequences that the engine does not
   handle: `tsvt_set_unknown_sequences` in the C library, `setEvents` in the browser module.
+- Sixel images, with the modes 80 (Sixel display) and 8452, the sizes and colors that XTSMGRAPHICS reports, and `4` in
+  the answer to DA1. They come with the other images, and are on when the application takes images and has set the
+  size of a cell.
 
 ### Changed
 
@@ -54,6 +57,8 @@ All notable changes to TermSplit VT for Blood are documented in this file. The e
   cell of such a row with every image.
 - The VT form and `replay` keep the byte DEL in hyperlinks, titles and directories. A link that had nothing
   else was lost in the copy.
+- Copying rectangles (DECCRA) whose cells have many background colors no longer adds to the colors that a terminal
+  keeps without limit.
 
 ## [0.1.0] - 2026-12-31
 

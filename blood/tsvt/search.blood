@@ -211,7 +211,7 @@ priv fn search_pack(row: u64, x: u64) -> u64 { (row << 16) | x }
 priv fn search_cell(row: Row, x: u64) -> u64 { if x < row.used { row.cells.get(x) } else { 0 } }
 
 priv fn search_read(t: Terminal, r: u64, mut row: Row) {
-    let _ = t.read_row(r - t.first_row(), mut row)
+    let _ = row_read(t, r - t.first_row(), mut row)
 }
 
 /// Whether the row has a cell with text, as the reference counts it: a nonzero scalar or a cluster.

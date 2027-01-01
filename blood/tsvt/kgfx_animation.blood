@@ -95,7 +95,7 @@ priv fn kgfx_image_bytes(img: KgfxImage) -> u64 {
 /// Index of the image addressed by `a=f`, `a=a`, `a=c` or `d=f`: by id when it is set, otherwise
 /// the newest image with the given number.
 priv fn kgfx_image_at(st: KgfxState, image_id: u32, image_number: u32) -> Option<u64> {
-    if image_id > 0u32 { return kgfx_image_index(st, image_id) }
+    if image_id > 0u32 { return kgfx_image_named(st, image_id) }
     kgfx_image_index_by_number(st, image_number)
 }
 

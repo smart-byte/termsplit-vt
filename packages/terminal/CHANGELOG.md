@@ -8,6 +8,7 @@ All notable changes to `@termsplit/terminal` are documented in this file.
 
 - `Terminal` draws the images of the engine in the page (Kitty graphics), also in the scrollback and
   animated. The option `imageStorageLimit` sets the memory for them, 64 MiB by default; `0` turns them off.
+- `Terminal` draws Sixel images in the same way.
 - `VtTerminal` has `getGraphicsPlacements()`, `getImagePixels()`, `getImageRevision()` and `advanceImages()` for
   pages that draw images themselves, with `imageStorageLimit` in `VtTerminalConfig`.
 - `Terminal` has `onNotification` (OSC 9 and OSC 777), `onProgress` (OSC 9;4) and `onWorkingDirectoryChange`

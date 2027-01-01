@@ -391,8 +391,9 @@ priv fn print_combining(mut t: Terminal, c: u32) {
     }
     let at = row_open(mut t.screen, t.screen.y) & ROW_OFFSET
     if cell_at(t.screen, x, t.screen.y) & CELL_WIDTH == WIDTH_TAIL && x > 0 { x -= 1 }
-    let base = cell_codepoint(cell_at(t.screen, x, t.screen.y), t.screen.history.page.clusters)
-    if base == 0 { return }
+    let cell = cell_at(t.screen, x, t.screen.y)
+    let base = cell_codepoint(cell, t.screen.history.page.clusters)
+    if base == 0 || cell_is_sixel(cell, t.styles.items) { return }
     if (c == 0xFE0E || c == 0xFE0F) && break_class(unicode_props(base)) != BREAK_PICTOGRAPH { return }
     cluster_append(mut t, at + x, c)
     line_mark(mut t.screen, t.screen.y, ROW_DIRTY)
@@ -414,7 +415,7 @@ priv fn print_joins(mut t: Terminal, c: u32, limit: u64) -> bool {
     if cell_at(t.screen, x, y) & CELL_WIDTH == WIDTH_TAIL && x > 0 { x -= 1 }
     let cell = cell_at(t.screen, x, y)
     let base = cell_codepoint(cell, t.screen.history.page.clusters)
-    if base == 0 { return false }
+    if base == 0 || cell_is_sixel(cell, t.styles.items) { return false }
     let state = ClusterState { base: .Default, linked: false }
     let previous = base
     if cell & CELL_TAG == TAG_CLUSTER {

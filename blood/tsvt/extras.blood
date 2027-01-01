@@ -149,8 +149,26 @@ priv fn image_file_ignored(mut t: Terminal) {
     if t.holding == 0 { let _ = t.answer_image_file(.None) }
 }
 
+/// At least as many bytes as `cmd` stores.
+@overflow(wrap)
+priv fn graphics_need(t: Terminal, cmd: KgfxCommand) -> u64 {
+    let given = match cmd.control {
+        .Transmit(t) => t
+        .TransmitAndDisplay(t, _) => t
+        .TransmitFrame(frame) => frame.transmission
+        .ComposeAnimation(_) => return t.config.graphics_bytes
+        _ => return 0
+    }
+    if given.more_chunks { return 0 }
+    if t.extras[0].graphics.pending is .Some(load) { given = load.transmission }
+    // A frame can also make the image larger to which it belongs.
+    if given.format is .Png || given.width == 0 || given.height == 0 || cmd.control is .TransmitFrame(_) { return t.config.graphics_bytes }
+    given.width.to_u64() * given.height.to_u64() * 4
+}
+
 priv fn graphics_execute(mut t: Terminal, move cmd: KgfxCommand) {
     graphics_prune(mut t)
+    sixel_make_room(mut t, graphics_need(t, cmd))
     let grid = graphics_grid(t)
     let context = KgfxContext {
         cursor_column: t.screen.x.to_u32()

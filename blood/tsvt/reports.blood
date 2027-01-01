@@ -114,7 +114,7 @@ priv fn report_mode(mut t: Terminal, number: u16, ansi: bool) {
     let mode = mode_from_number(number, ansi)
     let state: u8 = if mode_is_fixed(number, ansi) {
         '4'
-    } else if mode == 0 || (mode == MODE_PASTE_EVENTS && !t.host.clipboard_read) {
+    } else if mode == 0 || (mode == MODE_PASTE_EVENTS && !t.host.clipboard_read) || (mode & (MODE_SIXEL_DISPLAY | MODE_SIXEL_RIGHT) != 0 && !sixel_on(t)) {
         '0'
     } else if t.modes & mode != 0 {
         '1'

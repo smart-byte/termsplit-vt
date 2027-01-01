@@ -496,8 +496,10 @@ priv fn insert_blanks(mut t: Terminal, count: u64) {
         t.screen.cells.copy_within(at + n, at, keep)
         let used = std.num.min(row_used(line) + n, std.num.max(t.right + 1, row_used(line)))
         line_set(mut t.screen, y, row_with_used(line, used) | ROW_DIRTY)
+        if line & ROW_PLACEHOLDER != 0 { sixel_moved(mut t, y, x + n, x + n + keep, n.to_u32()) }
     }
     row_erase(mut t.screen, y, x, x + n, blank)
+    if line & ROW_PLACEHOLDER != 0 { styles_tidy(mut t) }
 }
 
 /// DCH: deletes cells at the cursor, pulling the rest of the row left.
@@ -520,9 +522,11 @@ priv fn delete_chars(mut t: Terminal, count: u64) {
         let keep = if end > x + n { end - x - n } else { 0 }
         t.screen.cells.copy_within(at, at + n, keep)
         row_erase(mut t.screen, y, x + keep, end, 0)
+        if line & ROW_PLACEHOLDER != 0 { sixel_moved(mut t, y, x, x + keep, 0u32.wrapping_sub(n.to_u32())) }
     }
     row_erase(mut t.screen, y, t.right + 1 - n, t.right + 1, blank)
     cursor_wrap_clear(mut t, blank)
+    if line & ROW_PLACEHOLDER != 0 { styles_tidy(mut t) }
 }
 
 /// An edit reached the end of the cursor row, so it no longer continues on the next one.

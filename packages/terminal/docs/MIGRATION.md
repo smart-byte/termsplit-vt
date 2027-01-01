@@ -54,8 +54,8 @@ Key differences from `xterm.js`:
     under the same names. JavaScript code that sets any other option of xterm.js gets no error, and the option does
     nothing: `fontWeight`, `letterSpacing`, `minimumContrastRatio`, `macOptionIsMeta`, `rightClickSelectsWord`,
     `wordSeparator`, `tabStopWidth`, `windowOptions`, `linkHandler` and others.
-11. **Images**: Kitty graphics need no addon; `imageStorageLimit` sets the memory for them. Sixel and the image
-    protocol of iTerm2 are not supported.
+11. **Images**: Kitty graphics and Sixel need no addon; `imageStorageLimit` sets the memory for them. The image
+    protocol of iTerm2 is not supported.
 12. **Clipboard access by programs (OSC 52)**: needs no addon. Give the provider of `@xterm/addon-clipboard` as the option
     `clipboardProvider`; without it programs have no access. The addon uses the clipboard of the browser when it gets
     no provider.

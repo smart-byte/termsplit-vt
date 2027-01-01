@@ -1,0 +1,499 @@
+/// Sixel images: a picture in a device control string, in bands of six rows of pixels. DEC STD 070 and the
+/// manual of the VT340 describe them.
+///
+/// The pixels are stored with the Kitty images. Each cell under the picture is a space whose style names the image
+/// and the row of it that the cell shows. So what scrolls, copies, overwrites or erases cells does the same to
+/// the picture.
+namespace tsvt
+
+/// Most pixels from side to side and from top to bottom; what lies beyond is not drawn.
+priv const SIXEL_SIDE: u64 = 4096
+/// Longest string that is kept.
+priv const SIXEL_BYTES: u64 = 0x200_0000
+/// Most pixels that one string sets, each counted as often as it is set.
+priv const SIXEL_PIXELS: u64 = 0x400_0000
+priv const SIXEL_REGISTERS: u64 = 1024
+
+/// In `Style.attrs`: the cell shows a part of a Sixel image. `Style.fg` is the id of the image then, from
+/// `SIXEL_ROW_SHIFT` on stands the row, in cells, of the image, and `Style.underline` is the screen column of its
+/// left edge. That is negative, as a signed number, when cells moved left and the first ones are gone.
+priv const ATTR_SIXEL: u32 = 0x800
+priv const SIXEL_ROW_SHIFT: u32 = 12
+
+/// Size of a cell when a Sixel image was drawn, which tells the pixels that a cell shows.
+@derive(Copy, Eq, Show)
+priv struct SixelPlace {
+    cell_width: u32
+    cell_height: u32
+}
+
+/// Whether there are Sixel images: the embedder takes images and said how large a cell is.
+priv fn sixel_on(t: Terminal) -> bool {
+    let (width, height) = cell_size(t)
+    t.config.graphics_bytes != 0 && width != 0 && height != 0
+}
+
+/// What a caller may know of a style.
+@inline
+priv fn style_shown(s: Style) -> Style { if s.attrs & ATTR_SIXEL == 0 { s } else { Style { bg: s.bg } } }
+
+/// Whether `cell` shows a part of a Sixel image.
+@inline
+priv fn cell_is_sixel(cell: u64, styles: buf<Style>) -> bool {
+    cell & CELL_TABLE != 0 && styles.get(cell >> 34).attrs & ATTR_SIXEL != 0
+}
+
+/// The picture of a string. Without `pixels` it is measured only.
+priv struct SixelCanvas {
+    width: u64 = 0
+    height: u64 = 0
+    max_width: u64
+    max_height: u64
+    /// Height of a pixel.
+    scale: u64 = 1
+    /// How many were set.
+    set: u64 = 0
+    /// Four bytes each: red, green, blue, and zero where nothing was drawn.
+    pixels: Vec<u8>
+}
+
+/// Draws a string. `None` when it has no picture, or a larger one than the limits allow. With `holes` a picture
+/// that sets no pixel comes without them.
+@overflow(wrap)
+priv fn sixel_decode(payload: [u8], max_width: u64, max_height: u64, max_bytes: u64, holes: bool) -> Option<SixelCanvas> {
+    let c = SixelCanvas { max_width: std.num.min(max_width, SIXEL_SIDE), max_height: std.num.min(max_height, SIXEL_SIDE), pixels: [] }
+    if !sixel_walk(payload, mut c) || c.width == 0 || c.height == 0 || c.width * c.height * 4 > max_bytes { return .None }
+    if holes && c.set == 0 { return .Some(c) }
+    c.max_width = c.width
+    c.max_height = c.height
+    c.set = 0
+    c.scale = 1
+    c.pixels = Vec.filled<u8>(c.width * c.height * 4, 0)
+    let _ = sixel_walk(payload, mut c)
+    .Some(c)
+}
+
+/// Goes through a string once. False when it sets too many pixels.
+@overflow(wrap)
+priv fn sixel_walk(payload: [u8], mut c: SixelCanvas) -> bool {
+    let measuring = c.pixels.len() == 0
+    let colors = sixel_colors()
+    let color = colors.get(3)
+    let numbers: [u64; 5] = [0; 5]
+    let (x, y, at): (u64, u64, u64) = (0, 0, 0)
+    let begun = false
+    while at < payload.len() {
+        let b = payload[at]
+        at += 1
+        let count: u64 = 1
+        if b == '!' {
+            count = std.num.clamp(sixel_number(payload, mut at), 1, SIXEL_SIDE)
+            if at == payload.len() { break }
+            b = payload[at]
+            if b < '?' || b > '~' { continue }
+            at += 1
+        }
+        if b >= '?' && b <= '~' {
+            begun = true
+            if !sixel_put(mut c, x, y, (b - '?').to_u64(), count, color) { return false }
+            x += count
+        } else if b == '$' {
+            x = 0
+        } else if b == '-' {
+            x = 0
+            y += 6 * c.scale
+        } else if b == '#' {
+            let given = sixel_numbers(payload, mut at, mut numbers)
+            let register = numbers[0] % SIXEL_REGISTERS
+            if given == 5 && numbers[1] == 1 { colors.set(register, sixel_hls(numbers[2], numbers[3], numbers[4])) }
+            if given == 5 && numbers[1] == 2 { colors.set(register, sixel_rgb(numbers[2], numbers[3], numbers[4])) }
+            color = colors.get(register)
+        } else if b == '"' {
+            let given = sixel_numbers(payload, mut at, mut numbers)
+            if begun { continue }
+            // The shape of a pixel. Nearly all programs ask for a square, also those that leave it out.
+            c.scale = if given >= 2 && numbers[1] != 0 { std.num.clamp(numbers[0] / numbers[1], 1, SIXEL_SIDE) } else { 1 }
+            if measuring && given >= 4 {
+                c.width = std.num.min(numbers[2], c.max_width)
+                c.height = std.num.min(numbers[3], c.max_height)
+            }
+        }
+    }
+    true
+}
+
+/// Draws the sixel `bits` `count` times from column `x` on, or makes room for it.
+@inline
+@overflow(wrap)
+priv fn sixel_put(mut c: SixelCanvas, x: u64, y: u64, bits: u64, count: u64, color: u32) -> bool {
+    if bits == 0 || x >= c.max_width || y >= c.max_height { return true }
+    let end = std.num.min(x + count, c.max_width)
+    c.set += (end - x) * bits.popcount() * c.scale
+    if c.set > SIXEL_PIXELS { return false }
+    if c.pixels.len() == 0 {
+        c.width = std.num.max(c.width, end)
+        c.height = std.num.max(c.height, std.num.min(y + (64 - bits.leading_zeros()) * c.scale, c.max_height))
+        return true
+    }
+    let left = bits
+    while left != 0 {
+        let top = y + left.trailing_zeros() * c.scale
+        left &= left - 1
+        for row in top..std.num.min(top + c.scale, c.height) { sixel_fill(mut c.pixels, row * c.width + x, row * c.width + end, color) }
+    }
+    true
+}
+
+@inline
+@overflow(wrap)
+priv fn sixel_fill(mut pixels: [u8], from: u64, to: u64, color: u32) {
+    for i in from..to { std.bytes.store_u32_le_slice(mut pixels, i * 4, color) }
+}
+
+/// The digits from `at` on, as 65,535 when they say more. Old programs break lines anywhere.
+@inline
+@overflow(wrap)
+priv fn sixel_number(payload: [u8], mut at: u64) -> u64 {
+    let n: u64 = 0
+    while at < payload.len() {
+        let b = payload[at]
+        if b >= '0' && b <= '9' { n = std.num.min(n * 10 + (b - '0').to_u64(), 0xFFFF) } else if b > ' ' { break }
+        at += 1
+    }
+    n
+}
+
+/// Numbers with semicolons between them. Returns how many there are, at most five.
+@overflow(wrap)
+priv fn sixel_numbers(payload: [u8], mut at: u64, mut out: [u64; 5]) -> u64 {
+    let count: u64 = 0
+    loop {
+        let n = sixel_number(payload, mut at)
+        if count < 5 {
+            out[count] = n
+            count += 1
+        }
+        if at == payload.len() || payload[at] != ';' { return count }
+        at += 1
+    }
+}
+
+/// The colors of the VT340, then those of the 256 that terminals have, then black.
+priv fn sixel_colors() -> buf<u32> {
+    let colors = std.buf.filled<u32>(SIXEL_REGISTERS, 0xFF00_0000)
+    for i in 16..256 {
+        let c = color_default_color(i.to_u8())
+        colors.set(i, 0xFF00_0000 | (c.b.to_u32() << 16) | (c.g.to_u32() << 8) | c.r.to_u32())
+    }
+    for i in 0..16 { colors.set(i, sixel_rgb(SIXEL_VT340[i * 3], SIXEL_VT340[i * 3 + 1], SIXEL_VT340[i * 3 + 2])) }
+    colors
+}
+
+/// Red, green and blue in percent.
+priv const SIXEL_VT340: [u64; 48] = [
+    0, 0, 0, 20, 20, 80, 80, 13, 13, 20, 80, 20, 80, 20, 80, 20, 80, 80, 80, 80, 20, 53, 53, 53,
+    26, 26, 26, 33, 33, 60, 60, 26, 26, 33, 60, 33, 60, 33, 60, 33, 60, 60, 60, 60, 33, 80, 80, 80,
+]
+
+/// A pixel, from percentages.
+@overflow(wrap)
+priv fn sixel_rgb(r: u64, g: u64, b: u64) -> u32 {
+    let color: u64 = 0xFF
+    for part in [b, g, r] { color = (color << 8) | (std.num.min(part, 100) * 255 + 50) / 100 }
+    color.to_u32()
+}
+
+/// A pixel from a hue in degrees, where 0 is blue, 120 red and 240 green, and from percentages.
+@overflow(wrap)
+priv fn sixel_hls(hue: u64, lightness: u64, saturation: u64) -> u32 {
+    let light = std.num.min(lightness, 100)
+    let chroma = (100 - std.num.max(light * 2, 100) + std.num.min(light * 2, 100)) * std.num.min(saturation, 100)
+    let color: u64 = 0xFF
+    for center in [0u64, 240, 120] {
+        // A primary color is full up to 60 degrees from its own hue, and gone from 120 on.
+        let apart = (hue + 360 - center) % 360
+        let near = 120 - std.num.clamp(std.num.min(apart, 360 - apart), 60, 120)
+        color = (color << 8) | (((light * 200 - chroma) * 60 + chroma * near * 2) * 255 + 600_000) / 1_200_000
+    }
+    color.to_u32()
+}
+
+/// Draws the Sixel image of a finished string. With `holes` the cells of which it sets no pixel stay as they are.
+@overflow(wrap)
+priv fn sixel_run(mut t: Terminal, payload: [u8], holes: bool) {
+    if !sixel_on(t) { return }
+    let (cell_width, cell_height) = cell_size(t)
+    // Display mode: at the top left, without scrolling and without moving the cursor.
+    let fixed = t.modes & MODE_SIXEL_DISPLAY != 0
+    let (x, y): (u64, u64) = if fixed { (0, 0) } else { (t.screen.x, t.screen.y) }
+    let edge = if fixed || x > t.right { t.cols } else { t.right + 1 }
+    let found = sixel_decode(payload, (edge - x) * cell_width, if fixed { t.rows * cell_height } else { SIXEL_SIDE }, t.config.graphics_bytes, holes)
+    // The table of colors is made anew for each string.
+    work_add(mut t, 3000 + payload.len() * 4)
+    let .Some(c) = move found else { return }
+    work_add(mut t, c.set + c.width * c.height * (if holes { 2 } else { 1 }))
+    extras_need(mut t)
+    graphics_prune(mut t)
+    let id = kgfx_next_image_id(mut t.extras[0].graphics, false)
+    let place = SixelPlace { cell_width: cell_width.to_u32(), cell_height: cell_height.to_u32() }
+
+    let columns = (c.width + cell_width - 1) / cell_width
+    let rows = (c.height + cell_height - 1) / cell_height
+    let (before, waits) = (t.screen.y, t.screen.pending_wrap)
+    let drawn: u64 = 0
+    let marked = false
+    if fixed { t.screen.y = 0 }
+    for row in 0..rows {
+        if row != 0 {
+            if fixed { t.screen.y += 1 } else {
+                let goes_on = if t.screen.y == t.bottom { x >= t.left && x <= t.right } else { t.screen.y + 1 < t.rows }
+                if !goes_on { break }
+                line_feed(mut t)
+            }
+        }
+        drawn = row
+        let style = Style { fg: id, bg: pen_background(t.screen.pen), underline: x.to_u32(), attrs: ATTR_SIXEL | (row.to_u32() << SIXEL_ROW_SHIFT) }
+        let at = if holes && c.set == 0 { columns } else { 0 }
+        while at < columns {
+            let from = at
+            while at < columns && !(holes && sixel_is_hole(c, place, at, row)) { at += 1 }
+            if at != from {
+                sixel_mark(mut t, x + from, x + at, style)
+                marked = true
+            }
+            while at < columns && holes && sixel_is_hole(c, place, at, row) { at += 1 }
+        }
+        work_add(mut t, 200 + columns)
+    }
+    if fixed {
+        t.screen.y = before
+        t.screen.pending_wrap = waits
+    } else {
+        // Into the row where the last band begins, as on the VT340. A line feed then leads below the image.
+        let bands = 6 * c.scale
+        let end = (c.height - 1) / bands * bands / cell_height
+        if end < drawn { cursor_up(mut t, drawn - end) }
+        if t.modes & MODE_SIXEL_RIGHT != 0 { t.screen.x = std.num.min(x + columns, edge - 1) }
+        t.screen.pending_wrap = false
+    }
+    if !marked { return }
+    sixel_reserve(mut t, c.pixels.len())
+    let image = KgfxImage {
+        id: id, number: 0, width: c.width.to_u32(), height: c.height.to_u32(), format: .Rgba, data: std.mem.replace(mut c.pixels, []), transient: false
+        placement_count: 0, generation: 0, stored: 0, implicit_id: true, animation: kgfx_animation_new(), sixel: .Some(place)
+    }
+    let _ = kgfx_store_image(mut t.extras[0].graphics, move image)
+}
+
+/// Whether nothing was drawn in a cell of the picture.
+@overflow(wrap)
+priv fn sixel_is_hole(c: SixelCanvas, place: SixelPlace, column: u64, row: u64) -> bool {
+    let (width, height) = (place.cell_width.to_u64(), place.cell_height.to_u64())
+    for y in row * height..std.num.min((row + 1) * height, c.height) {
+        for x in column * width..std.num.min((column + 1) * width, c.width) { if c.pixels[(y * c.width + x) * 4 + 3] != 0 { return false } }
+    }
+    true
+}
+
+/// Columns `from..to` of the cursor row show a part of an image.
+priv fn sixel_mark(mut t: Terminal, from: u64, to: u64, style: Style) {
+    let y = t.screen.y
+    let word = style_intern(mut t, style).to_u64() << 32
+    row_split_at(mut t, y, from, 0)
+    row_split_at(mut t, y, to, 0)
+    cursor_wrap_clear(mut t, 0)
+    row_erase(mut t.screen, y, from, to, word | ' ')
+    line_mark(mut t.screen, y, ROW_PLACEHOLDER)
+}
+
+/// Cells `from..to` of row `y` moved `by` columns, to the left when that is negative as a signed number. Once no
+/// moved cell is missing on the screen, `styles_tidy` has to follow.
+@inline(never)
+@overflow(wrap)
+priv fn sixel_moved(mut t: Terminal, y: u64, from: u64, to: u64, by: u32) {
+    let at = line_at(t.screen, y) & ROW_OFFSET
+    // Neighbours mostly have the same style.
+    let (old, new, changes): (u64, u64, u64) = (0, 0, 0)
+    for x in from..std.num.min(to, row_used(line_at(t.screen, y))) {
+        let cell = t.screen.cells.get(at + x)
+        if !cell_is_sixel(cell, t.styles.items) { continue }
+        if cell >> 32 != old {
+            old = cell >> 32
+            changes += 1
+            let style = t.styles.items.get(cell >> 34)
+            // Not `style_intern`: that may free styles which only the moved cells still use.
+            new = t.styles.intern(Style { underline: style.underline + by, ..style }).to_u64()
+        }
+        t.screen.cells.set(at + x, (cell & 0xFFFF_FFFF) | (new << 32))
+    }
+    work_add(mut t, to - from + changes * 100)
+}
+
+/// `cell`, whose style is in `styles`, for a place `by` columns further right.
+@overflow(wrap)
+priv fn sixel_moved_style(mut styles: buf<Style>, cell: u64, by: u32) -> u64 {
+    let style = styles.get(cell >> 34)
+    style.underline += by
+    // Neighbours mostly have the same style, which is the last one then.
+    if styles.get(styles.len() - 1) != style { styles.push(style) }
+    (cell & CELL_CONTENT) | CELL_TABLE | ((styles.len() - 1) << 34)
+}
+
+/// What an image counts for besides its pixels, so that many small ones are looked through, too.
+priv const SIXEL_COST: u64 = 0x4000
+/// New images up to this size never lead to a search for old ones.
+priv const SIXEL_SPARE: u64 = 0x80_0000
+
+/// Before `bytes` of a new image are stored: when others would have to go for them, those go first that no cell shows
+/// any more.
+@overflow(wrap)
+priv fn sixel_make_room(mut t: Terminal, bytes: u64) {
+    let full = t.extras[0].graphics.images.len() >= KGFX_MAX_IMAGES
+    if bytes != 0 && (full || bytes > t.config.graphics_bytes - t.extras[0].graphics.total_bytes) { sixel_sweep(mut t) }
+}
+
+/// A new Sixel image comes with `bytes` of pixels. Looks for old ones also when as much came since the last time as is
+/// stored from before, so that the search costs little for each image.
+@overflow(wrap)
+priv fn sixel_reserve(mut t: Terminal, bytes: u64) {
+    sixel_make_room(mut t, bytes)
+    let stored: u64 = 0
+    for image in t.extras[0].graphics.images { if image.sixel is .Some(_) { stored += image.data.len() + SIXEL_COST } }
+    let fresh = t.extras[0].graphics.sixel_fresh
+    let old = stored - std.num.min(fresh, stored)
+    if fresh > std.num.max(old, SIXEL_SPARE) { sixel_sweep(mut t) }
+    t.extras[0].graphics.sixel_fresh += bytes + SIXEL_COST
+}
+
+/// Drops the Sixel images that no cell of the shown screen and of its scrollback shows.
+@overflow(wrap)
+priv fn sixel_sweep(mut t: Terminal) {
+    t.extras[0].graphics.sixel_fresh = 0
+    if !t.extras[0].graphics.images.view_of().any({ image => image.sixel is .Some(_) }) { return }
+    let live = std.Map.new<u32, bool>()
+    let row = Row.new()
+    let rows = t.scrollback_rows() + t.rows
+    let read: u64 = 0
+    for i in 0..rows {
+        if history_line(t.screen.history, i) & ROW_PLACEHOLDER == 0 || !row_read(t, i, mut row) { continue }
+        read += 1
+        for run in std.buf.view_of(row.runs) {
+            let style = row_word_look(t, row, (run.look >> 32).to_u32())
+            if style.attrs & ATTR_SIXEL != 0 { live.insert(style.fg, true) }
+        }
+    }
+    work_add(mut t, rows + read * (100 + t.cols * 2))
+    let i: u64 = 0
+    while i < t.extras[0].graphics.images.len() {
+        let id = t.extras[0].graphics.images[i].id
+        if t.extras[0].graphics.images[i].sixel is .None || live.lookup(id) is .Some(_) {
+            i += 1
+            continue
+        }
+        kgfx_remove_image_at(mut t.extras[0].graphics, i)
+    }
+}
+
+/// A part of an image on the screen: a rectangle of cells that show its rows from `first` on. Its left edge is at
+/// column `edge`.
+@derive(Copy)
+priv struct SixelPart {
+    id: u32
+    edge: i64
+    left: u64
+    right: u64
+    top: i64
+    first: u64
+    rows: u64
+}
+
+/// Adds what shows of Sixel images on the screen and in the `above` rows over it: at most `KGFX_MAX_PLACEMENTS` parts,
+/// those of the lowest rows.
+@overflow(wrap)
+priv fn sixel_placements(t: Terminal, above: u64, mut out: Vec<ImagePlacement>) {
+    let images = std.Map.new<u32, u64>()
+    for i in 0..t.extras[0].graphics.images.len() {
+        if t.extras[0].graphics.images[i].sixel is .Some(_) { images.insert(t.extras[0].graphics.images[i].id, i) }
+    }
+    if images.len() == 0 || !sixel_on(t) { return }
+    let parts: Vec<SixelPart> = []
+    // The parts that reach into the row below, and those of this row, from left to right.
+    let open: Vec<u64> = []
+    let next: Vec<u64> = []
+    let row = Row.new()
+    let kept = t.scrollback_rows()
+    for n in 1..above + t.rows + 1 {
+        if parts.len() >= KGFX_MAX_PLACEMENTS { break }
+        let i = kept + t.rows - n
+        next.truncate(0)
+        if history_line(t.screen.history, i) & ROW_PLACEHOLDER != 0 && row_read(t, i, mut row) {
+            let (left, k): (u64, u64) = (0, 0)
+            for run in std.buf.view_of(row.runs) {
+                let style = row_word_look(t, row, (run.look >> 32).to_u32())
+                let part = SixelPart { id: style.fg, edge: style.underline.to_i32().to_i64(), left, right: run.end, top: i.to_i64() - kept.to_i64(), first: (style.attrs >> SIXEL_ROW_SHIFT).to_u64(), rows: 1 }
+                left = run.end
+                if style.attrs & ATTR_SIXEL == 0 || images.lookup(style.fg) is .None { continue }
+                while k < open.len() && parts[open[k]].left < part.left { k += 1 }
+                if k < open.len() && sixel_continues(part, parts[open[k]]) {
+                    parts[open[k]] = SixelPart { rows: parts[open[k]].rows + 1, ..part }
+                    next.push(open[k])
+                } else if parts.len() < KGFX_MAX_PLACEMENTS {
+                    next.push(parts.len())
+                    parts.push(part)
+                }
+            }
+        }
+        std.mem.swap(mut open, mut next)
+    }
+    parts.sort_by_key({ part => (part.top + kept.to_i64(), part.left) })
+    let (cell_width, cell_height) = cell_size(t)
+    for part in parts {
+        let at = images.lookup(part.id) ?? continue
+        let .Some(place) = t.extras[0].graphics.images[at].sixel else { continue }
+        let (width, height) = (t.extras[0].graphics.images[at].width.to_u64(), t.extras[0].graphics.images[at].height.to_u64())
+        let (old_width, old_height) = (place.cell_width.to_u64(), place.cell_height.to_u64())
+        let (x, y) = ((part.left.to_i64() - part.edge).to_u64() * old_width, part.first * old_height)
+        if x >= width || y >= height { continue }
+        let shown_width = std.num.min((part.right - part.left) * old_width, width - x)
+        let shown_height = std.num.min(part.rows * old_height, height - y)
+        out.push(ImagePlacement {
+            image_id: part.id
+            placement_id: 0
+            virtual_placement: false
+            column: part.left.to_i64()
+            row: part.top
+            columns: (part.right - part.left).to_u32()
+            rows: part.rows.to_u32()
+            x_offset: 0
+            y_offset: 0
+            width: std.num.max((shown_width * cell_width + old_width / 2) / old_width, 1).to_u32()
+            height: std.num.max((shown_height * cell_height + old_height / 2) / old_height, 1).to_u32()
+            source: ImageSource { x: x.to_u32(), y: y.to_u32(), width: shown_width.to_u32(), height: shown_height.to_u32() }
+            z: -1
+        })
+    }
+}
+
+/// Whether `below` shows what comes next in the image under the row `part`.
+priv fn sixel_continues(part: SixelPart, below: SixelPart) -> bool {
+    part.id == below.id && part.edge == below.edge && part.left == below.left && part.right == below.right && part.first + 1 == below.first
+}
+
+/// XTSMGRAPHICS: how many colors there are and how large an image can be. The second number of the reply is 0, or 1
+/// for an unknown item, 2 for an unknown action and 3 for a change, which nothing here allows.
+priv fn sixel_report(mut t: Terminal, item: u64, action: u64) {
+    if !sixel_on(t) { return }
+    let state = if item != 1 && item != 2 { 1u64 } else if action == 0 || action > 4 { 2 } else if action == 3 { 3 } else { 0 }
+    t.replies.push_str("\x1b[?$item;$state")
+    if state == 0 {
+        t.replies.push_byte(';')
+        if item == 1 {
+            t.replies.push_u64(SIXEL_REGISTERS)
+        } else {
+            let (width, height) = cell_size(t)
+            let (wide, high) = if action == 4 { (SIXEL_SIDE, SIXEL_SIDE) } else { (t.cols * width, t.rows * height) }
+            reply_pair(mut t, std.num.min(wide, SIXEL_SIDE), std.num.min(high, SIXEL_SIDE))
+        }
+    }
+    t.replies.push_byte('S')
+}

@@ -798,6 +798,16 @@
       "transformation": "Written for the Blood engine. Ghostty behavior is the reference."
     },
     {
+      "id": "blood-tsvt-sixel",
+      "destination_path": "blood/tsvt/sixel.blood",
+      "origin": "new",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Written for the Blood engine, after the manuals of DEC."
+    },
+    {
       "id": "blood-tsvt-strings",
       "destination_path": "blood/tsvt/strings.blood",
       "origin": "new",
@@ -1582,6 +1592,17 @@
       "destination_path": "blood/tsvt/notify_tests.blood",
       "origin": "tests",
       "tests_of": "blood/tsvt/notify.blood",
+      "ghostty_sources": [],
+      "upstream_revisions": [],
+      "license": "MIT",
+      "notice_files": ["blood/THIRD_PARTY_NOTICES.md"],
+      "transformation": "Tests of the file in tests_of."
+    },
+    {
+      "id": "blood-tsvt-tests-sixel",
+      "destination_path": "blood/tsvt/sixel_tests.blood",
+      "origin": "tests",
+      "tests_of": "blood/tsvt/sixel.blood",
       "ghostty_sources": [],
       "upstream_revisions": [],
       "license": "MIT",

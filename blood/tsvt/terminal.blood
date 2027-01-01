@@ -90,6 +90,10 @@ pub const MODE_REPORT_VISIBILITY: u64 = 0x100_0000_0000
 pub const MODE_REPORT_SIZE: u64 = 0x200_0000_0000
 /// ?5522: a paste is announced instead of sent, see `ClipboardRead`.
 pub const MODE_PASTE_EVENTS: u64 = 0x400_0000_0000
+/// ?80: a Sixel image is drawn at the top left, and neither scrolls nor moves the cursor.
+pub const MODE_SIXEL_DISPLAY: u64 = 0x800_0000_0000
+/// ?8452: the cursor goes to the right of a Sixel image.
+pub const MODE_SIXEL_RIGHT: u64 = 0x1000_0000_0000
 
 /// Modes that are on in a new terminal: 12, ?7, ?25, ?1007, ?1035 and ?1036.
 pub const MODE_DEFAULTS: u64 = 0x6400_2204
@@ -114,8 +118,8 @@ pub struct Config {
     pub scrollback_bytes: u64 = 0xFFFF_FFFF_FFFF_FFFF
     pub cursor_shape: CursorShape = .Block
     pub cursor_blink: bool = false
-    /// Most memory for Kitty images, per screen. An image that is still arriving may take as much
-    /// again. Zero turns the graphics protocol off.
+    /// Most memory for Kitty and Sixel images, per screen. An image that is still arriving may take as much
+    /// again. Zero turns both off.
     pub graphics_bytes: u64 = 320_000_000
     /// `MODE_*` bits that are on after a reset.
     pub modes: u64 = MODE_DEFAULTS
@@ -133,7 +137,7 @@ pub struct Host {
     pub terminal_name: std.bytes.Bytes
     /// Size of one cell in pixels, at most 65,535 each. While one is zero, questions for sizes in
     /// pixels stay unanswered, mode 2048 reports zero pixels, and an image counts as placed only when
-    /// the program gave its size in cells.
+    /// the program gave its size in cells. Sixel images are off.
     pub cell_width: u64 = 0
     pub cell_height: u64 = 0
     pub color_scheme: Option<ColorScheme> = .None

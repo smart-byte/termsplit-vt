@@ -1,0 +1,534 @@
+/// Tests of Sixel images.
+namespace tsvt
+
+/// A terminal with cells of 10 by 20 pixels.
+priv fn stest_terminal(cols: u64, rows: u64, input: str) -> Terminal {
+    let t = Terminal.new(Config { cols, rows, scrollback_rows: 100 })
+    t.host.cell_width = 10
+    t.host.cell_height = 20
+    let bytes = std.bytes.of_str(input)
+    assert t.write(bytes) == bytes.len()
+    t
+}
+
+/// A red picture of `width` by `height` pixels.
+priv fn stest_red(width: u64, height: u64) -> str {
+    let out = "\x1bPq\"1;1;$width;$height#1;2;100;0;0#1"
+    let left = height
+    while left != 0 {
+        let rows = std.num.min(left, 6)
+        out = "$out!$width${std.text.from_utf8_lossy([(0x3F + (1 << rows.to_u32()) - 1).to_u8()])}"
+        left -= rows
+        if left != 0 { out = "$out-" }
+    }
+    "$out\x1b\\"
+}
+
+/// Every placement as `column,row columns x rows width x height source`.
+priv fn stest_list(t: Terminal, above: u64 = 0) -> str {
+    let list: Vec<ImagePlacement> = []
+    t.images_above(above, mut list)
+    let out = ""
+    for p in list { out = "$out[${p.column},${p.row} ${p.columns}x${p.rows} ${p.width}x${p.height} ${p.source.x},${p.source.y},${p.source.width},${p.source.height}]" }
+    out
+}
+
+/// The pixels of a string as one letter each, with the rows on lines of their own.
+priv fn stest_picture(payload: str) -> str {
+    let .Some(c) = sixel_decode(std.bytes.of_str(payload), 64, 64, 1_000_000, false) else { return "none" }
+    let out = ""
+    for y in 0..c.height {
+        for x in 0..c.width {
+            let at = (y * c.width + x) * 4
+            let name = match (c.pixels[at], c.pixels[at + 1], c.pixels[at + 2], c.pixels[at + 3]) {
+                (0, 0, 0, 0) => "."
+                (255, 0, 0, 255) => "r"
+                (0, 255, 0, 255) => "g"
+                (0, 0, 255, 255) => "b"
+                _ => "?"
+            }
+            out = "$out$name"
+        }
+        out = "$out\n"
+    }
+    out
+}
+
+test "a string draws bands of six rows" {
+    let red = "#1;2;100;0;0#1"
+    assert stest_picture("$red@") == "r\n"
+    assert stest_picture("${red}A") == ".\nr\n"
+    assert stest_picture("$red~") == "r\nr\nr\nr\nr\nr\n"
+    assert stest_picture("$red@?@") == "r.r\n"
+    assert stest_picture("$red!3@") == "rrr\n" && stest_picture("$red!0@@") == "rr\n" && stest_picture("$red!3!2@") == "rr\n"
+    assert stest_picture("$red@-@") == "r\n.\n.\n.\n.\n.\nr\n"
+    // Another color over the same band, and a line break inside of numbers.
+    assert stest_picture("$red!3@$$#2;2;0;1\n00;0?@") == "rgr\n"
+    assert stest_picture("$red@@-") == "rr\n"
+    for nothing in ["", "???", "-", "$red", "!3", "!", "#", "\"", "!3$$"] { assert stest_picture(nothing) == "none" }
+}
+
+test "raster attributes say how large the picture is and how high a pixel" {
+    let red = "#1;2;100;0;0#1"
+    assert stest_picture("\"1;1;2;2$red@") == "r.\n..\n"
+    assert stest_picture("\"1;1;2;2$red!3@") == "rrr\n...\n"
+    assert stest_picture("\"2;1$red@A") == "r.\nr.\n.r\n.r\n"
+    assert stest_picture("\"1;2$red@") == "r\n" && stest_picture("\"2;0$red@") == "r\n"
+    assert stest_picture("\"1;1;2;1") == "..\n"
+    // Once a sixel was drawn, they say nothing any more.
+    assert stest_picture("$red@\"2;1;5;5") == "r\n"
+    // 2^64 + 1 is not one.
+    assert stest_picture("\"1;1;18446744073709551617;1$red@") == "r${test_repeat(".", 63)}\n"
+}
+
+test "colors come as percentages and as hues" {
+    assert sixel_rgb(100, 50, 0) == 0xFF00_80FF && sixel_rgb(999, 0, 0) == 0xFF00_00FF
+    // The hues begin at blue. The VT340 gives its blue in both forms.
+    assert sixel_hls(0, 50, 60) == sixel_rgb(20, 20, 80)
+    assert sixel_hls(0, 50, 100) == 0xFFFF_0000 && sixel_hls(120, 50, 100) == 0xFF00_00FF && sixel_hls(240, 50, 100) == 0xFF00_FF00
+    assert sixel_hls(60, 50, 100) == 0xFFFF_00FF && sixel_hls(180, 50, 100) == 0xFF00_FFFF && sixel_hls(300, 50, 100) == 0xFFFF_FF00
+    assert sixel_hls(77, 0, 100) == 0xFF00_0000 && sixel_hls(77, 100, 100) == 0xFFFF_FFFF && sixel_hls(77, 50, 0) == 0xFF80_8080
+    assert stest_picture("#5;1;480;50;100#5@#4;2;0;0;100@#5@") == "rbr\n"
+    // There are 1,024 registers, and a higher number means one of them.
+    assert stest_picture("#1025;2;100;0;0#1@") == "r\n" && stest_picture("#65535@") == "?\n"
+}
+
+test "an image fills cells and leaves the cursor in the row of its last band" {
+    let t = stest_terminal(20, 6, "ab\r\n  ${stest_red(25, 50)}")
+    assert stest_list(t) == "[2,1 3x3 25x50 0,0,25,50]"
+    assert t.cursor().x == 2 && t.cursor().y == 3
+    assert test_row(t, 0) == "ab" && test_row(t, 1) == ""
+    let info = t.image(KGFX_FIRST_IMPLICIT_ID)
+    assert info is .Some(i) && i.width == 25 && i.height == 50 && i.format == .Rgba
+    // The last band begins in the row above the last one.
+    let low = stest_terminal(20, 6, stest_red(10, 24))
+    assert stest_list(low) == "[0,0 1x2 10x24 0,0,10,24]" && low.cursor().y == 0
+}
+
+test "the cursor goes to the right of an image or stays, as the modes say" {
+    let t = stest_terminal(20, 6, "\x1b[?8452hab${stest_red(25, 50)}")
+    assert t.cursor().x == 5 && t.cursor().y == 2
+    let edge = stest_terminal(20, 6, "\x1b[?8452h\x1b[18G${stest_red(200, 20)}")
+    assert edge.cursor().x == 19 && stest_list(edge) == "[17,0 3x1 30x20 0,0,30,20]"
+    // A picture without pixels ends a wrap that waits, too.
+    let blank = stest_terminal(20, 6, "\x1b[20Gx\x1bP0;1q\"1;1;10;20\x1b\\y")
+    assert test_row(blank, 0).ends_with(" y") && blank.cursor().y == 0
+    let fixed = stest_terminal(20, 6, "\x1b[?80h\x1b[6;5Hx${stest_red(25, 500)}")
+    assert fixed.cursor().x == 5 && fixed.cursor().y == 5
+    assert stest_list(fixed) == "[0,0 3x6 25x120 0,0,25,120]" && fixed.scrollback_rows() == 0
+}
+
+test "an image scrolls the screen and stays in the scrollback" {
+    let t = stest_terminal(20, 4, "1\r\n2\r\n${stest_red(10, 120)}")
+    assert t.scrollback_rows() == 4 && t.cursor().y == 3
+    assert stest_list(t) == "[0,0 1x4 10x80 0,40,10,80]"
+    assert stest_list(t, 100) == "[0,-2 1x6 10x120 0,0,10,120]"
+    test_feed(mut t, "\r\n\n\n\n\n")
+    assert stest_list(t) == "" && stest_list(t, 100) == "[0,-7 1x6 10x120 0,0,10,120]"
+}
+
+test "text, erasing and insertions cut the image" {
+    let t = stest_terminal(20, 6, "${stest_red(40, 60)}\x1b[2;2Hx")
+    assert stest_list(t) == "[0,0 4x1 40x20 0,0,40,20][0,1 1x1 10x20 0,20,10,20][2,1 2x1 20x20 20,20,20,20][0,2 4x1 40x20 0,40,40,20]"
+    test_feed(mut t, "\x1b[2;1H\x1b[K")
+    assert stest_list(t) == "[0,0 4x1 40x20 0,0,40,20][0,2 4x1 40x20 0,40,40,20]"
+    test_feed(mut t, "\x1b[L")
+    assert stest_list(t) == "[0,0 4x1 40x20 0,0,40,20][0,3 4x1 40x20 0,40,40,20]"
+    test_feed(mut t, "\x1b[2J")
+    assert stest_list(t) == ""
+}
+
+test "an image covers what was there, also half of a wide character" {
+    let t = stest_terminal(20, 3, "abc中d\x1b[1;5H${stest_red(10, 20)}")
+    assert test_row(t, 0) == "abc  d" && stest_list(t) == "[4,0 1x1 10x20 0,0,10,20]"
+    test_feed(mut t, stest_red(20, 20))
+    assert stest_list(t) == "[4,0 2x1 20x20 0,0,20,20]"
+    let first_half = stest_terminal(20, 3, "abc中d\x1b[1;4H${stest_red(10, 20)}")
+    assert test_row(first_half, 0) == "abc  d" && stest_list(first_half) == "[3,0 1x1 10x20 0,0,10,20]"
+    // The row does not wrap into the next one any more.
+    let wrapped = stest_terminal(10, 3, "0123456789ab\x1b[1;1H${stest_red(10, 20)}")
+    wrapped.resize(20, 3)
+    assert test_row(wrapped, 0) == " 123456789" && test_row(wrapped, 1) == "ab"
+}
+
+test "an image ends at the right margin unless it begins behind that" {
+    let t = stest_terminal(20, 3, "\x1b[?69h\x1b[1;4s${stest_red(100, 20)}")
+    assert stest_list(t) == "[0,0 4x1 40x20 0,0,40,20]"
+    let behind = stest_terminal(20, 3, "\x1b[?69h\x1b[1;4s\x1b[1;6H${stest_red(200, 20)}")
+    assert stest_list(behind) == "[5,0 15x1 150x20 0,0,150,20]"
+}
+
+test "cells where a transparent image has no pixel stay as they are" {
+    let dots = "\x1bP0;1q#1;2;100;0;0#1@!19?@\x1b\\"
+    let t = stest_terminal(20, 3, "abc\r$dots")
+    assert test_row(t, 0) == " b" && stest_list(t) == "[0,0 1x1 10x1 0,0,10,1][2,0 1x1 1x1 20,0,1,1]"
+    // Without numbers it is opaque, also after a transparent one.
+    for numbers in ["0;0", ""] {
+        let opaque = stest_terminal(20, 3, "abc\r\x1bP0;1q\x1b\\\x1bP${numbers}q#1;2;100;0;0#1@!19?@\x1b\\")
+        assert test_row(opaque, 0) == "" && stest_list(opaque) == "[0,0 3x1 21x1 0,0,21,1]"
+    }
+}
+
+test "what callers see of the cells is blank with the background of the pen" {
+    let t = stest_terminal(20, 3, "\x1b[1;4;31;44m${stest_red(10, 20)}")
+    let row = Row.new()
+    assert t.read_row(0, mut row) && row.used == 1
+    assert t.row_style(row, 0) == Style { bg: COLOR_PALETTE | 4 } && t.style(t.cell(0, 0)) == Style { bg: COLOR_PALETTE | 4 }
+    assert row.flags & ROW_PLACEHOLDER != 0
+    // DECCARA does not touch it. With an attribute, it could not be restored.
+    test_feed(mut t, "\x1b[2*x\x1b[1;1;1;3;0;7$$r")
+    assert stest_list(t) == "[0,0 1x1 10x20 0,0,10,20]"
+    let saved = snap_with_images(mut t)
+    let copy = stest_terminal(20, 3, "")
+    assert copy.restore(saved.view_of()) is .Ok(_)
+}
+
+test "a copied rectangle shows the same part" {
+    let t = stest_terminal(20, 6, "${stest_red(20, 40)}\x1b[1;1;2;2;1;4;1;1$$v")
+    assert stest_list(t) == "[0,0 2x2 20x40 0,0,20,40][0,3 2x2 20x40 0,0,20,40]"
+    test_feed(mut t, "\x1b[2;1;2;2;1;4;1;1$$v")
+    assert stest_list(t) == "[0,0 2x2 20x40 0,0,20,40][0,3 2x1 20x20 0,20,20,20][0,4 2x1 20x20 0,20,20,20]"
+}
+
+test "a narrower screen cuts the image, and text wraps as ever" {
+    let t = stest_terminal(20, 6, "${stest_red(100, 40)}\r\n${test_repeat("x", 15)}")
+    t.resize(8, 6)
+    assert stest_list(t, 100) == "[0,0 8x2 80x40 0,0,80,40]"
+    assert test_row(t, 2) == "xxxxxxxx" && test_row(t, 3) == "xxxxxxx"
+    t.resize(30, 6)
+    assert stest_list(t, 100) == "[0,0 8x2 80x40 0,0,80,40]" && test_row(t, 2) == test_repeat("x", 15)
+    // In the scrollback, where whole lines are wrapped at once.
+    let old = stest_terminal(20, 2, "abc\r\n${stest_red(100, 40)}\r\n\n\n\n")
+    old.resize(8, 2)
+    assert stest_list(old, 100) == "[0,-4 8x2 80x40 0,0,80,40]"
+}
+
+test "another cell size scales the image with its cells" {
+    let t = stest_terminal(20, 6, stest_red(25, 50))
+    t.host.cell_width = 20
+    t.host.cell_height = 30
+    assert stest_list(t) == "[0,0 3x3 50x75 0,0,25,50]"
+    t.host.cell_width = 0
+    assert stest_list(t) == ""
+}
+
+test "images are kept in order with those of Kitty" {
+    let t = stest_terminal(20, 6, "\x1b_Ga=T,f=32,s=1,v=1,z=-2,i=1;AAAAAA==\x1b\\\x1b_Ga=T,f=32,s=1,v=1,i=2;AAAAAA==\x1b\\${stest_red(10, 20)}")
+    let list: Vec<ImagePlacement> = []
+    t.images(mut list)
+    assert list.len() == 3 && list[0].z == -2 && list[1].z == -1 && list[2].z == 0 && list[1].image_id == KGFX_FIRST_IMPLICIT_ID
+}
+
+test "images that no cell shows are dropped" {
+    let t = stest_terminal(20, 6, "")
+    let most: u64 = 0
+    for i in 0..1000 {
+        test_feed(mut t, "\x1b[H${stest_red(10, 20)}")
+        most = std.num.max(most, t.extras[0].graphics.images.len())
+    }
+    assert most > 100 && most <= SIXEL_SPARE / SIXEL_COST + 2
+    assert stest_list(t) == "[0,0 1x1 10x20 0,0,10,20]"
+    sixel_sweep(mut t)
+    assert t.extras[0].graphics.images.len() == 1 && t.extras[0].graphics.total_bytes == 800
+    // One in the scrollback stays.
+    test_feed(mut t, "\r\n\n\n\n\n\n\n\n")
+    sixel_sweep(mut t)
+    assert t.extras[0].graphics.images.len() == 1
+    t.clear_scrollback()
+    sixel_sweep(mut t)
+    assert t.extras[0].graphics.images.len() == 0 && t.extras[0].graphics.total_bytes == 0
+}
+
+test "images that no cell shows count on neither screen" {
+    let erased_and_shown = "${stest_red(10, 20)}\x1b[2K${stest_red(10, 20)}"
+    let t = stest_terminal(20, 6, "${erased_and_shown}\x1b[?1049h${erased_and_shown}")
+    assert t.images_bytes() == 1600
+}
+
+test "a program cannot name a Sixel image in a graphics command" {
+    let t = stest_terminal(20, 6, stest_red(10, 20))
+    let id = KGFX_FIRST_IMPLICIT_ID
+    for (command, answer) in [
+        ("a=p,i=$id", "ENOENT: image not found"), ("a=f,i=$id,f=32,s=1,v=1;AAAAAA==", "ENOENT: image not found"), ("a=c,i=$id,r=1,c=1", "ENOENT: image not found"),
+        ("a=a,i=$id,s=1", "ENOENT: image not found"), ("a=T,i=1,p=1,f=32,s=1,v=1,P=$id,Q=1;AAAAAA==", "ENOPARENT: parent image not found"),
+    ] {
+        test_feed(mut t, "\x1b_G$command\x1b\\")
+        let said = test_replies(mut t)
+        assert "$command $said".contains(answer)
+    }
+    test_feed(mut t, "\x1b_Ga=d,d=I,i=$id\x1b\\\x1b_Ga=d,d=A\x1b\\")
+    assert stest_list(t) == "[0,0 1x1 10x20 0,0,10,20]"
+    // Its own image with that number takes the place of the other one.
+    test_feed(mut t, "\x1b_Ga=t,i=$id,f=32,s=1,v=1;AAAAAA==\x1b\\")
+    assert stest_list(t) == "" && t.image(id) is .Some(i) && i.width == 1
+}
+
+test "an image that no cell shows goes before any other" {
+    // Room for two images of 800 bytes. The erased one is newer than the one that is shown.
+    for next in ["\x1b[5H${stest_red(10, 20)}", "\x1b_Ga=t,i=5,f=32,s=10,v=20;${test_repeat("AAAA", 266)}AAA=\x1b\\", "\x1b_Ga=t,i=5,f=32,s=10,v=20,m=1;${test_repeat("AAAA", 266)}\x1b\\\x1b_Gm=0;AAA=\x1b\\"] {
+        let t = Terminal.new(Config { cols: 20, rows: 6, graphics_bytes: 2000 })
+        t.host.cell_width = 10
+        t.host.cell_height = 20
+        test_feed(mut t, "${stest_red(10, 20)}\x1b[3H${stest_red(10, 20)}\x1b[2K$next")
+        assert t.images_bytes() == 1600 && stest_list(t).starts_with("[0,0 1x1 10x20 0,0,10,20]")
+    }
+    // And when there are as many images as fit.
+    let t = stest_terminal(20, 6, "")
+    for i in 1..KGFX_MAX_IMAGES { test_feed(mut t, "\x1b_Ga=T,i=$i,f=24,s=1,v=1,c=1,r=1,C=1,q=2;AAAA\x1b\\") }
+    test_feed(mut t, "\x1b[3H${stest_red(10, 20)}\x1b[2K${stest_red(10, 20)}")
+    assert t.extras[0].graphics.images.len() == KGFX_MAX_IMAGES && t.image(1) is .Some(_)
+    // `sixel_fresh` is zero after a search. An image in parts leads to one with its last part, and only when there is
+    // no room.
+    test_feed(mut t, "\x1b_Ga=t,i=5000,f=24,s=1,v=1,m=1;AAAA\x1b\\")
+    assert t.extras[0].graphics.sixel_fresh != 0
+    test_feed(mut t, "\x1b_Gm=0;\x1b\\")
+    assert t.extras[0].graphics.sixel_fresh == 0
+    let roomy = stest_terminal(20, 6, "${stest_red(10, 20)}\x1b_Ga=t,i=5,f=24,s=1,v=1,m=1;AAAA\x1b\\\x1b_Gm=0;\x1b\\")
+    assert roomy.extras[0].graphics.sixel_fresh != 0 && roomy.image(5) is .Some(_)
+}
+
+test "the newest images stay when there is no room for all" {
+    let t = Terminal.new(Config { cols: 20, rows: 6, graphics_bytes: 2000 })
+    t.host.cell_width = 10
+    t.host.cell_height = 20
+    test_feed(mut t, "${stest_red(10, 20)}\r\n${stest_red(10, 20)}\r\n${stest_red(10, 20)}\r\n${stest_red(100, 20)}")
+    assert stest_list(t) == "[0,1 1x1 10x20 0,0,10,20][0,2 1x1 10x20 0,0,10,20]"
+}
+
+test "programs learn that there are Sixel images only when there are" {
+    let asks = "\x1b[c\x1bZ\x1b[?1;1;0S\x1b[?2;1;0S\x1b[?2;4;0S\x1b[?1;3;16S\x1b[?3;1;0S\x1b[?1;9;0S\x1b[?80$$p\x1b[?8452$$p"
+    let t = stest_terminal(20, 6, "")
+    test_feed(mut t, asks)
+    assert test_replies(mut t) == "\x1b[?62;4;22c\x1b[?62;4;22c\x1b[?1;0;1024S\x1b[?2;0;200;120S\x1b[?2;0;4096;4096S\x1b[?1;3S\x1b[?3;1S\x1b[?1;2S\x1b[?80;2$$y\x1b[?8452;2$$y"
+    let none = test_terminal(20, 6, "")
+    test_feed(mut none, asks)
+    assert test_replies(mut none) == "\x1b[?62;22c\x1b[?62;22c\x1b[?80;0$$y\x1b[?8452;0$$y"
+    test_feed(mut none, "ab${stest_red(10, 20)}c")
+    assert test_row(none, 0) == "abc"
+}
+
+test "a string that asks for too much draws nothing" {
+    let t = stest_terminal(500, 6, "")
+    let much = "\x1bPq\"1;1;4096;4096"
+    for _ in 0..3000 { much = "$much!4096~$$" }
+    let _ = t.write(std.bytes.of_str("$much\x1b\\"))
+    assert stest_list(t) == ""
+    assert sixel_decode(b"@", 64, 64, 4, false) is .Some(_) && sixel_decode(b"@", 64, 64, 3, false) is .None
+}
+
+test "a picture ends after the most pixels from side to side and from top to bottom" {
+    let wide = stest_terminal(500, 6, "\x1bPq\"1;1;5000;1@\x1b\\")
+    assert stest_list(wide) == "[0,0 410x1 4096x1 0,0,4096,1]"
+    let high = stest_terminal(20, 300, "\x1b[?80h\x1bPq\"1;1;1;5000@\x1b\\")
+    assert stest_list(high) == "[0,0 1x205 1x4096 0,0,1,4096]"
+}
+
+test "a snapshot keeps the images, or leaves blanks" {
+    let t = stest_terminal(20, 4, "\x1b[44m${stest_red(30, 100)}\r\nab${stest_red(10, 20)}\x1b[?1049h${stest_red(20, 20)}\x1b[?8452h")
+    for images in [false, true] {
+        let saved = std.bytes.Bytes.new()
+        t.snapshot(mut saved, images)
+        let copy = Terminal.new(Config { cols: 5, rows: 5, scrollback_rows: 100 })
+        copy.host.cell_width = 10
+        copy.host.cell_height = 20
+        assert copy.restore(saved.view_of()) is .Ok(_)
+        let again = std.bytes.Bytes.new()
+        copy.snapshot(mut again, images)
+        assert std.text.to_hex(again.into_vec()) == std.text.to_hex(saved.view_of().to_vec())
+        assert stest_list(copy, 100) == (if images { stest_list(t, 100) } else { "" }) && copy.has_mode(MODE_SIXEL_RIGHT)
+        let _ = copy.write(b"\x1b[?1049l")
+        if images { assert stest_list(copy, 100) == "[0,-2 3x5 30x100 0,0,30,100][2,3 1x1 10x20 0,0,10,20]" }
+    }
+}
+
+test "a snapshot inside of a string goes on with it" {
+    let whole = stest_red(30, 50)
+    let bytes = std.bytes.of_str(whole)
+    for cut in [2u64, 3, 4, 10, 40, bytes.len() - 1] {
+        let t = stest_terminal(20, 4, "")
+        let _ = t.write(bytes[0..cut])
+        // The ESC ends the string already.
+        assert "$cut ${stest_list(t)}" == (if cut == bytes.len() - 1 { "$cut [0,0 3x3 30x50 0,0,30,50]" } else { "$cut " })
+        let saved = snap_with_images(mut t)
+        let copy = stest_terminal(20, 4, "")
+        assert copy.restore(saved.view_of()) is .Ok(_)
+        let _ = copy.write(bytes[cut..bytes.len()])
+        assert "$cut ${stest_list(copy)}" == "$cut [0,0 3x3 30x50 0,0,30,50]"
+    }
+    // What is not kept stays so. It would be a picture of two cells, of which the text replaces one.
+    let t = stest_terminal(20, 4, "\x1bP1zabc")
+    let saved = snap_save(mut t)
+    let copy = stest_terminal(20, 4, "")
+    assert copy.restore(saved.view_of()) is .Ok(_)
+    test_feed(mut copy, "#1!20~\x1b\\x")
+    assert stest_list(copy) == "" && test_row(copy, 0) == "x"
+}
+
+test "a picture that begins with a new line is drawn where it was measured" {
+    let .Some(c) = sixel_decode(b"-\"2;1#1;2;100;0;0#1@", 64, 64, 1_000_000, false) else { assert false; return }
+    assert c.width == 1 && c.height == 8 && c.pixels[6 * 4 + 3] == 255 && c.pixels[7 * 4 + 3] == 255 && c.pixels[3] == 0
+}
+
+test "the cursor goes up only over rows of the image that were drawn, and stays in the region" {
+    // Below the region nothing scrolls, so only the first row is drawn.
+    let t = stest_terminal(20, 6, "\x1b[1;4r\x1b[6;1H${stest_red(10, 24)}")
+    assert t.cursor().y == 5 && stest_list(t) == "[0,5 1x1 10x20 0,0,10,20]"
+    // Nor does it beside the margins.
+    let beside = stest_terminal(20, 6, "\x1b[?69h\x1b[1;4s\x1b[1;3r\x1b[3;6H${stest_red(10, 40)}")
+    assert beside.cursor().y == 2 && stest_list(beside) == "[5,2 1x1 10x20 0,0,10,20]"
+    // The row where the last band begins has left the region.
+    let origin = stest_terminal(20, 6, "\x1b[5;6r\x1b[?6h\x1b[2;1H\x1bPq\"100;1#1;2;100;0;0#1@\x1b\\")
+    assert origin.cursor().y == 4
+}
+
+test "cells that move to other columns keep their part of the image" {
+    let copied = stest_terminal(20, 6, "${stest_red(20, 40)}\x1b[1;1;2;2;1;1;5;1$$v")
+    assert stest_list(copied) == "[0,0 2x2 20x40 0,0,20,40][4,0 2x2 20x40 0,0,20,40]"
+    let deleted = stest_terminal(20, 6, "abcd${stest_red(30, 20)}\x1b[1;1H\x1b[2P")
+    assert stest_list(deleted) == "[2,0 3x1 30x20 0,0,30,20]"
+    test_feed(mut deleted, "\x1b[3P")
+    assert stest_list(deleted) == "[0,0 2x1 20x20 10,0,20,20]"
+    test_feed(mut deleted, "\x1b[1;2H\x1b[3@")
+    assert stest_list(deleted) == "[0,0 1x1 10x20 10,0,10,20][4,0 1x1 10x20 20,0,10,20]"
+    // Two rows that show other columns of the image are no rectangle of it.
+    let apart = stest_terminal(20, 6, "${stest_red(30, 40)}\x1b[1;3H\x1b[X\x1b[2;1H\x1b[P")
+    assert stest_list(apart) == "[0,0 2x1 20x20 0,0,20,20][0,1 2x1 20x20 10,20,20,20]"
+    let copy = Terminal.new(Config { cols: 5, rows: 5 })
+    copy.host.cell_width = 10
+    copy.host.cell_height = 20
+    let saved = snap_with_images(mut deleted)
+    assert copy.restore(saved.view_of()) is .Ok(_) && stest_list(copy) == stest_list(deleted)
+}
+
+test "at most 4,096 parts of images are listed, and the newest ones" {
+    let row = test_repeat("#1@!19?", 40)
+    let t = stest_terminal(80, 24, "")
+    for _ in 0..200 { test_feed(mut t, "\x1bP0;1q$row\x1b\\\r\n") }
+    let list: Vec<ImagePlacement> = []
+    t.images_above(1000, mut list)
+    assert list.len() == KGFX_MAX_PLACEMENTS
+    assert list[list.len() - 1].row == 22 && list[list.len() - 1].column == 78 && list[0].row < list[list.len() - 1].row
+}
+
+test "a transparent image without a pixel takes no memory from others" {
+    let t = stest_terminal(20, 6, "${stest_red(10, 20)}\r\n\x1bP0;1q\"1;1;100;100\x1b\\")
+    assert t.extras[0].graphics.images.len() == 1 && t.cursor().y == 5
+    assert sixel_decode(b"\"1;1;4096;4096", 4096, 4096, 100_000_000, true) is .Some(c) && c.height == 4096 && c.pixels.len() == 0
+}
+
+test "a string is kept only where there are Sixel images" {
+    let t = test_terminal(20, 6, "\x1bPq${test_repeat("~", 1000)}")
+    assert t.parser.capture.len() == 0
+}
+
+test "modes of Sixel images are written as sequences" {
+    let t = stest_terminal(20, 6, "\x1b[?5522h\x1b[?80h\x1b[?8452h")
+    let back = fmt_replay(t)
+    assert back.has_mode(MODE_PASTE_EVENTS) && back.has_mode(MODE_SIXEL_DISPLAY) && back.has_mode(MODE_SIXEL_RIGHT)
+}
+
+test "a snapshot that gives a Sixel image to anything but its cells is refused" {
+    let intact = stest_terminal(20, 6, "\x1b7\x1b_Ga=T,f=32,s=1,v=1,i=1;AAAAAA==\x1b\\${stest_red(10, 20)}")
+    test_feed(mut intact, "\x1b_Ga=f,i=1,f=32,s=1,v=1,m=1;AAAA\x1b\\")
+    for fault in 0..9 {
+        let t = Terminal.new(Config { cols: 20, rows: 6 })
+        let saved = snap_with_images(mut intact)
+        assert t.restore(saved.view_of()) is .Ok(_)
+        let marked = Style { fg: KGFX_FIRST_IMPLICIT_ID, attrs: ATTR_SIXEL }
+        if fault == 1 { t.screen.pen = pen_of(marked) }
+        if fault == 2 { t.screen.saved.pen = pen_of(marked) }
+        if fault == 3 { t.extras[0].graphics.images[1].number = 5 }
+        if fault == 4 { t.extras[0].graphics.placements[0].image_id = KGFX_FIRST_IMPLICIT_ID }
+        if fault == 5 {
+            let .Some(pending) = std.mem.replace(mut t.extras[0].graphics.pending, .None) else { return assert false }
+            let .Some(load) = pending.frame else { return assert false }
+            pending.frame = .Some(KgfxFrameLoad { keys: load.keys, image_stored: t.extras[0].graphics.images[1].stored })
+            t.extras[0].graphics.pending = .Some(move pending)
+        }
+        let at = (row_open(mut t.screen, 0) & ROW_OFFSET) + 1
+        let cell = t.screen.cells.get(at)
+        assert cell_is_sixel(cell, t.styles.items)
+        if fault == 6 { t.screen.cells.set(at, (cell & ~CELL_PAYLOAD) | 'a') }
+        if fault == 7 { t.styles.items.set(cell >> 34, Style { underline: 2, ..t.styles.items.get(cell >> 34) }) }
+        if fault == 8 { t.styles.items.set(cell >> 34, Style { attrs: 0x600 }) }
+        let other = snap_with_images(mut t)
+        let back = Terminal.new(Config { cols: 20, rows: 6 })
+        assert "$fault ${back.restore(other.view_of()) is .Ok(_)}" == "$fault ${fault == 0}"
+    }
+}
+
+test "a cell for a part that the image does not have shows nothing" {
+    // Only a snapshot has such cells. They name the third row, and the third column, of an image of one cell.
+    let t = stest_terminal(20, 6, stest_red(10, 20))
+    let cell = t.screen.cells.get(row_open(mut t.screen, 0) & ROW_OFFSET)
+    let style = t.styles.items.get(cell >> 34)
+    for wrong in [Style { attrs: style.attrs | (2 << SIXEL_ROW_SHIFT), ..style }, Style { underline: 0u32.wrapping_sub(2), ..style }] {
+        t.styles.items.set(cell >> 34, wrong)
+        let saved = snap_with_images(mut t)
+        let copy = stest_terminal(20, 6, "")
+        assert copy.restore(saved.view_of()) is .Ok(_) && copy.image(KGFX_FIRST_IMPLICIT_ID) is .Some(_) && stest_list(copy) == ""
+    }
+}
+
+test "an image behind text goes with it to the next row" {
+    let t = stest_terminal(10, 4, "abcdef${stest_red(30, 40)}")
+    t.resize(5, 4)
+    assert test_row(t, 0) == "abcde" && test_row(t, 1) == "f"
+    assert stest_list(t, 100) == "[1,1 3x1 30x20 0,0,30,20][1,3 3x1 30x20 0,20,30,20]"
+    t.resize(10, 4)
+    assert stest_list(t, 100) == "[6,0 3x2 30x40 0,0,30,40]"
+}
+
+test "moved cells of images and of backgrounds leave no styles behind" {
+    for moves in ["\x1b[1;1H\x1b[@", "\x1b[1;1;1;299;1;1;2;1\x24v", "\x1b[1;1H\x1b[P"] {
+        let t = stest_terminal(300, 4, "\x1b[?8452h${test_repeat(stest_red(10, 20), 300)}")
+        for _ in 0..298 { test_feed(mut t, moves) }
+        assert "$moves ${t.styles.items.len() < 10_000}" == "$moves true"
+    }
+    let t = stest_terminal(20, 4, "")
+    for i in 0..20_000 { test_feed(mut t, "\x1b[48;2;${i / 250};${i % 250};1m\x1b[H\x1b[K\x1b[1;1;1;1;1;2;1;1\x24v") }
+    assert t.styles.items.len() < 10_000
+}
+
+test "moving the cells of many images stops a write" {
+    let t = stest_terminal(2000, 2, "\x1b[?8452h")
+    test_feed(mut t, "${test_repeat(stest_red(1, 1), 2000)}\x1b[1;1H")
+    assert work_calls(mut t, test_repeat("\x1b[@\x1b[P", 300)) > 1
+}
+
+test "what is left of dropped images does not hide the others" {
+    let t = Terminal.new(Config { cols: 80, rows: 300, graphics_bytes: 2000 })
+    t.host.cell_width = 10
+    t.host.cell_height = 20
+    for _ in 0..299 { test_feed(mut t, "\x1bP0;1q${test_repeat("#1@!19?", 20)}\x1b\\\r\n") }
+    test_feed(mut t, "\x1b[H${stest_red(10, 20)}")
+    assert stest_list(t) == "[0,0 1x1 10x20 0,0,10,20]"
+}
+
+test "an image in display mode leaves the cursor behind the last column" {
+    let t = stest_terminal(10, 4, "\x1b[?80h\x1b[4;1H0123456789${stest_red(10, 20)}X")
+    assert test_row(t, 3) == "0123456789" && test_row(t, 4) == "X"
+}
+
+test "a mark does not join an image" {
+    for mode in ["", "\x1b[?2027h"] {
+        let t = stest_terminal(20, 4, "$mode\x1b[?8452h${stest_red(10, 20)}\u{301}a\u{301}")
+        assert "$mode ${test_row(t, 0)}" == "$mode  a\u{301}" && stest_list(t) == "[0,0 1x1 10x20 0,0,10,20]"
+        assert cell_at(t.screen, 0, 0) & CELL_TAG == 0
+    }
+}
+
+test "the modes are reported, saved and brought back" {
+    let t = stest_terminal(20, 4, "\x1b[?80h\x1b[?8452h\x1b[?80;8452s\x1b[?80\x24p\x1b[?8452\x24p\x1b[?80l\x1b[?8452l\x1b[?80\x24p\x1b[?80;8452r\x1b[?80\x24p\x1b[?8452\x24p")
+    assert test_replies(mut t) == "\x1b[?80;1\x24y\x1b[?8452;1\x24y\x1b[?80;2\x24y\x1b[?80;1\x24y\x1b[?8452;1\x24y"
+}
+
+test "images stay in a scrollback that was made smaller" {
+    let t = stest_terminal(20, 4, "")
+    for _ in 0..20 { test_feed(mut t, "text\r\n${stest_red(30, 40)}\r\n") }
+    let before = stest_list(t, 100)
+    t.compact_scrollback()
+    assert stest_list(t, 100) == before && before != ""
+    sixel_sweep(mut t)
+    assert stest_list(t, 100) == before && t.extras[0].graphics.images.len() == 20
+}
