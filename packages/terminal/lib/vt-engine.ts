@@ -54,7 +54,7 @@ export {
   type RenderStateCursor,
 };
 
-const EXPECTED_FACADE_STATUS = "tsvt-wasm-facade-v7";
+const EXPECTED_FACADE_STATUS = "tsvt-wasm-facade-v8";
 /** Words of a placement, see `imagePlacements()` of the generated module. */
 const IMAGE_PLACEMENT_WORDS = 14;
 const EXPECTED_CELL_ABI_VERSION = 1;
@@ -623,6 +623,15 @@ export class VtTerminal {
       access.write === true,
       access.read === true,
     );
+  }
+
+  /**
+   * Makes the scrollback take less memory without changing what it holds, at most 1,024 rows in a call.
+   * Returns whether there is more to do. Call it until it returns `false` once there was no output for a
+   * few seconds; `Terminal` does.
+   */
+  compactScrollback(): boolean {
+    return this.assertAlive("compactScrollback").compactScrollback();
   }
 
   /**

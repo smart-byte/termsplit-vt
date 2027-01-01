@@ -9,6 +9,7 @@
 /// - text: one byte per cell, zero for a blank, for characters up to U+00FF in the default style;
 /// - runs: the same bytes and a word for each run of equally styled cells;
 /// - raw: the cells themselves;
+/// - packed: what `Terminal.compact_scrollback` makes of raw rows and runs in pages that are complete;
 /// - open: a slot of `Screen.cells`, only while the row is on the screen.
 ///
 /// Rows use the clusters of their page, and those of the scrollback also its styles, so dropping a page
@@ -19,7 +20,7 @@ priv struct Page {
     /// Row headers. The low half is an offset into `text`, into `words`, or for an open row into
     /// `Screen.cells`.
     lines: buf<u64>
-    /// Bytes of rows in the text and runs forms, in the order they were written. What is behind
+    /// Bytes of rows in the text and runs forms, in the order they were written, and packed rows. What is behind
     /// `text_end` is unused.
     text: buf<u8>
     text_end: u64 = 0
@@ -33,6 +34,8 @@ priv struct Page {
     /// Bytes that the rows of a full page need. The buffers can be larger by an amount that depends on how
     /// the output arrived, which must not decide what `byte_limit` keeps.
     size: u64 = 0
+    /// Went through `page_pack`. Rows do not change in such a page.
+    packed: bool = false
 }
 
 priv struct History {
@@ -491,17 +494,11 @@ priv fn clusters_append(mut to: buf<u32>, from: buf<u32>, start: u64, end: u64) 
     to.copy_from_slice(to.len(), std.buf.view_of(from), start, end - start)
 }
 
-/// Changes the newest scrollback row, given by its page and its place there.
+/// Changes the newest scrollback row, given by its page and its place there. That is always the current
+/// page: one begins with a row that leaves the screen, and `history_reopen` runs after every resize.
 @overflow(wrap)
 priv fn history_last(mut h: History, change: |mut Page, u64| -> ()) {
-    if history_count(h) == 0 { return }
-    if h.base != 0 {
-        change(mut h.page, h.base - 1)
-        return
-    }
-    let .Some(page) = h.full.pop_back() else { return }
-    change(mut page, (1u64 << h.shift) - 1)
-    h.full.push_back(move page)
+    if h.base != 0 { change(mut h.page, h.base - 1) }
 }
 
 /// Empties the rows `from..to` of the scrollback. They keep their flags.
@@ -809,6 +806,10 @@ priv fn row_unpack(p: Page, line: u64, mut cells: buf<u64>) {
         cells_from_text(mut std.buf.slice_mut(mut cells, 0, used), 0, std.buf.slice(p.text, at, at + used))
         return
     }
+    if line & ROW_PACKED != 0 {
+        packed_read(std.buf.view_of(p.text), at, mut std.buf.slice_mut(mut cells, 0, used))
+        return
+    }
     runs_unpack(p, line, mut std.buf.slice_mut(mut cells, 0, used))
 }
 
@@ -907,6 +908,7 @@ priv fn history_reopen(mut h: History) {
     if h.base != 0 { return }
     let .Some(page) = h.full.pop_back() else { return }
     h.bytes -= page.size
+    page_unpack(mut page)
     h.page = move page
     h.base = 1u64 << h.shift
     h.stamp += 1

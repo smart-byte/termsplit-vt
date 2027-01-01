@@ -255,8 +255,18 @@ describe("VT WASM facade v4", () => {
   });
 
   test("reports its status and the Unicode version of its width tables", () => {
-    expect(facadeStatus()).toBe("tsvt-wasm-facade-v7");
+    expect(facadeStatus()).toBe("tsvt-wasm-facade-v8");
     expect(unicodeVersion()).toBe("18.0.0");
+  });
+
+  test("compacting keeps the scrollback, and needs a terminal", () => {
+    const terminal = engine.createTerminal(20, 2, { scrollbackLimit: 2_000 });
+    terminal.write("\u6f22\u5b57\r\n".repeat(2_000));
+    while (terminal.compactScrollback());
+    expect(terminal.getScrollbackLength()).toBeGreaterThan(1_900);
+    expect(terminal.getScrollbackLine(5)?.[2].codepoint).toBe(0x5b57);
+    terminal.free();
+    expect(() => terminal.compactScrollback()).toThrow();
   });
 
   test("a color of zero is black, and the default keeps the default", () => {

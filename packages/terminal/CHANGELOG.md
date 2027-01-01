@@ -14,6 +14,9 @@ All notable changes to `@termsplit/terminal` are documented in this file.
   (OSC 7). The option `clipboardProvider` lets programs write to the clipboard, read it, or both (OSC 52);
   without it they have no access, as before.
 - `VtTerminal` has `takeEvent()`, `setClipboardAccess()` and `answerClipboard()` for the same.
+- `Terminal` makes its scrollback take less memory once it got no new rows for five seconds: to about a third with
+  characters beyond Latin-1, to less than half when every character has a color of its own. Pages that use
+  `VtTerminal` call `compactScrollback()`.
 - State sources can have `advanceImages()` for animated images.
 
 ### Changed

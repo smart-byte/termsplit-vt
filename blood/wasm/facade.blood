@@ -335,6 +335,14 @@ pub fn tsvt_take_title(low: u32, high: u32, index: u32, mut out: [u8]) -> u32 {
     browser_take_title(mut tables[0].slots[index.to_u64()][0], mut out[0..len])
 }
 
+/// See `Terminal.compact_scrollback`.
+@export("tsvt_compact_scrollback")
+pub fn tsvt_compact_scrollback(low: u32, high: u32, index: u32) -> u32 {
+    let (lease, tables) = open(low, high)
+    defer { std.hot.box_restore<Vec<Table>>(move lease, move tables) }
+    if tables[0].slots[index.to_u64()][0].t.compact_scrollback() { 1 } else { 0 }
+}
+
 /// Copies the oldest waiting event to `out`, see `browser_take_event`.
 @export("tsvt_take_event")
 pub fn tsvt_take_event(low: u32, high: u32, index: u32, mut out: [u8]) -> u32 {

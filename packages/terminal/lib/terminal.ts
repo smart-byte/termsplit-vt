@@ -92,6 +92,8 @@ const SCROLL_SETTLE_MS = 150;
 const WHEEL_CLICK_MS = 40;
 // Ends a picture of synchronized output.
 const PICTURE_END = "\x1b[?2026l";
+/** The scrollback got no new rows for this long: it is made smaller. */
+const COMPACT_QUIET_MS = 5_000;
 // Longest wait for that: a program may end in the middle of a picture.
 const PICTURE_WAIT_MS = 1000;
 type VtClipboardRequest = Extract<VtTerminalEvent, { type: `clipboard-${string}` }>;
@@ -495,6 +497,10 @@ export class Terminal implements ITerminalCore {
   /** Runs while a paint waits for the program to complete its picture (mode 2026). */
   private pictureTimer?: ReturnType<typeof setTimeout>;
   private imageTimer?: ReturnType<typeof setTimeout>;
+  private compactTimer?: ReturnType<typeof setTimeout>;
+  /** Rows that ever entered the scrollback, and when the last ones did. */
+  private historyRows = 0;
+  private historyChangedAt = 0;
   /** The program took too long: paints no longer wait until it resets the mode. */
   private pictureOverdue = false;
   /** The last bytes written, one too few for a whole `PICTURE_END`: its rest may follow. */
@@ -1389,6 +1395,13 @@ export class Terminal implements ITerminalCore {
       this.scrollToBottom();
     }
 
+    // The alternate screen has none and counts its own rows.
+    const kept = vt.getScrollbackLength();
+    if (kept > 0) {
+      const historyRows = vt.getFirstRow() + kept;
+      if (historyRows > this.historyRows) this.waitToCompact();
+      this.historyRows = historyRows;
+    }
     this.scheduleRender();
     if ((this.pictureTimer !== undefined || end > 0) && !this.waitsForPicture()) {
       this.cancelPendingPaint();
@@ -1558,6 +1571,11 @@ export class Terminal implements ITerminalCore {
     // size, so it comes before anything here changes.
     this.syncCellSize();
     this.wasmTerm?.resize(cols, rows);
+    // It wrote the rows of the scrollback anew, and there can be fewer of them now.
+    if (this.historyRows > 0) {
+      this.historyRows = 1;
+      this.waitToCompact();
+    }
     this.resolvedOptions.cols = cols;
     this.resolvedOptions.rows = rows;
     this.cols = cols;
@@ -2665,6 +2683,27 @@ export class Terminal implements ITerminalCore {
     }, delay);
   }
 
+  private waitToCompact(): void {
+    this.historyChangedAt = performance.now();
+    this.compactTimer ??= setTimeout(this.compactScrollback, COMPACT_QUIET_MS);
+  }
+
+  /** Makes the scrollback smaller in short steps once it has been the same for a while. */
+  private readonly compactScrollback = (): void => {
+    this.compactTimer = undefined;
+    let wait = COMPACT_QUIET_MS - (performance.now() - this.historyChangedAt);
+    if (wait <= 0) {
+      try {
+        if (!this.wasmTerm?.compactScrollback()) return;
+      } catch {
+        // The engine restarted without this terminal, which the next call of the page reports.
+        return;
+      }
+      wait = 0;
+    }
+    this.compactTimer = setTimeout(this.compactScrollback, wait);
+  };
+
   private stopWaitingForPicture(): void {
     clearTimeout(this.pictureTimer);
     this.pictureTimer = undefined;
@@ -2897,6 +2936,8 @@ export class Terminal implements ITerminalCore {
 
     const wasmTerm = this.wasmTerm;
     this.wasmTerm = undefined;
+    clearTimeout(this.compactTimer);
+    this.compactTimer = undefined;
     if (wasmTerm) {
       this.runCleanup(errors, () => this._state?.dispose?.());
       this.runCleanup(errors, () => wasmTerm.free());

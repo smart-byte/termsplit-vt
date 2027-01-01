@@ -387,7 +387,7 @@ pub fn gen_plan(seed: u64, count: u64) -> Plan {
         } else if k < 915 {
             Step.Clear
         } else if k < 950 {
-            let kind = r.below(8)
+            let kind = if r.chance(30) { CALL_COMPACT } else { r.below(8) }
             // A default color shows in the rows that were drawn with the old one.
             let drawn = kind == CALL_COLOR && r.chance(75)
             if drawn { steps.push(Step.Update) }

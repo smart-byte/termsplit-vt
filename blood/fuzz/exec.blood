@@ -921,6 +921,11 @@ priv fn call_step(mut run: Run, k: u64, a: u64, b: u64, data: [u8]) -> str {
     let drag = tsvt.DragMove { cell_x: (a % 120).to_u32(), cell_y: (b % 40).to_u32(), pixel_x: (a % 1000).to_i32(), pixel_y: (b % 1000).to_i32(), allow_copy: a % 2 == 0, allow_move: b % 2 == 0 }
     let scheme = if b % 2 == 0 { tsvt.ColorScheme.Light } else { tsvt.ColorScheme.Dark }
     let color = tsvt.Rgb { r: (a % 256).to_u8(), g: (b % 256).to_u8(), b: ((a % 256 + b % 256) % 256).to_u8() }
+    if k == CALL_COMPACT {
+        // Only in one of them: it must go on like the others.
+        for _ in 0..1 + a % 4 { let _ = if b % 2 == 0 { run.split.compact_scrollback() } else { run.t.compact_scrollback() } }
+        return ""
+    }
     let terms: u64 = if run.has_twin && !run.twin_ended { 3 } else { 2 }
     for i in 0..terms {
         if i == 0 { apply_call(mut run.t, k, a, b, selection, drag, mimes, scheme, color, text.view_of()) }
@@ -931,6 +936,9 @@ priv fn call_step(mut run: Run, k: u64, a: u64, b: u64, data: [u8]) -> str {
     if p != "" { return failure("screen_invariant", p) }
     ""
 }
+
+/// The kind of `Step.Call` that packs the scrollback.
+pub const CALL_COMPACT: u64 = 8
 
 /// The kind of `Step.Call` that sets or clears a default color.
 pub const CALL_COLOR: u64 = 6

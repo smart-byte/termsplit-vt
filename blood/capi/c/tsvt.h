@@ -841,6 +841,12 @@ bool tsvt_reset(tsvt_terminal terminal);
 /* Drops the rows above the primary screen. Returns false for an invalid handle. */
 bool tsvt_clear_scrollback(tsvt_terminal terminal);
 
+/* Makes the scrollback take less memory without changing what it holds: above all rows with characters
+ * beyond Latin-1, and rows whose color changes every few cells. A call takes up to 1,024 rows. Returns
+ * whether there is more to do, and false for an invalid handle. Call it until it returns false once
+ * there was no output for a few seconds; the terminal never does it by itself. */
+bool tsvt_compact_scrollback(tsvt_terminal terminal);
+
 /* Changes the size. Returns false for a dimension that is zero or too large. A program that asked
  * to hear of its size (mode 2048) gets a reply, so drain tsvt_take_replies afterwards. */
 bool tsvt_resize(tsvt_terminal terminal, uint64_t cols, uint64_t rows);

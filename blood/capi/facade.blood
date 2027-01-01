@@ -81,6 +81,21 @@ pub fn tsvtb_clear_scrollback(handle: u64) -> bool {
     }
 }
 
+/// See `Terminal.compact_scrollback`. False for an invalid handle, too.
+@export("tsvtb_compact_scrollback")
+pub fn tsvtb_compact_scrollback(handle: u64) -> bool {
+    match cterm_lease(handle) {
+        .Some(pair) => {
+            let (lease, b) = move pair
+            let s = std.buf.slice_mut(mut b.cell, 0, 1)
+            let more = s[0].t.compact_scrollback()
+            cterm_give(move lease, move b)
+            more
+        }
+        .None => false
+    }
+}
+
 /// Changes the size. The caller checks that both dimensions are in range (`c/shim.c` does).
 /// False for an invalid handle.
 @export("tsvtb_resize")

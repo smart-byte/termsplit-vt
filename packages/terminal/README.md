@@ -417,6 +417,11 @@ engine, measured in Node.js:
 | 80 × 24, every cell in a color of its own              | about 90 KB         |
 | 80 × 24, 10,000 scrollback rows of 49 plain characters | about 700 KB        |
 
+Rows with other characters, such as Chinese or emoji, take more at first. Once
+the scrollback got no new rows for five seconds, `Terminal` makes it smaller in the background, and
+10,000 such rows take about a third of that. With `VtTerminal`, call
+`compactScrollback()` yourself.
+
 The figures do not include the JavaScript objects around a terminal, such as the
 renderer and the state source. The test
 [`memory-per-terminal.test.ts`](https://github.com/smart-byte/termsplit-vt/blob/main/packages/terminal/__tests__/memory-per-terminal.test.ts)

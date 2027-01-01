@@ -117,6 +117,11 @@ bool tsvt_clear_scrollback(tsvt_terminal terminal)
     return tsvtb_clear_scrollback(terminal);
 }
 
+bool tsvt_compact_scrollback(tsvt_terminal terminal)
+{
+    return tsvtb_compact_scrollback(terminal);
+}
+
 bool tsvt_resize(tsvt_terminal terminal, uint64_t cols, uint64_t rows)
 {
     if (cols == 0 || rows == 0 || cols > TSVT_MAX_SIDE || rows > TSVT_MAX_SIDE) return false;

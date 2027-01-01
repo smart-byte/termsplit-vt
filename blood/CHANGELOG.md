@@ -16,6 +16,10 @@ All notable changes to TermSplit VT for Blood are documented in this file. The e
   `takeEvent`, `setClipboard` and `answerClipboard`.
 - `Host.clipboard_query` turns on `Event.ClipboardQuery` (OSC 52) without offering programs the Kitty
   clipboard protocol, as `clipboard_read` does.
+- `Terminal.compact_scrollback`, `tsvt_compact_scrollback` in the C library and `compactScrollback` in the browser
+  module make the scrollback take less memory, for an application to call when there is no output: 10,000 rows
+  of mixed Unicode text shrink from 5.1 to 1.5 MB, and rows with a color for every character from 3.9 to
+  1.6 MB.
 
 ### Changed
 

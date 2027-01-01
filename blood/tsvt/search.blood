@@ -590,6 +590,7 @@ priv fn search_row_hit(t: Terminal, index: u64, needle: [u8]) -> bool {
     if line & ROW_STORED == 0 { return search_cells_hit(std.buf.slice(t.screen.cells, at, at + used), last, search_other(last)) }
     let page = history_page(t.screen.history, index)
     if line & ROW_RAW != 0 { return search_cells_hit(std.buf.slice(page.words, at, at + used), last, search_other(last)) }
+    if line & ROW_PACKED != 0 { return packed_hit(std.buf.view_of(page.text), at, used, last, search_other(last)) }
     if line & ROW_RUNS != 0 {
         let head = page.words.get(at)
         let text = std.buf.slice(page.text, head & ROW_OFFSET, (head & ROW_OFFSET) + used)

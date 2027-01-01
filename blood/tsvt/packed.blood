@@ -1,0 +1,343 @@
+/// Rows of the scrollback in their smallest form.
+///
+/// A row whose cells are stored as they are takes eight bytes for each of them. Packed, it is a list of
+/// runs of cells that look the same:
+///
+/// - a number: whether the marks follow, how the style is given (`STYLE_*`), and the count minus one;
+/// - the marks, one byte: the tag, the shape and the marks of a run in a snapshot, see `RUN_SHAPE`;
+/// - the style;
+/// - a number for the payload of each character, or a single one if the cells are colored blanks.
+///
+/// A row that was in runs already has the same runs in the same order, so that it can become what it was.
+///
+/// Numbers have seven bits in each byte, the lowest first. This form is only for pages that are complete,
+/// because it takes longer to write than the output that fills them.
+namespace tsvt
+
+/// The style is that of the run before, or none at the start of a row.
+priv const STYLE_SAME: u64 = 0
+priv const STYLE_NONE: u64 = 1
+/// An index into the styles of the page follows, as the distance to the last one of the row.
+priv const STYLE_INDEX: u64 = 2
+/// An inline style word follows, as a number without the bits that say that it is one.
+priv const STYLE_WORD: u64 = 3
+
+/// Where the reading of a packed row is, and the run it read last.
+@derive(Copy)
+priv struct PackedRun {
+    at: u64
+    /// What the cells of the run have in common: everything but the payload.
+    look: u64 = 0
+    marks: u64 = 0
+    index: u64 = 0
+    /// Characters in the run, and how many cells each of them takes.
+    count: u64 = 0
+    step: u64 = 1
+}
+
+/// What the run written last left for the next one.
+@derive(Copy)
+priv struct PackedLook {
+    marks: u64 = 0
+    style: u64 = 0
+    index: u64 = 0
+}
+
+/// Appends what comes before the payloads of a run of `count` characters that look like `cell`.
+@inline(always)
+@overflow(wrap)
+priv fn packed_head(mut out: std.bytes.Bytes, mut last: PackedLook, cell: u64, shape: u64, count: u64) {
+    let own = ((cell & (CELL_PROTECTED | CELL_SEMANTIC)) >> RUN_MARKS_SHIFT) | shape | ((cell & CELL_TAG) >> 24)
+    let word = cell >> 32
+    let form = if word == last.style { STYLE_SAME } else if word == 0 { STYLE_NONE } else if word & 3 == 2 { STYLE_INDEX } else { STYLE_WORD }
+    encode_number(mut out, (count - 1) << 3 | form << 1 | (if own != last.marks { 1 } else { 0 }))
+    if own != last.marks { out.push_byte(own.to_u8()) }
+    if form == STYLE_INDEX {
+        let next = word >> 2
+        // Small distances in both directions are small numbers.
+        encode_number(mut out, if next >= last.index { (next - last.index) << 1 } else { (last.index - next) << 1 | 1 })
+        last.index = next
+    } else if form == STYLE_WORD {
+        encode_number(mut out, word >> 2)
+    }
+    last.marks = own
+    last.style = word
+}
+
+/// Appends the packed form of `cells`.
+@overflow(wrap)
+priv fn packed_write(cells: [u64], mut out: std.bytes.Bytes) {
+    let last = PackedLook {}
+    let x: u64 = 0
+    while x < cells.len() {
+        let cell = cells[x]
+        let shape = cell_shape(cells, x)
+        let step: u64 = if shape == RUN_PAIRS { 2 } else { 1 }
+        let blank = cell & TAG_BG_PALETTE != 0
+        let same = if blank { 0xFFFF_FFFF_FFFF_FFFF } else { ~CELL_PAYLOAD }
+        let end = x + step
+        while end < cells.len() && (cells[end] ^ cell) & same == 0 && cell_shape(cells, end) == shape { end += step }
+        packed_head(mut out, mut last, cell, shape, (end - x) / step)
+        if blank {
+            encode_number(mut out, cell & CELL_PAYLOAD)
+            x = end
+        }
+        while x < end {
+            encode_number(mut out, cells[x] & CELL_PAYLOAD)
+            x += step
+        }
+    }
+}
+
+/// Appends the packed form of a row in runs. Returns false for one that would not become the same again:
+/// its runs are for more cells than it has, or one is for blanks of several colors.
+@overflow(wrap)
+priv fn packed_write_runs(p: Page, line: u64, mut out: std.bytes.Bytes) -> bool {
+    let (at, length) = row_words(p, line)
+    let used = row_used(line)
+    let chars = std.buf.slice(p.text, p.words.get(at) & ROW_OFFSET, (p.words.get(at) & ROW_OFFSET) + used)
+    let last = PackedLook {}
+    let x: u64 = 0
+    for run in std.buf.slice(p.words, at + 1, at + length) {
+        let count = run & 0xFF
+        if count == 0 || x + count > used { return false }
+        packed_head(mut out, mut last, run, RUN_NARROW, count)
+        let blank = run & TAG_BG_PALETTE != 0
+        for i in x..x + count {
+            if !blank || i == x { encode_number(mut out, chars[i].to_u64()) } else if chars[i] != chars[x] { return false }
+        }
+        x += count
+    }
+    x == used
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn packed_number(text: [u8], mut at: u64) -> u64 {
+    let b = text[at].to_u64()
+    at += 1
+    if b < 0x80 { return b }
+    let value = b & 0x7F
+    let shift: u64 = 7
+    while b >= 0x80 {
+        b = text[at].to_u64()
+        at += 1
+        value |= (b & 0x7F) << shift
+        shift += 7
+    }
+    value
+}
+
+/// Reads what comes before the payloads of the next run.
+@inline
+@overflow(wrap)
+priv fn packed_next(text: [u8], mut run: PackedRun) {
+    let head = packed_number(text, mut run.at)
+    run.count = (head >> 3) + 1
+    if head & 1 != 0 {
+        run.marks = text[run.at].to_u64()
+        run.at += 1
+    }
+    let style = run.look & CELL_STYLE
+    match (head >> 1) & 3 {
+        STYLE_SAME => {}
+        STYLE_NONE => style = 0
+        STYLE_INDEX => {
+            let distance = packed_number(text, mut run.at)
+            run.index = if distance & 1 == 0 { run.index + (distance >> 1) } else { run.index - (distance >> 1) }
+            style = CELL_TABLE | (run.index << 34)
+        }
+        _ => style = (packed_number(text, mut run.at) << 34) | (WORD_INLINE.to_u64() << 32)
+    }
+    let shape = run.marks & RUN_SHAPE
+    run.step = if shape == RUN_PAIRS { 2 } else { 1 }
+    run.look = style | ((run.marks & 3) << 24) | ((run.marks << RUN_MARKS_SHIFT) & (CELL_PROTECTED | CELL_SEMANTIC)) | (match shape {
+        RUN_NARROW => 0
+        RUN_TAIL => WIDTH_TAIL
+        RUN_HEAD => WIDTH_HEAD
+        _ => WIDTH_WIDE
+    })
+}
+
+/// Writes the packed row that starts at `at` to `cells`, which are as many as it has.
+@inline(never)
+@overflow(wrap)
+priv fn packed_read(text: [u8], at: u64, mut cells: [u64]) {
+    let run = PackedRun { at }
+    let x: u64 = 0
+    while x < cells.len() {
+        packed_next(text, mut run)
+        if run.look & TAG_BG_PALETTE != 0 {
+            let cell = run.look | packed_number(text, mut run.at)
+            for _ in 0..run.count {
+                cells[x] = cell
+                x += 1
+            }
+            continue
+        }
+        let tail = (run.look & ~(CELL_TAG | CELL_WIDTH)) | WIDTH_TAIL
+        for _ in 0..run.count {
+            cells[x] = run.look | packed_number(text, mut run.at)
+            if run.step == 2 { cells[x + 1] = tail }
+            x += run.step
+        }
+    }
+}
+
+/// `search_cells_hit` for the packed row of `used` cells that starts at `at`.
+@overflow(wrap)
+priv fn packed_hit(text: [u8], at: u64, used: u64, a: u8, b: u8) -> bool {
+    let run = PackedRun { at }
+    let x: u64 = 0
+    while x < used {
+        packed_next(text, mut run)
+        let tag = run.look & CELL_TAG
+        if tag == TAG_CLUSTER { return true }
+        let payloads = if tag == 0 { run.count } else { 1 }
+        for _ in 0..payloads {
+            let payload = packed_number(text, mut run.at)
+            if payload == a.to_u64() || payload == b.to_u64() { return true }
+        }
+        x += run.count * run.step
+    }
+    false
+}
+
+/// Appends the packed row of `used` cells at `at` as a row in runs.
+@overflow(wrap)
+priv fn packed_read_runs(packed: [u8], at: u64, used: u64, mut text: std.bytes.Bytes, mut words: buf<u64>) {
+    let run = PackedRun { at }
+    let head = words.len()
+    words.push(text.len())
+    let x: u64 = 0
+    while x < used {
+        packed_next(packed, mut run)
+        words.push(run.look | run.count)
+        let blank = run.look & TAG_BG_PALETTE != 0
+        let payload: u64 = 0
+        for i in 0..run.count {
+            if !blank || i == 0 { payload = packed_number(packed, mut run.at) }
+            text.push_byte(payload.to_u8())
+        }
+        x += run.count
+    }
+    words.set(head, words.get(head) | ((words.len() - head - 1) << 32))
+}
+
+/// Copies row `i` of a page as it is to the new `text` and `words` of that page.
+@overflow(wrap)
+priv fn row_keep(mut p: Page, i: u64, mut text: std.bytes.Bytes, mut words: buf<u64>) {
+    let line = p.lines.get(i)
+    let (used, base) = (row_used(line), text.len())
+    if line & ROW_TEXT != 0 {
+        text.push_bytes(row_text(p, line))
+        p.lines.set(i, (line & ~ROW_OFFSET) | base)
+        return
+    }
+    let (at, length) = row_words(p, line)
+    if length == 0 { return }
+    p.lines.set(i, (line & ~ROW_OFFSET) | words.len())
+    for word in std.buf.slice(p.words, at, at + length) { words.push(word) }
+    if line & ROW_RUNS != 0 {
+        let head = p.words.get(at)
+        text.push_bytes(std.buf.slice(p.text, head & ROW_OFFSET, (head & ROW_OFFSET) + used))
+        words.set(words.len() - length, (head & ~ROW_OFFSET) | base)
+    }
+}
+
+/// Gives the page new buffers, without spare room.
+priv fn page_refill(mut p: Page, move text: std.bytes.Bytes, move words: buf<u64>) {
+    p.text_end = text.len()
+    p.words_end = words.len()
+    p.text = buf_exact(text.into_buf(), 0)
+    p.words = buf_exact(words, 0)
+}
+
+/// Packs the `count` rows of a complete page that have words. Rows that would not get much smaller stay.
+@overflow(wrap)
+priv fn page_pack(mut p: Page, count: u64) {
+    // Headers after the last row are left over from before the page was complete.
+    p.lines = grown(p.lines, count, count)
+    let text = std.bytes.Bytes.new()
+    let words = std.buf.new<u64>()
+    for i in 0..count {
+        let line = p.lines.get(i)
+        let (used, base) = (row_used(line), text.len())
+        let (at, length) = row_words(p, line)
+        if length != 0 {
+            let runs = line & ROW_RUNS != 0
+            let whole = if runs { packed_write_runs(p, line, mut text) } else {
+                packed_write(std.buf.slice(p.words, at, at + length), mut text)
+                true
+            }
+            let size = length * 8 + (if runs { used } else { 0 })
+            if whole && text.len() - base < size - size / 4 {
+                p.lines.set(i, (line & ~(ROW_RAW | ROW_RUNS | ROW_OFFSET)) | (if runs { ROW_PACKED | ROW_PACKED_RUNS } else { ROW_PACKED }) | base)
+                continue
+            }
+            text.truncate(base)
+        }
+        row_keep(mut p, i, mut text, mut words)
+    }
+    page_refill(mut p, move text, move words)
+}
+
+/// Undoes `page_pack`, for a page whose rows change or leave it: each row gets back the form it had.
+@overflow(wrap)
+priv fn page_unpack(mut p: Page) {
+    if !p.packed { return }
+    p.packed = false
+    if !std.buf.view_of(p.lines).any({ line => line & ROW_PACKED != 0 }) { return }
+    let text = std.bytes.Bytes.new()
+    let words = std.buf.new<u64>()
+    for i in 0..p.lines.len() {
+        let line = p.lines.get(i)
+        if line & ROW_PACKED == 0 {
+            row_keep(mut p, i, mut text, mut words)
+            continue
+        }
+        let (at, used, base) = (line & ROW_OFFSET, row_used(line), words.len())
+        let packed = std.buf.view_of(p.text)
+        if line & ROW_PACKED_RUNS != 0 {
+            packed_read_runs(packed, at, used, mut text, mut words)
+        } else {
+            for _ in 0..used { words.push(0) }
+            packed_read(packed, at, mut std.buf.slice_mut(mut words, base, base + used))
+        }
+        let form = if line & ROW_PACKED_RUNS != 0 { ROW_RUNS } else { ROW_RAW }
+        p.lines.set(i, (line & ~(ROW_PACKED | ROW_PACKED_RUNS | ROW_OFFSET)) | form | base)
+    }
+    page_refill(mut p, move text, move words)
+}
+
+/// Packs the oldest page that is not packed yet and has words. Returns whether more may follow.
+@overflow(wrap)
+priv fn history_pack(mut h: History) -> bool {
+    let left = std.VecDeque.new<Page>()
+    // Pages are packed from the oldest on, so those at the end are not.
+    while h.full.back() is .Some(page) {
+        if page.packed { break }
+        if h.full.pop_back() is .Some(last) { left.push_front(move last) }
+    }
+    let done = false
+    while left.pop_front() is .Some(page) {
+        if !done {
+            page.packed = true
+            if page.words_end != 0 {
+                page_pack(mut page, 1u64 << h.shift)
+                done = true
+            }
+        }
+        h.full.push_back(move page)
+    }
+    h.full.back() is .Some(page) && !page.packed
+}
+
+/// Makes the scrollback smaller without changing what it holds. One call packs up to 1,024 rows, so that
+/// it is short; returns whether there is more to do. Call it until it returns false when there was no output
+/// for a while: the terminal never does it by itself, because output would wait for it. Reading and
+/// searching such rows takes a little longer. `Config.scrollback_bytes` counts them as they were before.
+pub fn Terminal.compact_scrollback(mut t: Terminal) -> bool {
+    if history_pack(mut t.screen.history) { return true }
+    history_pack(mut t.other.history)
+}

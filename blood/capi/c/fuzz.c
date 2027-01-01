@@ -316,7 +316,8 @@ static void step(tsvt_terminal *pool)
         break;
     }
     case 24:
-        tsvt_clear_scrollback(t);
+        if (below(3) == 0) tsvt_clear_scrollback(t);
+        else tsvt_compact_scrollback(t);
         break;
     case 25:
         tsvt_reset(t);

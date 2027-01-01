@@ -129,4 +129,24 @@ describe("memory per terminal", () => {
     expect(bytes).toBeGreaterThan(630_000);
     expect(bytes).toBeLessThan(760_000);
   }, 60_000);
+
+  test("10,000 rows of Chinese text shrink to what README says", async () => {
+    const lines = encoder.encode(
+      "\u7d42\u7aef\u306e\u884c 0123456789 \u6f22\u5b57\u304b\u306a\r\n".repeat(100),
+    );
+    const fill = (terminal: InstanceType<Glue["WasmTerminal"]>) => {
+      for (let row = 0; row < SCROLLBACK_ROWS; row += 100) terminal.write(lines);
+    };
+    const before = await bytesPerTerminal("as it came", fill, SCROLLBACK_ROWS, 20);
+    const after = await bytesPerTerminal(
+      "compacted",
+      (terminal) => {
+        fill(terminal);
+        while (terminal.compactScrollback());
+      },
+      SCROLLBACK_ROWS,
+      60,
+    );
+    expect(after).toBeLessThan(before * 0.4);
+  }, 60_000);
 });

@@ -457,6 +457,11 @@ export class WasmTerminal {
     wasm.tsvt_set_clipboard(low, high, this.#live(), (write ? 1 : 0) | (read ? 2 : 0));
   }
 
+  /** Makes the scrollback smaller, at most 1,024 rows in a call. Returns whether there is more to do. */
+  compactScrollback() {
+    return wasm.tsvt_compact_scrollback(low, high, this.#live()) !== 0;
+  }
+
   /** The oldest event that waits, or undefined. */
   takeEvent() {
     const index = this.#live();
@@ -1121,7 +1126,7 @@ export function moduleMemory() {
 }
 
 export function facadeStatus() {
-  return "tsvt-wasm-facade-v7";
+  return "tsvt-wasm-facade-v8";
 }
 
 /** The Unicode version of the width and grapheme tables. */

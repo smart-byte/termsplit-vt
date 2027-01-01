@@ -514,6 +514,22 @@ static void test_resize_and_cell_size(void)
     CHECK(tsvt_free(t));
 }
 
+static void test_compact_scrollback(void)
+{
+    tsvt_terminal t = make(4, 2);
+    for (int i = 0; i < 3000; i++) feed(t, "\xe6\xbc\xa2" "a\r\n");
+    uint64_t rows = tsvt_scrollback_rows(t);
+    CHECK(tsvt_compact_scrollback(t));
+    while (tsvt_compact_scrollback(t)) {}
+    CHECK(tsvt_scrollback_rows(t) == rows);
+    for (uint64_t y = 0; y < rows; y += 100) {
+        tsvt_cell cell[4];
+        CHECK(tsvt_read_row(t, y, cell, 4) == 4 && cell[0].codepoint == 0x6f22 && cell[2].codepoint == 'a');
+    }
+    CHECK(tsvt_free(t));
+    CHECK(!tsvt_compact_scrollback(t));
+}
+
 static void test_reset_and_clear_scrollback(void)
 {
     tsvt_terminal t = make(4, 2);
@@ -1809,6 +1825,7 @@ int main(void)
     test_resize_and_cell_size();
     test_resize_requests();
     test_reset_and_clear_scrollback();
+    test_compact_scrollback();
     test_unicode();
     test_cluster_wrap_at_scrollback_edge();
     test_drawing();

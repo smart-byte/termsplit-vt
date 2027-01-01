@@ -1,0 +1,209 @@
+/// Tests of the packed rows of the scrollback.
+namespace tsvt
+
+/// Rows that cannot be stored as text or runs: wide, combined and colored characters, colored blanks, marks.
+priv const PACK_LINES: str = "\x1b[mplain\r\n漢字かな mixed 漢\r\nпривет, мир\r\ne\u{301}a\u{308}\u{1F468}\u{200D}\u{1F469} \u{1F600}\r\n\x1b[38;2;1;2;3m╭──╮\x1b[48;2;9;8;7m漢\x1b[K\r\n\x1b[31;1m界\x1b[32;4m界\x1b[m\x1b[1\"q界x\x1b[0\"q\r\n\x1b]133;A\x07§ \x1b]133;B\x07界\x1b]133;C\x07\r\nlong 漢字 line that wraps around the end 漢字漢字 of the row\r\n"
+
+priv fn pack_terminal(cols: u64, times: u64) -> Terminal {
+    let t = Terminal.new(Config { cols, rows: 5, scrollback_rows: 100 })
+    for i in 0..times {
+        test_feed(mut t, PACK_LINES)
+        for k in 0..cols { test_feed(mut t, "\x1b[38;2;${i % 200};${k % 200};7m${k % 10}") }
+        test_feed(mut t, "\r\n")
+    }
+    t
+}
+
+priv fn pack_text(t: Terminal) -> str {
+    let out = std.bytes.Bytes.new()
+    let row = Row.new()
+    for y in 0..t.scrollback_rows() + t.rows {
+        assert t.read_row(y, mut row)
+        out.push_str("${row.used} ${row.flags}:")
+        for x in 0..row.used {
+            let cell = row.cells.get(x)
+            out.push_str(" ${cell & CELL_CONTENT}")
+            if cell & CELL_TAG == TAG_CLUSTER {
+                let scalars = std.buf.new<u32>()
+                t.row_scalars(row, x, mut scalars)
+                for c in std.buf.view_of(scalars) { out.push_str(",$c") }
+            }
+            out.push_str("/${t.row_style(row, x)}")
+        }
+        out.push_str("\n")
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn pack_bytes(t: Terminal) -> u64 {
+    let sum: u64 = 0
+    for i in 0..t.screen.history.full.len() { if t.screen.history.full.get(i) is .Some(page) { sum += page_bytes(page) } }
+    sum
+}
+
+priv fn pack_all(mut t: Terminal) { while t.compact_scrollback() {} }
+
+test "packing the scrollback keeps every row and takes less memory" {
+    for cols: u64 in [2u64, 3, 12, 40] {
+        let t = pack_terminal(cols, 20)
+        let (before, bytes) = (pack_text(t), pack_bytes(t))
+        pack_all(mut t)
+        assert pack_text(t) == before
+        assert pack_bytes(t) * 4 < bytes * 3
+        assert !t.compact_scrollback()
+    }
+}
+
+test "a packed scrollback goes on as one that is not" {
+    let changes: [str; 6] = ["more\r\n漢字\r\n", "\x1b[H\x1b[2Kx", "\x1b[3J", "\x1b[2J\x1b[H漢字", "\x1b[?1049hother\x1b[?1049l", "\x1bc"]
+    for change in changes {
+        for cols: u64 in [3u64, 12, 7] {
+            let t = pack_terminal(12, 9)
+            let same = pack_terminal(12, 9)
+            pack_all(mut t)
+            test_feed(mut t, change)
+            test_feed(mut same, change)
+            assert pack_text(t) == pack_text(same)
+            t.resize(cols, 9)
+            same.resize(cols, 9)
+            assert pack_text(t) == pack_text(same)
+            pack_all(mut t)
+            t.resize(cols, 2)
+            t.resize(12, 60)
+            same.resize(cols, 2)
+            same.resize(12, 60)
+            assert pack_text(t) == pack_text(same)
+        }
+    }
+}
+
+test "packed rows that come back to the screen change like others" {
+    for change in ["\x1b[H\x1b[2K", "\x1b[H\x1b[1P", "\x1b[Hab", "\x1b[H漢", "\x1b[2;1H漢x", "\x1b[999;1H\n\n"] {
+        // Each row of the line ends with the spacer of the wide character that begins the next one. The
+        // screen begins on both sides of the end of a page.
+        for above in 0u64..8 {
+            let t = Terminal.new(Config { cols: 3, rows: 2, scrollback_rows: 100 })
+            let same = Terminal.new(Config { cols: 3, rows: 2, scrollback_rows: 100 })
+            let (rows, text) = (test_repeat("\r\n", above), test_repeat("漢", 130))
+            let input = "$rows$text"
+            test_feed(mut t, input)
+            test_feed(mut same, input)
+            pack_all(mut t)
+            t.resize(3, 6)
+            same.resize(3, 6)
+            test_feed(mut t, change)
+            test_feed(mut same, change)
+            assert pack_text(t) == pack_text(same)
+            // The page gets complete once more.
+            let more = test_repeat("漢", 40)
+            test_feed(mut t, more)
+            test_feed(mut same, more)
+            pack_all(mut t)
+            pack_all(mut same)
+            assert pack_text(t) == pack_text(same)
+            assert pack_bytes(t) == pack_bytes(same)
+        }
+    }
+}
+
+test "packed runs keep their text and colors" {
+    for line in [test_repeat("\x1b[31maa\x1b[32mbb", 10), "\x1b[1m${test_repeat("a", 30)}\x1b[m${test_repeat("b", 10)}", "\x1b[38;2;1;2;3mab\x1b[44m\x1b[K", "\x1b[38;5;9ma\x1b[41m\x1b[X\x1b[C\x1b[42m\x1b[X\x1b[5C\x1b[48;2;4;5;6m\x1b[3X", "\x1b[1maaaaaaaa\x1b[41m\x1b[4X\x1b[4C\x1b[42m\x1b[4X"] {
+        let t = Terminal.new(Config { cols: 40, rows: 4, scrollback_rows: 200 })
+        test_feed(mut t, test_repeat("$line\x1b[m\r\n", 300))
+        let before = pack_text(t)
+        pack_all(mut t)
+        assert pack_text(t) == before
+        assert pack_bytes(t) <= t.screen.history.bytes
+        history_unpack_all(mut t)
+        assert pack_text(t) == before
+    }
+}
+
+/// Gives all rows back the form that they had before they were packed.
+priv fn history_unpack_all(mut t: Terminal) {
+    let pages = std.VecDeque.new<Page>()
+    while t.screen.history.full.pop_front() is .Some(page) {
+        assert page.packed
+        page_unpack(mut page)
+        pages.push_back(move page)
+    }
+    t.screen.history.full = move pages
+}
+
+test "packing does not change what fits into the limit in bytes" {
+    for line in [test_repeat("\x1b[31maa\x1b[32mbb", 20), "\x1b[1m${test_repeat("a", 30)}\x1b[m${test_repeat("b", 50)}", "\x1b[38;2;1;2;3mab\x1b[44m\x1b[K", "漢字\x1b[31m漢字"] {
+        for limit in [200_000u64, 430_000, 500_000, 700_000] {
+            let t = Terminal.new(Config { cols: 80, rows: 10, scrollback_rows: 2048, scrollback_bytes: limit })
+            let same = Terminal.new(Config { cols: 80, rows: 10, scrollback_rows: 2048, scrollback_bytes: limit })
+            let input = test_repeat("$line\x1b[m\r\n", 1034)
+            test_feed(mut t, input)
+            test_feed(mut same, input)
+            pack_all(mut t)
+            for rows in [11u64, 10, 12] {
+                t.resize(80, rows)
+                same.resize(80, rows)
+                test_feed(mut t, "\r\n")
+                test_feed(mut same, "\r\n")
+                assert t.scrollback_rows() == same.scrollback_rows()
+                assert t.screen.history.bytes == same.screen.history.bytes
+                pack_all(mut t)
+            }
+        }
+    }
+}
+
+test "the scrollback is packed while the alternate screen is shown" {
+    let t = pack_terminal(12, 20)
+    let (before, bytes) = (pack_text(t), pack_bytes(t))
+    test_feed(mut t, "\x1b[?1049h")
+    pack_all(mut t)
+    test_feed(mut t, "\x1b[?1049l")
+    assert pack_text(t) == before
+    assert pack_bytes(t) * 4 < bytes * 3
+}
+
+test "pages without words are done in one call" {
+    let t = Terminal.new(Config { cols: 20, rows: 4, scrollback_rows: 20_000 })
+    test_feed(mut t, test_repeat("plain text\r\n", 20_000))
+    assert t.screen.history.full.len() > 10
+    assert !t.compact_scrollback()
+}
+
+test "packed rows are found, selected and saved like others" {
+    let t = pack_terminal(40, 20)
+    let same = pack_terminal(40, 20)
+    pack_all(mut t)
+    for needle in ["漢字", "мир", "wraps around the end 漢", "nothing", "7890"] {
+        let (found, expected) = (stest_search(needle), stest_search(needle))
+        stest_drain(mut found, t, 100)
+        stest_drain(mut expected, same, 100)
+        assert stest_same(found, expected)
+        assert found.count() != 0 || needle == "nothing"
+    }
+    for row in 0u64..t.scrollback_rows() {
+        let at = Point { row, x: 2 }
+        assert stest_text(t, t.select_line(at, true)) == stest_text(same, same.select_line(at, true))
+        assert t.select_word(at, [32]) == same.select_word(at, [32])
+    }
+    let a = std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.new()
+    t.snapshot(mut a)
+    same.snapshot(mut b)
+    assert a.view_of() == b.view_of()
+}
+
+test "a packed row has the characters that its cells have" {
+    let t = pack_terminal(40, 20)
+    pack_all(mut t)
+    let row = Row.new()
+    let packed: u64 = 0
+    for index in 0u64..t.scrollback_rows() {
+        let line = history_line(t.screen.history, index)
+        if line & ROW_PACKED == 0 { continue }
+        packed += 1
+        assert t.read_row(index, mut row)
+        let text = std.buf.view_of(history_page(t.screen.history, index).text)
+        for c in 32u8..127 { assert packed_hit(text, line & ROW_OFFSET, row.used, c, c) == search_cells_hit(std.buf.slice(row.cells, 0, row.used), c, c) }
+    }
+    assert packed > 20
+}

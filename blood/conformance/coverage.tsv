@@ -282,7 +282,7 @@ terminal/PageList.zig	PageList Builder transfers mixed-width pages	internal	Page
 terminal/PageList.zig	PageList Builder validates the finished list	internal	PageList.Builder validation of its geometry and pages; tsvt has no builder	
 terminal/PageList.zig	PageList Builder finish is transactional on allocation failure	internal	PageList.Builder finish with a failing allocator; tsvt has no builder or allocator hook	
 terminal/PageList.zig	PageList PageAllocation finalizes pages and preserves live state	internal	PageList.PageAllocation finalize with tracked pins and viewport cache; tsvt has no pins or page allocation	
-terminal/PageList.zig	PageList PageAllocation compresses prepended pages unless visible	internal	PageList.PageAllocation prepend with compression of history pages; tsvt does not expose compressed pages	
+terminal/PageList.zig	PageList PageAllocation compresses prepended pages unless visible	internal	PageList.PageAllocation prepend with compression of history pages; tsvt does not expose packed pages	
 terminal/PageList.zig	PageList PageAllocation stays detached until finalize	internal	PageList.PageAllocation detached state until finalize; tsvt has no page allocation	
 terminal/PageList.zig	PageList PageAllocation rejects limits before modifying the destination	internal	PageList.PageAllocation limits checked before the destination changes; tsvt has no page allocation	
 terminal/PageList.zig	PageList PageAllocation allocation failure leaves list unchanged	internal	PageList.PageAllocation with a failing allocator; tsvt has no allocator hook	
@@ -293,7 +293,7 @@ terminal/PageList.zig	PageList Pin rightWrap exact row multiple	internal	PageLis
 terminal/PageList.zig	PageList Pin leftWrap exact row multiple	internal	PageList.Pin leftWrap with page rows; tsvt has no pins	
 terminal/PageList.zig	PageList Pin rightWrap maximum distance	internal	PageList.Pin rightWrap distance limit; tsvt has no pins	
 terminal/PageList.zig	PageList Pin leftWrap maximum distance	internal	PageList.Pin leftWrap distance limit; tsvt has no pins	
-terminal/PageList.zig	PageList incremental compression skips visible history	internal	incremental compression of history pages; tsvt does not compress or expose compressed pages	
+terminal/PageList.zig	PageList incremental compression skips visible history	internal	incremental compression of history pages; tsvt does not expose packed rows	
 terminal/PageList.zig	PageList owns incremental compression state	internal	incremental compression state of the page list; not public	
 terminal/PageList.zig	PageList replacements preserve compression continuation and mark activity	internal	incremental compression continuation after page replacement; not public	
 terminal/PageList.zig	PageList incremental compression bounds inspected pages	internal	incremental compression bounded per call; not public	
@@ -313,20 +313,20 @@ terminal/PageList.zig	PageList bounded pruning after middle replacement preserve
 terminal/PageList.zig	PageList incremental compression restarts after earlier replacement	internal	incremental compression restart after replacement; not public	
 terminal/PageList.zig	PageList incremental compression keeps progress after tail growth	internal	incremental compression progress after tail growth; not public	
 terminal/PageList.zig	PageList memory usage	internal	PageList.memoryUsage byte accounting; tsvt has no byte count per page	
-terminal/PageList.zig	PageList memory stats do not restore compressed pages	internal	memory stats of compressed pages; tsvt has no compressed pages	
-terminal/PageList.zig	PageList preserved page keeps compressed storage	internal	compressed storage of a preserved page; tsvt has no compressed pages	
+terminal/PageList.zig	PageList memory stats do not restore compressed pages	internal	memory stats of compressed pages; tsvt packs rows, not pages, and reads them as they are	
+terminal/PageList.zig	PageList preserved page keeps compressed storage	internal	compressed storage of a preserved page; tsvt packs rows, not pages, and reads them as they are	
 terminal/PageList.zig	PageList memory stats include unused pool backing	internal	memory stats including unused pool backing; tsvt has no page pool	
-terminal/PageList.zig	PageList does not compress the mixed history and active page	internal	compression of the mixed history and active page; tsvt has no compressed pages	
-terminal/PageList.zig	PageList compresses only complete cold history pages	internal	compression of complete cold history pages; tsvt has no compressed pages	
-terminal/PageList.zig	PageList lazily restores compressed history made active by resize	internal	lazy restore of compressed history made active by resize; tsvt has no compressed pages	
-terminal/PageList.zig	PageList full and incremental compression skip a spanning viewport	internal	compression skipping a spanning viewport; tsvt has no compressed pages	
-terminal/PageList.zig	PageList cold compression continues after an incompressible page	internal	cold compression after an incompressible page; tsvt has no compressed pages	
-terminal/PageList.zig	PageList compression restores through page access	internal	restore of compressed pages through page access; tsvt has no compressed pages	
-terminal/PageList.zig	PageList compression uses temporary scratch for oversized pages	internal	compression scratch for oversized pages; tsvt has no compressed pages	
-terminal/PageList.zig	PageList compression leaves incompressible pages resident	internal	incompressible pages stay resident; tsvt has no compressed pages	
-terminal/PageList.zig	PageList reset discards malformed compressed data	internal	reset discarding malformed compressed data; tsvt has no compressed pages	
-terminal/PageList.zig	PageList deinit discards malformed compressed data	internal	deinit discarding malformed compressed data; tsvt has no compressed pages and no deinit	
-terminal/PageList.zig	PageList prune reuses malformed compressed page memory	internal	pruning reuses malformed compressed page memory; tsvt has no compressed pages	
+terminal/PageList.zig	PageList does not compress the mixed history and active page	internal	compression of the mixed history and active page; tsvt packs rows, not pages, and reads them as they are	
+terminal/PageList.zig	PageList compresses only complete cold history pages	internal	compression of complete cold history pages; tsvt packs rows, not pages, and reads them as they are	
+terminal/PageList.zig	PageList lazily restores compressed history made active by resize	internal	lazy restore of compressed history made active by resize; tsvt packs rows, not pages, and reads them as they are	
+terminal/PageList.zig	PageList full and incremental compression skip a spanning viewport	internal	compression skipping a spanning viewport; tsvt packs rows, not pages, and reads them as they are	
+terminal/PageList.zig	PageList cold compression continues after an incompressible page	internal	cold compression after an incompressible page; tsvt packs rows, not pages, and reads them as they are	
+terminal/PageList.zig	PageList compression restores through page access	internal	restore of compressed pages through page access; tsvt packs rows, not pages, and reads them as they are	
+terminal/PageList.zig	PageList compression uses temporary scratch for oversized pages	internal	compression scratch for oversized pages; tsvt packs rows, not pages, and reads them as they are	
+terminal/PageList.zig	PageList compression leaves incompressible pages resident	internal	incompressible pages stay resident; tsvt packs rows, not pages, and reads them as they are	
+terminal/PageList.zig	PageList reset discards malformed compressed data	internal	reset discarding malformed compressed data; tsvt packs rows, not pages, and reads them as they are	
+terminal/PageList.zig	PageList deinit discards malformed compressed data	internal	deinit discarding malformed compressed data; tsvt packs rows, not pages, and has no deinit	
+terminal/PageList.zig	PageList prune reuses malformed compressed page memory	internal	pruning reuses malformed compressed page memory; tsvt packs rows, not pages, and reads them as they are	
 terminal/PageList.zig	PageList	same		PageList: PageList
 terminal/PageList.zig	PageList init error	internal	PageList.init allocation failure at every point; tsvt has no allocator hook	
 terminal/PageList.zig	PageList init rows across two pages	same		PageList: PageList init rows across two pages

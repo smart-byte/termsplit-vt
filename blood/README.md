@@ -445,7 +445,11 @@ the WebAssembly module in Node.js 24, over 4,000 terminals. The test
 `packages/terminal/__tests__/memory-per-terminal.test.ts` fills terminals in the first, second and fourth of
 these ways, and with the scrollback below. It fails when one takes a sixth more or less than the number here.
 
-A row that has left the screen is packed: 10,000 rows of 49 plain characters take about 680 KiB. In the worst
+A row that has left the screen is packed: 10,000 rows of 49 plain characters take about 680 KiB. Characters
+beyond U+00FF take eight bytes for each cell, and a color one word for each run of cells that has it. Call
+`compact_scrollback` until it returns false when there was no output for a while, and such rows get much
+smaller: 10,000 rows of mixed Unicode text go from 5.1 to 1.5 MB. Nothing that the terminal returns changes.
+It takes some milliseconds in all, at most 1,024 rows in a call. In the worst
 case a cell takes about 300 bytes, with a style of its own and 64 combining characters. `scrollback_bytes`
 bounds what the contents of the scrollback need, except for the newest block of up to 1,024 rows; the buffers
 that hold them can be larger by half and 4 KiB for each block. It has no limit unless the application sets one,

@@ -106,7 +106,10 @@ priv const ROW_DIRTY: u64 = 0x40_0000_0000_0000
 priv const ROW_TEXT: u64 = 0x80_0000_0000_0000
 priv const ROW_RUNS: u64 = 0x100_0000_0000_0000
 priv const ROW_RAW: u64 = 0x200_0000_0000_0000
-priv const ROW_STORED: u64 = ROW_TEXT | ROW_RUNS | ROW_RAW
+priv const ROW_PACKED: u64 = 0x400_0000_0000_0000
+/// Comes with `ROW_PACKED`: the row was in runs.
+priv const ROW_PACKED_RUNS: u64 = 0x800_0000_0000_0000
+priv const ROW_STORED: u64 = ROW_TEXT | ROW_RUNS | ROW_RAW | ROW_PACKED
 /// What `read_row` tells about a row.
 priv const ROW_META: u64 = 0x1F_0000_0000_0000
 /// What a row keeps when it changes its form.

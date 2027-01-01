@@ -518,7 +518,15 @@ priv fn reflow_starts_wide(h: History, g: Grid, i: u64) -> bool {
     let kept = history_count(h)
     if i < kept {
         let line = history_line(h, i)
-        return line & ROW_RAW != 0 && row_used(line) != 0 && history_page(h, i).words.get(line & ROW_OFFSET) & CELL_WIDTH == WIDTH_WIDE
+        if line & ROW_WIDE == 0 || row_used(line) == 0 { return false }
+        let page = history_page(h, i)
+        let at = line & ROW_OFFSET
+        if line & ROW_PACKED != 0 {
+            let run = PackedRun { at }
+            packed_next(std.buf.view_of(page.text), mut run)
+            return run.look & CELL_WIDTH == WIDTH_WIDE
+        }
+        return line & ROW_RAW != 0 && page.words.get(at) & CELL_WIDTH == WIDTH_WIDE
     }
     let cells = grid_row(g, i - kept)
     cells.len() != 0 && cells[0] & CELL_WIDTH == WIDTH_WIDE

@@ -189,7 +189,8 @@ Interface:
 - The number of cursor keys for a click into a prompt. `Terminal.prompt_click` tells what the shell wants.
 - Changing the limits of the scrollback and of the images, or the default modes of a terminal that exists.
 - A formatter that replaces characters or that tells which cell each character came from.
-- Compression of old scrollback, and restoring a snapshot in parts.
+- Restoring a snapshot in parts. `Terminal.compact_scrollback` packs rows of the scrollback; the pages are not
+  compressed.
 - An allocator, a PNG decoder or a log function of the application's own.
 - The MIME types that a program registers for drops, and those that it accepts.
 - Small helpers: whether a text is safe to paste, the width of a character cluster, the luminance and the

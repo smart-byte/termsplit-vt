@@ -98,6 +98,11 @@ export class WasmTerminal {
    */
   setClipboard(write: boolean, read: boolean): void;
   /**
+   * Makes the scrollback take less memory without changing it, at most 1,024 rows in a call. Returns
+   * whether there is more to do.
+   */
+  compactScrollback(): boolean;
+  /**
    * The oldest event that was not taken yet, or undefined. The newest 64 wait, and at most 16 MiB of
    * them.
    */

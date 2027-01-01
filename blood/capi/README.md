@@ -226,6 +226,10 @@ directory keeps at most 2047 bytes. `tsvt_set_text` takes at most 4096 bytes. A 
 `tsvt_set_device` returns false for more than 32 features. A drag keeps at most `TSVT_MAX_DRAG_ITEMS`
 items for its drop.
 
+**Memory.** The scrollback stores text as it comes, so that output never waits. Once there was none for a few
+seconds, call `tsvt_compact_scrollback` until it returns false: rows with characters beyond Latin-1, or with
+many colors, then take a third to a half of the memory.
+
 **Snapshots.** `tsvt_snapshot` writes the whole terminal as bytes and `tsvt_restore` reads them back.
 A snapshot has no checksum: a changed snapshot with the right structure restores as it is.
 `tsvt_restore` returns false for data that is not a snapshot, or whose screen has more than 4,194,304
