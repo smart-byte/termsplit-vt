@@ -141,6 +141,7 @@ test "the regression plans pass" {
     assert passes("setup 10 24 0 0 1\nupdate\nwrite 1b5b3443\nupdate\n") // ctl-cuf-only
     assert passes("setup 10 24 0 0 1\nupdate\nwrite 1b5b3443cc81\n") // ctl-noupdate
     assert passes("setup 10 24 0 0 1\nupdate\nwrite 1b5b344361\nupdate\n") // ctl-print
+    assert passes("setup 4 1 0 0 1\nwrite 1b5d383b3b7f1b5c61\nformat 127\n") // del-link
     assert passes("setup 10 24 0 0 1\nupdate\nwrite 1b5b3443cc81\nupdate\n") // frame-combining
     assert passes("setup 2 1 1 1048576 0\nwrite 43811b5b5a\nclipboard 1 3244686c3d5a20\n") // pending-wrap-cbt-clipboard
     assert passes("setup 2 1 2 0 1\nwrite 376d\nwrite 1b5b5a\nclear\n") // pending-wrap-clear

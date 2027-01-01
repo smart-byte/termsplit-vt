@@ -102,6 +102,16 @@ test "the VT form keeps the hyperlinks of the text" {
     assert fmt_vt(t, 0) == "a\x1b]8;id=k;http://x\x1b\\bc\x1b]8;;\x1b\\ d"
 }
 
+test "a replay keeps the byte DEL in a link, a title and a directory" {
+    let t = test_terminal(4, 1, "\x1b]8;id=\x7f;\x7f\x1b\\a\x1b]2;\x7f\x1b\\\x1b]7;file:\x7f\x1b\\")
+    let copy = fmt_replay(t)
+    let row = Row.new()
+    assert copy.read_row(0, mut row)
+    let .Some(link) = copy.link(copy.row_style(row, 0).link) else { return assert false }
+    assert link.id.view_of().eq(b"\x7f") && link.uri.view_of().eq(b"\x7f")
+    assert copy.title().eq("\x7f") && copy.working_directory().eq(t.working_directory())
+}
+
 test "the cursor is on its row again when rows have scrolled off and the last ones are blank" {
     let t = test_terminal(3, 2, "a\r\nb\r\n\x1b[H")
     let back = fmt_replay(t)

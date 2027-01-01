@@ -190,10 +190,10 @@ priv fn format_vt_margins(t: Terminal, mut out: std.bytes.Bytes) {
     }
 }
 
-/// Writes the bytes of an OSC payload without the C0 controls and DEL, which would end the sequence.
+/// Writes the bytes of an OSC payload without the C0 controls, which would end the sequence or get lost.
 priv fn format_osc_text(mut out: std.bytes.Bytes, text: [u8]) {
     for b in text {
-        if b >= 0x20 && b != 0x7f { out.push_byte(b) }
+        if b >= 0x20 { out.push_byte(b) }
     }
 }
 

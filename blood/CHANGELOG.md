@@ -36,6 +36,11 @@ All notable changes to TermSplit VT for Blood are documented in this file. The e
   seconds. Callers that pass the unused rest again, as they had to before, need no change.
 - Colors and links that were chosen to collide in a hash table no longer make every further one slow.
 
+### Fixed
+
+- The VT form and `replay` keep the byte DEL in hyperlinks, titles and directories. A link that had nothing
+  else was lost in the copy.
+
 ## [0.1.0] - 2026-12-31
 
 First public version, under the MIT License. `provenance.json` gives the origin of every file.
