@@ -98,8 +98,10 @@ priv fn kgfx_no_reply_step() -> KgfxStep {
     }
 }
 
-/// Protocol error text for an image-loading failure.
-priv fn kgfx_image_error_message(error: KgfxImageError) -> str {
+/// Protocol error text for an image-loading failure. Every failure with a file has the same one: the program may run
+/// on another computer, and would learn about a file here that it can't read.
+priv fn kgfx_image_error_message(t: KgfxTransmission, error: KgfxImageError) -> str {
+    if t.from_file { return "EBADF: failed to read image file" }
     match error {
         .UnsupportedFormat => "EINVAL: unsupported format"
         .UnsupportedMedium => "EINVAL: unsupported medium"
@@ -204,11 +206,11 @@ priv fn kgfx_complete_pixels(format: ImageFormat, compressed: bool, width: u32, 
 }
 
 /// Message of an animation transmission that failed while its pixels were completed.
-priv fn kgfx_animation_image_error_message(error: KgfxImageError) -> str {
-    if error == KgfxImageError.InvalidData {
+priv fn kgfx_animation_image_error_message(t: KgfxTransmission, error: KgfxImageError) -> str {
+    if error == KgfxImageError.InvalidData && !t.from_file {
         "ENODATA: insufficient data"
     } else {
-        kgfx_image_error_message(error)
+        kgfx_image_error_message(t, error)
     }
 }
 
@@ -232,7 +234,7 @@ priv fn kgfx_finish_transmission(mut st: KgfxState, move pend: KgfxPending) -> (
         KgfxPixels { width: t.width, height: t.height, format: t.format, data: kgfx_fit(std.mem.replace(mut pend.data, std.bytes.Bytes.new())) }
     } else { match kgfx_complete_pixels(t.format, t.compressed, t.width, t.height, pend.data.view_of(), false, kgfx_image_limit(st), mut st.work) {
         .Ok(p) => p
-        .Err(e) => return (kgfx_reply_error(pend.image_id, pend.image_number, pend.placement_id, kgfx_image_error_message(e)), 0u32, false)
+        .Err(e) => return (kgfx_reply_error(pend.image_id, pend.image_number, pend.placement_id, kgfx_image_error_message(t, e)), 0u32, false)
     } }
     let implicit: bool = pend.image_id == 0u32 && pend.image_number == 0u32
     let id: u32 = pend.image_id
@@ -370,7 +372,7 @@ priv fn kgfx_transmit(mut st: KgfxState, move cmd: KgfxCommand, move display: Op
     }
     if refused is .Some(error) {
         kgfx_delete_replaced(mut st, pend.image_id)
-        return KgfxStep { reply: kgfx_reply_error(pend.image_id, pend.image_number, pend.placement_id, kgfx_image_error_message(error)), cursor: none, changed: false }
+        return KgfxStep { reply: kgfx_reply_error(pend.image_id, pend.image_number, pend.placement_id, kgfx_image_error_message(t, error)), cursor: none, changed: false }
     }
     if pend.data.is_empty() { pend.data = std.bytes.Bytes.from_vec(move cmd.data) } else { kgfx_append(mut pend.data, cmd.data.view_of(), kgfx_raw_len(pend.transmission, kgfx_image_limit(st))) }
     if t.more_chunks {
@@ -410,10 +412,11 @@ priv fn kgfx_transmission_of(control: KgfxControl) -> KgfxTransmission {
     }
 }
 
-/// Lets `cmd` carry its pixels in itself.
+/// Lets `cmd` carry in itself what the embedder read from its file.
 priv fn kgfx_set_data(mut cmd: KgfxCommand, move data: Vec<u8>) {
     let t = kgfx_transmission_of(cmd.control)
     t.medium = .Direct
+    t.from_file = true
     cmd.data = data
     cmd.control = match cmd.control {
         .TransmitAndDisplay(_, d) => .TransmitAndDisplay(t, d)
@@ -434,11 +437,11 @@ priv fn kgfx_query(cmd: KgfxCommand, t: KgfxTransmission, limit: u64, mut work: 
         return kgfx_reply_error(cmd.image_id, cmd.image_number, cmd.placement_id, "EINVAL: unsupported medium")
     }
     if cmd.data.len() > limit {
-        return kgfx_reply_error(cmd.image_id, cmd.image_number, cmd.placement_id, kgfx_image_error_message(.StorageFull))
+        return kgfx_reply_error(cmd.image_id, cmd.image_number, cmd.placement_id, kgfx_image_error_message(t, .StorageFull))
     }
     match kgfx_complete_pixels(t.format, t.compressed, t.width, t.height, cmd.data.view_of(), false, limit, mut work) {
         .Ok(_) => kgfx_ok_reply(cmd.image_id, cmd.image_number, cmd.placement_id)
-        .Err(e) => kgfx_reply_error(cmd.image_id, cmd.image_number, cmd.placement_id, kgfx_image_error_message(e))
+        .Err(e) => kgfx_reply_error(cmd.image_id, cmd.image_number, cmd.placement_id, kgfx_image_error_message(t, e))
     }
 }
 
@@ -616,7 +619,7 @@ priv fn kgfx_frame_begin(mut st: KgfxState, move cmd: KgfxCommand, keys: KgfxFra
         return kgfx_frame_failure(image_id, cmd.image_number, cmd.placement_id, edit, "EINVAL: unsupported medium")
     }
     if cmd.data.len() > kgfx_image_limit(st) {
-        return kgfx_frame_failure(image_id, cmd.image_number, cmd.placement_id, edit, kgfx_image_error_message(.StorageFull))
+        return kgfx_frame_failure(image_id, cmd.image_number, cmd.placement_id, edit, kgfx_image_error_message(t, .StorageFull))
     }
     let fresh: KgfxPending = KgfxPending {
         transmission: t,
@@ -645,7 +648,7 @@ priv fn kgfx_frame_continue(mut st: KgfxState, move cmd: KgfxCommand) -> KgfxSte
         edit = load.keys.edit_frame
     }
     if prev.data.len() + cmd.data.len() > kgfx_image_limit(st) {
-        return kgfx_frame_failure(prev.image_id, prev.image_number, prev.placement_id, edit, kgfx_image_error_message(.StorageFull))
+        return kgfx_frame_failure(prev.image_id, prev.image_number, prev.placement_id, edit, kgfx_image_error_message(prev.transmission, .StorageFull))
     }
     prev.data.push_bytes(cmd.data.view_of())
     if cmd.quiet != KgfxQuiet.No {
@@ -666,7 +669,7 @@ priv fn kgfx_frame_finish(mut st: KgfxState, move pend: KgfxPending) -> KgfxStep
     let t: KgfxTransmission = keys.transmission
     let pixels: KgfxPixels = match kgfx_complete_pixels(t.format, t.compressed, t.width, t.height, pend.data.view_of(), true, kgfx_image_limit(st), mut st.work) {
         .Ok(p) => p
-        .Err(e) => return kgfx_frame_failure(pend.image_id, pend.image_number, pend.placement_id, keys.edit_frame, kgfx_animation_image_error_message(e))
+        .Err(e) => return kgfx_frame_failure(pend.image_id, pend.image_number, pend.placement_id, keys.edit_frame, kgfx_animation_image_error_message(t, e))
     }
     let rgba: Vec<u8> = if pixels.format == ImageFormat.Rgb { kgfx_expand_rgb(pixels.data.view_of()) } else { pixels.data }
     match kgfx_apply_frame(mut st, pend.image_id, load.image_stored, pixels.width, pixels.height, move rgba, keys) {

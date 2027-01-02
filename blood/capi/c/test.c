@@ -1010,6 +1010,7 @@ static void test_image_files(void)
     CHECK(tsvt_answer_image_file(t, NULL, 0) == false && tsvt_answer_image_file(0, NULL, 0) == false);
 
     /* A null pointer refuses, and so does more output without an answer. */
+    const char *failed = "\x1b_Gi=1;EBADF: failed to read image file\x1b\\";
     for (int ignore = 0; ignore < 2; ignore++) {
         feed(t, "\\");
         command[13] = ignore ? 's' : 'f';
@@ -1018,14 +1019,14 @@ static void test_image_files(void)
         CHECK(p[0] == (ignore ? TSVT_IMAGE_IN_SHARED_MEMORY : TSVT_IMAGE_IN_FILE));
         if (ignore) feed(t, "\\x");
         else CHECK(tsvt_answer_image_file(t, NULL, 0));
-        CHECK(tsvt_take_replies(t, r, sizeof r) == strlen("\x1b_Gi=1;EINVAL: unsupported medium\x1b\\"));
+        CHECK(tsvt_take_replies(t, r, sizeof r) == strlen(failed) && memcmp(r, failed, strlen(failed)) == 0);
     }
-    /* An empty file is not a refusal. */
+    /* The program can not tell an empty file from a refusal. */
     feed(t, "\\");
     CHECK(tsvt_write(t, (const uint8_t *)command, n) == n - 1);
     CHECK(expect_event(t, TSVT_EVENT_IMAGE_FILE, p, sizeof p) != SIZE_MAX);
     CHECK(tsvt_answer_image_file(t, (const uint8_t *)"", 0));
-    CHECK(tsvt_take_replies(t, r, sizeof r) == strlen("\x1b_Gi=1;EINVAL: invalid data\x1b\\"));
+    CHECK(tsvt_take_replies(t, r, sizeof r) == strlen(failed) && memcmp(r, failed, strlen(failed)) == 0);
     CHECK(tsvt_free(t));
 }
 

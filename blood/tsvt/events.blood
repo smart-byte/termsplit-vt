@@ -85,7 +85,7 @@ pub struct ImageFile {
     pub source: ImageFileSource
     /// Path of the file, or name of the shared memory. 1 to 4,096 bytes, none of them zero.
     pub name: std.bytes.Bytes
-    /// Where the data begins, and how many bytes it has; zero means all that follow.
+    /// Where the data begins, and how many bytes to read; zero means all that follow.
     pub offset: u64 = 0
     pub size: u64 = 0
 }

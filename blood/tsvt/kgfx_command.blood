@@ -54,6 +54,8 @@ priv struct KgfxTransmission {
     /// Set when `f=` carries a value other than 24, 32, 100 or 0.
     pub format_unknown: bool = false
     pub medium: KgfxMedium = KgfxMedium.Direct
+    /// The embedder read the payload from a file or from shared memory.
+    pub from_file: bool = false
     pub width: u32 = 0
     pub height: u32 = 0
     pub size: u32 = 0

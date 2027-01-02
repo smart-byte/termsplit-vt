@@ -62,15 +62,17 @@ test "the output after an image in a file is applied after the answer" {
     assert test_row(t, 0) == "ab  cd"
 }
 
+/// The answer to every failure with a file.
+priv const FILES_FAILED: str = "\x1b_Gi=1;EBADF: failed to read image file\x1b\\"
+
 test "an image in a file that the embedder refuses or ignores is refused" {
-    let refused = "\x1b_Gi=1;EINVAL: unsupported medium\x1b\\"
     for how in 0..2 {
         for action in ["t", "T", "q", "f"] {
             let t = files_terminal("${images_test_apc("a=t,i=1,f=24,s=1,v=1,q=2;AAAA")}${images_test_apc("a=$action,i=1,t=f,f=24,s=1,v=1;L2E=")}")
             let _ = files_next(mut t)
             if how == 0 { assert t.answer_image_file(.None) }
             assert t.write(b"\\x") == 2
-            assert files_replies(mut t) == refused
+            assert files_replies(mut t) == FILES_FAILED
             assert test_row(t, 0) == "x"
             assert !t.answer_image_file(.Some(b"abc"))
             assert !t.has_replies()
@@ -122,12 +124,17 @@ test "an animation frame and compressed data can come from a file" {
     assert t.image_pixels(2) is .Some(pixels) && pixels.eq(b"abc")
 }
 
-test "a file that does not hold the image, or more than fits, is refused" {
-    for (size, error) in [(2u64, "EINVAL: invalid data"), (1001, "ENOSPC: image storage full")] {
-        let t = files_asked()
-        assert t.answer_image_file(.Some(Vec.filled<u8>(size, 1u8).view_of()))
-        assert files_replies(mut t) == "\x1b_Gi=1;$error\x1b\\"
-        assert t.image(1) is .None
+test "a program does not learn what is wrong with a file" {
+    for action in ["t", "T", "q", "f"] {
+        for keys in ["f=24,s=1,v=1", "f=24,s=1,v=1,o=z", "f=24,s=20000,v=1", "f=24", "f=100", "f=100,o=z"] {
+            for size in [0u64, 2, 1001] {
+                let t = files_terminal("${images_test_apc("a=t,i=1,f=24,s=1,v=1,q=2;AAAA")}${images_test_apc("a=$action,i=1,t=f,$keys;L2E=")}")
+                let _ = files_next(mut t)
+                assert t.answer_image_file(.Some(Vec.filled<u8>(size, 1u8).view_of()))
+                assert files_replies(mut t) == FILES_FAILED
+                assert (t.image(1) is .Some(_)) == (action == "q" || action == "f")
+            }
+        }
     }
 }
 
@@ -167,13 +174,15 @@ test "nobody is asked for a file in a format that does not exist" {
     }
 }
 
-test "the size of an image in shared memory is known when its pixels are sent as they are" {
+test "the embedder is asked for no more than the pixels when they are sent as they are" {
     for (keys, size) in [
-        ("t=s,f=24,s=2,v=3", 18u64), ("t=s,f=32,s=2,v=3", 24), ("t=s,s=2,v=3", 24), ("t=s,f=24,s=2,v=3,S=5", 5),
-        ("t=s,f=24,s=2,v=3,o=z", 0), ("t=s,f=100", 0), ("t=s,f=24,s=2,v=10001", 0), ("t=f,f=24,s=2,v=3", 0),
+        ("f=24,s=2,v=3", 18u64), ("f=32,s=2,v=3", 24), ("s=2,v=3", 24), ("f=24,s=2,v=3,S=5", 5), ("f=24,s=2,v=3,S=19", 18),
+        ("f=24,s=2,v=3,o=z", 0), ("f=24,s=2,v=3,o=z,S=19", 19), ("f=100", 0), ("f=100,S=19", 19), ("f=24,s=2,v=10001", 0),
     ] {
-        let t = files_terminal(images_test_apc("a=t,i=1,$keys;L2E="))
-        assert files_next(mut t).size == size
+        for medium in ["f", "t", "s"] {
+            let t = files_terminal(images_test_apc("a=t,i=1,t=$medium,$keys;L2E="))
+            assert files_next(mut t).size == size
+        }
     }
 }
 

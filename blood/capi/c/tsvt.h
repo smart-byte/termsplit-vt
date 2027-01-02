@@ -240,7 +240,7 @@ enum tsvt_event_kind {
      * another drag took its place, 3 it copied, 4 it moved. Only with TSVT_CAN_DRAG_AND_DROP. */
     TSVT_EVENT_DRAG_AND_DROP = 15,
     /* The program left an image in a file, on the machine that it runs on. u8 where
-     * (TSVT_IMAGE_IN_*), u64 where the data begins, u64 how many bytes it has (zero: all that
+     * (TSVT_IMAGE_IN_*), u64 where the data begins, u64 how many bytes to read (zero: all that
      * follow), text path of the file or name of the shared memory, 1 to 4096 bytes and none of them
      * zero. Answer with tsvt_answer_image_file before you write the rest of the output. The program
      * chooses the name, so a file that only you may read can be meant: open regular files only, none
@@ -1331,8 +1331,8 @@ bool tsvt_images_tick(tsvt_terminal terminal, uint64_t now_ms, uint64_t *next_ms
 size_t tsvt_placeholder_images(tsvt_terminal terminal, uint64_t row, tsvt_image_placement *placements, size_t capacity);
 
 /* Answers TSVT_EVENT_IMAGE_FILE with the bytes that it asks for. A null `data` with a zero `length` refuses,
- * and so does a tsvt_write without an answer. Returns false when no request waits, for a null `data` with another
- * length and for an invalid handle. */
+ * and so does a tsvt_write without an answer; the program can not tell that from a file that holds no image.
+ * Returns false when no request waits, for a null `data` with another length and for an invalid handle. */
 bool tsvt_answer_image_file(tsvt_terminal terminal, const uint8_t *data, size_t length);
 
 /* --- Notifications --- */

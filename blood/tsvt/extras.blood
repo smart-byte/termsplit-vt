@@ -127,18 +127,20 @@ priv fn image_file_of(cmd: KgfxCommand) -> Option<ImageFile> {
         .SharedMem => .SharedMemory
     }
     if cmd.data.len() == 0 || cmd.data.len() > IMAGE_FILE_NAME_MAX || cmd.data.view_of().any({ b => b == 0 }) { return .None }
-    // Shared memory is rounded up to a page, so its end is not the end of the image.
-    let size = if t.size == 0 && source == .SharedMemory { kgfx_raw_len(t, KGFX_IMAGE_MAX_BYTES) } else { t.size.to_u64() }
+    // Shared memory is rounded up to a page, and `kitten icat` asks for more bytes than its image has.
+    let pixels = kgfx_raw_len(t, KGFX_IMAGE_MAX_BYTES)
+    let size = if t.size == 0 || (pixels != 0 && t.size.to_u64() > pixels) { pixels } else { t.size.to_u64() }
     .Some(ImageFile { source, name: std.bytes.Bytes.from_vec(cmd.data.clone()), offset: t.offset.to_u64(), size })
 }
 
 /// Answers `Event.ImageFile` with the bytes that it asks for, before the rest of the output is written.
-/// `None` refuses, and so does a `Terminal.write` without an answer. False when no request waits.
+/// `None` refuses, and so does a `Terminal.write` without an answer. The program can't tell that from a file
+/// that holds no image. False when no request waits.
 pub fn Terminal.answer_image_file(mut t: Terminal, data: Option<[u8]>) -> bool {
     if t.extras.len() == 0 { return false }
     let .Some(cmd) = std.mem.replace(mut t.extras[0].image_request, .None) else { return false }
     t.blocked = events_hold(t)
-    if data is .Some(bytes) { kgfx_set_data(mut cmd, bytes.to_vec()) }
+    kgfx_set_data(mut cmd, (data ?? b"").to_vec())
     graphics_execute(mut t, move cmd)
     replies_check(mut t)
     true

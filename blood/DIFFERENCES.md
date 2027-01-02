@@ -186,7 +186,9 @@ A click into the command line of a shell (OSC 133) moves its cursor by the same 
 - Images: at most 4,096 images and 4,096 placements per screen. The data of an image is unpacked only up to
   `graphics_bytes`; the program then gets `ENOSPC`.
 - The engine opens no files. It asks the embedder for images in files and shared memory, and refuses them unless
-  `Host.image_files` is set.
+  `Host.image_files` is set. As in Kitty, every failure with a file has the same answer, so that a program on another
+  computer learns nothing about the files here, and a file may be longer than the pixels in it, which `kitten icat`
+  needs to find out that it can use shared memory. Ghostty tells failures apart, and refuses such a file.
 - The outline of one registered glyph may have up to 65,536 points; together all outlines take at most 16 MiB. Ghostty
   refuses an outline with more than 5,461 points, because they take more than 64 KiB of its memory.
 - Hyperlinks have a bound of their own; text beyond it gets no link. In Ghostty they count as memory of the scrollback,
