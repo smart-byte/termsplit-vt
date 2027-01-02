@@ -162,7 +162,7 @@ license; `THIRD_PARTY_NOTICES.md` lists them.
 1. Set the version in `blood/capi/c/tsvt.h` (three numbers), in every `package.blood`, in
    `blood/wasm/js/termsplit_vt_wasm.js`, in `packages/terminal/package.json`, in `blood/README.md` and in the
    install commands of `README.md` and `packages/terminal/README.md`.
-   `git grep -nF 0.1.0`, with the version before, shows whether one was missed. In both change logs, turn
+   `git grep -nF 0.2.0`, with the version before, shows whether one was missed. In both change logs, turn
    `## [Unreleased]` into the new version with its date, and add an empty `## [Unreleased]` above it.
 2. Run every check above, and wait for CI on that commit.
 3. Tag the commit `vX.Y.Z` and push the tag. `.github/workflows/release.yml` runs the checks again, builds the

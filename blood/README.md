@@ -457,14 +457,14 @@ work between two calls instead of writing the rest at once.
 
 `Terminal.new` allocates one 8-byte header per row of the screen. Cells, styles and hyperlinks are stored
 when a program writes them, so a new terminal is small and a full one is not. An 80 by 24 terminal takes
-2.7 KiB when it is new, 8.4 KiB with eleven words in each row, in seven
-colors, 21.6 KiB when every row has a background color of its own up to the right edge,
-and 88.8 KiB when every cell has a color of its own. These numbers were measured with
+2.8 KiB when it is new, 8.5 KiB with eleven words in each row, in seven
+colors, 21.5 KiB when every row has a background color of its own up to the right edge,
+and 88.1 KiB when every cell has a color of its own. These numbers were measured with
 the WebAssembly module in Node.js 24, over 4,000 terminals. The test
 `packages/terminal/__tests__/memory-per-terminal.test.ts` fills terminals in the first, second and fourth of
 these ways, and with the scrollback below. It fails when one takes a sixth more or less than the number here.
 
-A row that has left the screen is packed: 10,000 rows of 49 plain characters take about 680 KiB. Characters
+A row that has left the screen is packed: 10,000 rows of 49 plain characters take about 700 KiB. Characters
 beyond U+00FF take eight bytes for each cell, and a color one word for each run of cells that has it. Call
 `compact_scrollback` until it returns false when there was no output for a while, and such rows get much
 smaller: 10,000 rows of mixed Unicode text go from 5.1 to 1.5 MB. Nothing that the terminal returns changes.
@@ -524,7 +524,7 @@ A project that embeds the engine lists it as a dependency in its `package.blood`
 ```text
 Package {
     name: "consumer"
-    version: "0.1.0"
+    version: "0.2.0"
     toolchain: "0.0.28"
     deps: [
         Dep { name: "tsvt", source: .Git { url: "https://github.com/smart-byte/termsplit-vt", rev: "<full commit hash>", path: "blood/tsvt" }, caps: [] }

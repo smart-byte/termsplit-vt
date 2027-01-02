@@ -4,6 +4,8 @@ All notable changes to `@termsplit/terminal` are documented in this file.
 
 ## [Unreleased]
 
+## [0.2.0] - 2027-01-02
+
 ### Added
 
 - `Terminal` draws the images of the engine in the page (Kitty graphics), also in the scrollback and

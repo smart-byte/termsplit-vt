@@ -39,7 +39,7 @@ Four entry points let you pay only for what you use:
 ## Install
 
 ```sh
-npm install --save-exact @termsplit/terminal@0.1.0
+npm install --save-exact @termsplit/terminal@0.2.0
 ```
 
 The package has no runtime dependencies. It ships ESM and CJS builds. The

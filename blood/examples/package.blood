@@ -1,6 +1,6 @@
 Package {
     name: "tsvt-examples"
-    version: "0.1.0"
+    version: "0.2.0"
     deps: [
         Dep { name: "tsvt", source: .Path { path: "../tsvt" }, caps: [] }
         Dep { name: "pty", source: .Blood, allow_ffi: true, caps: [] }

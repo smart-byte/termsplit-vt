@@ -48,7 +48,7 @@ typedef uint64_t tsvt_terminal;
 
 /* Version of this header. tsvt_version returns the one of the library. */
 #define TSVT_VERSION_MAJOR 0
-#define TSVT_VERSION_MINOR 1
+#define TSVT_VERSION_MINOR 2
 #define TSVT_VERSION_PATCH 0
 
 /* Largest sizes that tsvt_new and tsvt_resize accept, for each dimension. */

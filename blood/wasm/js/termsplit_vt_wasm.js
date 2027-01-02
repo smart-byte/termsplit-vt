@@ -66,7 +66,7 @@ const NO_COLOR = 0xffffffff;
 const MAX_IMAGE_BYTES = 160_000_000;
 /** What `tsvt_images_tick` returns while nothing moves. */
 const NO_IMAGE_DELAY = 0xffffffff;
-const VERSION = "TermSplit(0.1.0)";
+const VERSION = "TermSplit(0.2.0)";
 
 const STATE_ALTERNATE = 1;
 const STATE_MOUSE = 2;

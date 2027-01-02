@@ -6,6 +6,8 @@ All notable changes to TermSplit VT for Blood are documented in this file. The e
 
 ## [Unreleased]
 
+## [0.2.0] - 2027-01-02
+
 ### Added
 
 - `Terminal.images_above` lists images in the scrollback, too, for a renderer that scrolls back, and

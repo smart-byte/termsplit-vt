@@ -1,6 +1,6 @@
 {
   "name": "@termsplit/terminal",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "WebGPU and Canvas 2D browser terminal widget with a WebAssembly VT engine (TermSplit VT, written in Blood) or a streamed frame protocol.",
   "keywords": [
     "blood",

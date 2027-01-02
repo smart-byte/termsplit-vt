@@ -21,11 +21,11 @@ program. The window and the pseudo-terminal stay yours.
 
 - **Fast.** Recorded sessions of fish, htop, tmux, vim and zsh run through it at 966 MB/s.
   [Benchmarks](#benchmarks)
-- **Small.** The browser module is 345 KB with gzip. A new 80 × 24 terminal in it takes
-  2.7 KiB.
-- **Modern.** Kitty keyboard and images, hyperlinks, Unicode 18, reflow, search and snapshots.
-  [Full list and limits](docs/support.md)
-- **Tested.** 1,140 tests of its own, 42 CPU hours of fuzzing, and Ghostty's unit tests,
+- **Small.** The browser module is 430 KB with gzip. A new 80 × 24 terminal in it takes
+  2.8 KiB.
+- **Modern.** Kitty keyboard, Kitty and Sixel images, hyperlinks, Unicode 18, reflow, search and
+  snapshots. [Full list and limits](docs/support.md)
+- **Tested.** 1,325 tests of its own, 42 CPU hours of fuzzing, and Ghostty's unit tests,
   translated to Blood. [Results](blood/conformance/README.md)
 
 In the picture, every pixel of the game is a terminal of its own: 64,000 of them in one browser tab.
@@ -33,7 +33,7 @@ In the picture, every pixel of the game is a terminal of its own: 64,000 of them
 
 ## Quick start
 
-In a web project with `npm install --save-exact @termsplit/terminal@0.1.0` and
+In a web project with `npm install --save-exact @termsplit/terminal@0.2.0` and
 `<div id="terminal" style="height: 400px"></div>` on the page:
 
 ```ts
@@ -70,7 +70,7 @@ shows how.
 | Lines from `ghostty-gen styled` | 4 | 763 MB/s | 298 MB/s |
 | `kitten __benchmark__` of Kitty | 3 | 979 MB/s | 494 MB/s |
 
-We measured this ourselves on a MacBook Pro with an Apple M3 Max. Each row is the geometric mean of its inputs, written in pieces of
+We measured version 0.1.0 ourselves on a MacBook Pro with an Apple M3 Max. Each row is the geometric mean of its inputs, written in pieces of
 1 KiB. TermSplit VT is called from Blood, and libghostty-vt through its C library. Through C, TermSplit VT averages
 1,291 MB/s over all inputs instead of 1,356 MB/s, and libghostty-vt 291 MB/s. A program that also reads every
 changed cell through C gets 253 MB/s from TermSplit VT and 191 MB/s from libghostty-vt, which is the faster one on
