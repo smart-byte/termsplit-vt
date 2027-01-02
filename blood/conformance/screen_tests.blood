@@ -460,7 +460,7 @@ test "Screen: scroll above hyperlink-dense row to fresh page" {
     for x in 0..10 {
         let link = t.link(style_at(t, active_at(t, x, 4)).link)
         assert link.is_some()
-        let .Some(l) = link else { return }
+        let .Some(l) = link else { return assert false }
         assert std.text.from_utf8_lossy(l.uri.view_of()) == "http://example.com/$x"
     }
 }
@@ -1453,11 +1453,11 @@ test "Screen: lineIterator" {
     print(mut t, "1ABCD\n2EFGH")
     let first = t.select_line(active_at(t, 0, 0), false)
     assert first.is_some()
-    let .Some(a) = first else { return }
+    let .Some(a) = first else { return assert false }
     assert selection_string(t, a, false) == "1ABCD"
     let second = t.select_line(active_at(t, 0, 1), false)
     assert second.is_some()
-    let .Some(b) = second else { return }
+    let .Some(b) = second else { return assert false }
     assert selection_string(t, b, false) == "2EFGH"
 }
 
@@ -1466,11 +1466,11 @@ test "Screen: lineIterator soft wrap" {
     print(mut t, "1ABCD2EFGH\n3ABCD")
     let first = t.select_line(active_at(t, 0, 0), false)
     assert first.is_some()
-    let .Some(a) = first else { return }
+    let .Some(a) = first else { return assert false }
     assert selection_string(t, a, false) == "1ABCD2EFGH"
     let second = t.select_line(active_at(t, 0, 2), false)
     assert second.is_some()
-    let .Some(b) = second else { return }
+    let .Some(b) = second else { return assert false }
     assert selection_string(t, b, false) == "3ABCD"
 }
 
@@ -1489,7 +1489,7 @@ test "Screen: hyperlink accepts its current values" {
     let before = t.cursor().style.link
     feed(mut t, "\x1b]8;id=current;http://example.com\x1b\\")
     assert t.cursor().style.link == before
-    let .Some(l) = t.link(t.cursor().style.link) else { return }
+    let .Some(l) = t.link(t.cursor().style.link) else { return assert false }
     assert std.text.from_utf8_lossy(l.uri.view_of()) == "http://example.com"
     assert std.text.from_utf8_lossy(l.id.view_of()) == "current"
 }
@@ -1501,7 +1501,7 @@ test "Screen: hyperlink reuse" {
     assert t.cursor().style.link != 0
     feed(mut t, "\x1b]8;;http://example.com\x1b\\")
     assert t.cursor().style.link != 0
-    let .Some(l) = t.link(t.cursor().style.link) else { return }
+    let .Some(l) = t.link(t.cursor().style.link) else { return assert false }
     assert std.text.from_utf8_lossy(l.uri.view_of()) == "http://example.com"
     feed(mut t, "\x1b]8;;\x1b\\")
     assert t.cursor().style.link == 0

@@ -27,12 +27,12 @@ priv fn target_passes(name: str, n: u64) -> bool {
 test "plan text round trips" {
     let p = gen_plan(7, 40)
     let text = plan_text(p)
-    let again = plan_parse(text) ?? return
+    let .Some(again) = plan_parse(text) else { return assert false }
     assert plan_text(again) == text
 }
 
 test "hex round trips" {
-    let bytes = hex_bytes("00ff7a1b") ?? return
+    let .Some(bytes) = hex_bytes("00ff7a1b") else { return assert false }
     assert bytes.len() == 4 && bytes[1] == 0xff && bytes[3] == 0x1b
     assert hex_bytes("0g") .is_none()
     assert hex_bytes("abc") .is_none()
@@ -79,7 +79,7 @@ test "search folds ASCII case only" {
 
 test "budget lines round trip" {
     let text = "setup 80 24 100 0 1\nbudget 250\nwrite 41\n"
-    let p = plan_parse(text) ?? return
+    let .Some(p) = plan_parse(text) else { return assert false }
     assert plan_text(p) == text
 }
 

@@ -78,7 +78,7 @@ test "align accepts two names and rejects extra or missing parts" {
     }
     assert end_baseline.horizontal is GlyphHorizontal.End
     assert end_baseline.vertical is GlyphVertical.Baseline
-    let .Some(default_align) = glyph_option_align(b"") else { return }
+    let .Some(default_align) = glyph_option_align(b"") else { return assert false }
     assert default_align.horizontal is GlyphHorizontal.Center && default_align.vertical is GlyphVertical.Center
     assert glyph_option_align(b"align=start") is .None
     assert glyph_option_align(b"align=start,") is .None
