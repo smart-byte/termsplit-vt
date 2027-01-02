@@ -823,6 +823,7 @@ static const struct {
     {MOVED, RESET | PROMPT | RESIZED, "a prompt after a reset"},
     {MOVED, PROMPT | RESIZED, "a prompt that left the screen"},
     {MOVED, MARGINS | RESIZED, "a line cut by margins, joined again"},
+    {MOVED, CLEARED | RESIZED, "a line of the scrollback that a clear ended"},
     {"|text|background|scrollback|cursor|pending wrap|row marks|", RESIZED, "a cursor or a blank row in a reflow"},
     {MOVED, WIDE | RESIZED, "the cell before a wide character that wrapped into the scrollback"},
     {"|row marks|", CLEARED, "a wrapped line cleared from the screen"},
