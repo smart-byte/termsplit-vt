@@ -767,7 +767,8 @@ enum {
     REPEAT = 512,  /* REP */
     CLEARED = 1024, /* ED and DECALN */
     LINE = 2048,   /* EL and ED, which clear a row from its start or to its end */
-    SHIFTED = 4096 /* cells moved sideways */
+    SHIFTED = 4096, /* cells moved sideways */
+    SINGLE = 8192  /* ECH */
 };
 
 static bool has_parameter(const char *params, unsigned number)
@@ -796,7 +797,7 @@ static unsigned traits(const Item *item)
     if (is_csi(s, n, "", "", "rs", params)) return MARGINS;
     if (is_csi(s, n, "", "", "J", params) || is_csi(s, n, "?", "", "J", params)) return ERASED | CLEARED | LINE;
     if (is_csi(s, n, "", "", "K", params) || is_csi(s, n, "?", "", "K", params)) return ERASED | LINE;
-    if (is_csi(s, n, "", "", "X", params)) return ERASED;
+    if (is_csi(s, n, "", "", "X", params)) return ERASED | SINGLE;
     if (is_csi(s, n, "", "", "P@", params) || is_csi(s, n, "", "'", "}~", params)) return ERASED | SHIFTED;
     if (is_csi(s, n, "", "", "b", params)) return REPEAT;
     if (is_string(s, n, ']', "133;")) return PROMPT;
@@ -832,6 +833,7 @@ static const struct {
     {"|placeholder|", WIDE, "the placeholder of a wide character that did not fit"},
     {"|protected|foreground|underline color|attributes|semantic mark|link|", ERASED | WIDE, "a wide character erased in part"},
     {"|background|", LINE | SHIFTED | WIDE, "the placeholder of a cleared wide character, moved"},
+    {"|background|", LINE | SINGLE | WIDE, "the placeholder of a cleared wide character, in the color of an ECH"},
 };
 
 /* The entry of `known` that explains the shortened plan, or -1. */
