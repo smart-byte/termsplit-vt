@@ -165,6 +165,8 @@ static bool documented(const uint8_t *s, size_t n)
     s = clean;
     /* Strings that Ghostty runs, and images. */
     if (is_string(s, n, 'X', "") || is_string(s, n, '^', "") || is_string(s, n, '_', "")) return true;
+    /* A message that begins with the number of ConEmu's command for a prompt. */
+    if (is_string(s, n, ']', "9;12") && !is_string(s, n, ']', "9;12;")) return true;
     /* DECRQSS for what Ghostty doesn't know. */
     if (is_string(s, n, 'P', "") && memmem(s, n, "$q", 2))
         for (const char *const *ask = (const char *const[]){"$qt", "$q\"p", "$q\"q", "$q$}", "$q$~", "$q*x", "$q*|", NULL}; *ask; ask++)
@@ -800,7 +802,7 @@ static unsigned traits(const Item *item)
     if (is_csi(s, n, "", "", "X", params)) return ERASED | SINGLE;
     if (is_csi(s, n, "", "", "P@", params) || is_csi(s, n, "", "'", "}~", params)) return ERASED | SHIFTED;
     if (is_csi(s, n, "", "", "b", params)) return REPEAT;
-    if (is_string(s, n, ']', "133;")) return PROMPT;
+    if (is_string(s, n, ']', "133;") || is_string(s, n, ']', "9;12")) return PROMPT;
     if (n == 3 && !memcmp(s, "\x1b#8", 3)) return CLEARED;
     /* DECBI and DECFI insert and delete a column at the margins. */
     if (n == 2 && s[0] == 0x1b && (s[1] == '6' || s[1] == '9')) return ERASED | SHIFTED;

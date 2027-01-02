@@ -45,6 +45,8 @@ All notable changes to `@termsplit/terminal` are documented in this file.
 ### Fixed
 
 - A new width no longer takes seconds when thousands of images are on rows with wide characters.
+- A message (OSC 9) that begins with 5 or 12, such as `12 tests failed`, reaches `onNotification`. Before, it was
+  lost, and with 12 the terminal took it for the start of a prompt.
 - Clearing a line or the screen with a background color no longer colors the last cell of the line above when a
   wide character that did not fit there begins the cleared line.
 

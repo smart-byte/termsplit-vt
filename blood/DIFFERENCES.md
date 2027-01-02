@@ -52,7 +52,7 @@ The library either does not know them or leaves them to the application around i
 | `CSI ? 1003 h CSI ? 1000 l`: a program switches one mouse mode on and another one off | `mouse_events` and the encoder agree: no mouse events | The getter reports the mode that is still set, the encoder sends nothing |
 | A drag enters the terminal while the program takes drops | `drag_move` returns true: the program was told | It returns true only when the drag ends an earlier drop that the program had not concluded |
 | Unknown sequences | One limit, `Host.unknown_bytes`, for OSC and APC. The content of an OSC is without the bytes below 0x20 | Each has a limit of its own |
-| An OSC 9 message that begins with 5 or 12, such as `12 tests failed` | A notification. The [commands of ConEmu](https://conemu.github.io/en/AnsiEscapeCodes.html#ConEmu_specific_OSC) with these numbers have nothing behind the number, or a `;` | With 5 nothing happens, and with 12 a prompt starts |
+| `20 2 0 'a\x1b]9;12 tests failed\x07b'`: an OSC 9 message that begins with 5 or 12 | A notification. The [commands of ConEmu](https://conemu.github.io/en/AnsiEscapeCodes.html#ConEmu_specific_OSC) with these numbers have nothing behind the number, or a `;` | With 5 nothing happens, and with 12 a prompt starts |
 | A notification of Kitty (OSC 99) | With `Host.notifications` the application gets whole notifications, and programs get answers | The parser reads the sequence, the terminal does nothing with it |
 | A program asks for the data of a drop (OSC 72) | It gets it at once: the application gives the data with `drag_drop` | The application can give it later |
 
