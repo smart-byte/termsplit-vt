@@ -70,6 +70,8 @@ All notable changes to TermSplit VT for Blood are documented in this file. The e
   else was lost in the copy.
 - Copying rectangles (DECCRA) whose cells have many background colors no longer adds to the colors that a terminal
   keeps without limit.
+- A message (OSC 9) that begins with 5 or 12, such as `12 tests failed`, is a notification. Before, it was lost, and
+  with 12 the terminal took it for the start of a prompt.
 - Clearing a line or the screen (EL, ED) with a background color no longer colors the last cell of the line above
   when a wide character that did not fit there begins the cleared line.
 

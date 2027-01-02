@@ -1539,7 +1539,8 @@ export class Terminal implements ITerminalCore {
 
   /**
    * Tells the program that the user clicked on its notification, when `kitty.reportClick` asks for it. `button`
-   * is the number of the button, or 0 for the notification itself.
+   * is the number of the button, or 0 for the notification itself. Don't call it when the program has ended:
+   * the shell would take the answer as typed.
    */
   notificationActivated(id: string, button = 0): void {
     this.wasmTerm?.notificationActivated(id, button);
@@ -1548,7 +1549,7 @@ export class Terminal implements ITerminalCore {
 
   /**
    * Tells the program that its notification is gone, for whatever reason, when `kitty.reportClose` asks for
-   * it. One that another with the same id replaced isn't gone.
+   * it. One that another with the same id replaced isn't gone. Don't call it when the program has ended.
    */
   notificationClosed(id: string): void {
     this.wasmTerm?.notificationClosed(id);

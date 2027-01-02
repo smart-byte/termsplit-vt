@@ -20,7 +20,8 @@ pub enum Event {
     TitleChanged(std.bytes.Bytes)
     /// The URI that the program reported. `Terminal.working_directory` has the newest one.
     DirectoryChanged(std.bytes.Bytes)
-    /// OSC 9 and OSC 777.
+    /// OSC 9 and OSC 777. The texts are the bytes that the program sent, without those below 0x20:
+    /// they can hold other control characters, and need not be UTF-8.
     Notification { title: std.bytes.Bytes, body: std.bytes.Bytes }
     /// OSC 99. Only with `Host.notifications`. Answer with `Terminal.notification_activated` and
     /// `Terminal.notification_closed` if the program asks for it.

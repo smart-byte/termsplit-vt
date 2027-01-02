@@ -191,7 +191,8 @@ enum tsvt_event_kind {
     /* text URI: what the program reported, as it came: the bytes it sent after `OSC 7 ;`, at most 2047
      * of them. A body longer than 2047 bytes is ignored. tsvt_working_directory has the newest one. */
     TSVT_EVENT_DIRECTORY = 3,
-    /* text title, text body: the bytes that the program sent, as they came. */
+    /* text title, text body: the bytes that the program sent, without those below 0x20. They can hold other
+     * control characters, and need not be UTF-8. */
     TSVT_EVENT_NOTIFICATION = 4,
     /* u8 state (0 none, 1 running, 2 failed, 3 without a percentage, 4 paused), u8 percentage or
      * 255 for none. */
@@ -1343,12 +1344,13 @@ bool tsvt_set_notifications(tsvt_terminal terminal, uint32_t support);
 
 /* Tells the program that the user clicked on its notification, when the event asks for it. `button` is the
  * number of the button, from 1 on, or zero for the notification itself. Pass the id of the event; nothing is
- * sent for one with other characters than an id can have. Returns false for a null `id` with a length and
- * for an invalid handle. */
+ * sent for one with other characters than an id can have. Do not call it when the program has ended: the shell
+ * would take the answer as typed. Returns false for a null `id` with a length and for an invalid handle. */
 bool tsvt_notification_activated(tsvt_terminal terminal, const uint8_t *id, size_t length, uint32_t button);
 
 /* Tells the program that its notification is gone, for whatever reason, when the event asks for it. One that
- * another with the same id replaced is not gone. Returns what tsvt_notification_activated does. */
+ * another with the same id replaced is not gone. Do not call it when the program has ended. Returns what
+ * tsvt_notification_activated does. */
 bool tsvt_notification_closed(tsvt_terminal terminal, const uint8_t *id, size_t length);
 
 /* Takes TSVT_EVENT_UNKNOWN_SEQUENCE, with at most `max_bytes` bytes of each sequence; zero, as in a new

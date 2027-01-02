@@ -229,9 +229,20 @@ test "osc 9 forms without an effect here give None" {
     assert osc_parse(b"9;2;msg", .Bel) is .None
     assert osc_parse(b"9;3;", .Bel) is .None
     assert osc_parse(b"9;3;t", .Bel) is .None
-    assert osc_parse(b"9;5x", .Bel) is .None
+    assert osc_parse(b"9;5", .Bel) is .None
+    assert osc_parse(b"9;5;x", .Bel) is .None
     assert osc_parse(b"9;6;x", .Bel) is .None
     assert osc_parse(b"9;8;z", .Bel) is .None
+}
+
+test "an osc 9 text that only begins with the number of a command is a notification" {
+    let texts: Vec<str> = [
+        "1 test failed", "10 tests failed", "11 tests failed", "12 tests failed", "12x", "2 left", "3 left", "4 left",
+        "5 tests failed", "5x", "50%", "6 left", "7 left", "8 left", "9 left"
+    ]
+    for text in texts {
+        assert osc_t_rxvt_is(osc_parse(std.bytes.of_str("9;$text"), .Bel), b"", std.bytes.of_str(text))
+    }
 }
 
 test "osc 9 keeps the fixed capture's sentinel room for notifications and working directories" {
@@ -245,7 +256,7 @@ test "osc 9 keeps the fixed capture's sentinel room for notifications and workin
     assert osc_t_rxvt_is(osc_parse(note.view_of(), .Bel), b"", note.view_of()[2..note.len()])
     note.push_byte('a')
     assert osc_parse(note.view_of(), .Bel) is .None
-    assert osc_parse(b"9;12anything", .Bel) is .SemanticPrompt(_)
+    assert osc_parse(b"9;12;anything", .Bel) is .SemanticPrompt(_)
 }
 
 test "osc 1337 CurrentDir and Copy keys, ASCII case-insensitive" {

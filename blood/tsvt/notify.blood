@@ -386,11 +386,12 @@ priv fn notify_reply(mut t: Terminal, id: str, metadata: str, payload: str, end:
 
 /// Tells the program that the user clicked on its notification, when `KittyNotification.report_activation` asks
 /// for it. `button` is the number of the button, or zero for the notification itself. `id` is
-/// `KittyNotification.id`; nothing is sent for one with other characters than that has.
+/// `KittyNotification.id`; nothing is sent for one with other characters than that has. Don't call it when the
+/// program has ended: the shell would take the answer as typed.
 pub fn Terminal.notification_activated(mut t: Terminal, id: str, button: u64) {
     notify_reply(mut t, id, "", if button == 0 { "" } else { "$button" }, .St)
 }
 
 /// Tells the program that its notification is gone, for whatever reason, when `KittyNotification.report_close`
-/// asks for it. One that another with the same id replaced isn't gone.
+/// asks for it. One that another with the same id replaced isn't gone. Don't call it when the program has ended.
 pub fn Terminal.notification_closed(mut t: Terminal, id: str) { notify_reply(mut t, id, "p=close", "", .St) }

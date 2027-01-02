@@ -41,10 +41,10 @@ test "osc 133 malformed shapes are ignored" {
     assert osc_parse(b"133;LL", .Bel) is .None
 }
 
-test "osc 9;12 is a fresh line that starts a new prompt, whatever follows" {
+test "osc 9;12 is a fresh line that starts a new prompt, alone or before a semicolon" {
     assert OscPrompt.action(osc_pt_of(osc_parse(b"9;12", .Bel))) == OscPromptAction.FreshLineNewPrompt
-    assert OscPrompt.action(osc_pt_of(osc_parse(b"9;12anything", .Bel))) == OscPromptAction.FreshLineNewPrompt
-    assert osc_pt_is_mark(osc_parse(b"9;12anything", .Bel))
+    assert OscPrompt.action(osc_pt_of(osc_parse(b"9;12;anything", .Bel))) == OscPromptAction.FreshLineNewPrompt
+    assert osc_pt_is_mark(osc_parse(b"9;12;anything", .Bel))
 }
 
 test "osc 133 kind, redraw, click, click events and special key take the first known value" {
